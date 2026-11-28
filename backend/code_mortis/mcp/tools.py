@@ -813,7 +813,7 @@ class RetryScanInput(StartScanInput):
 
 
 def security_retry_scan(params: RetryScanInput) -> dict[str, Any]:
-    """Retry an interrupted, incomplete, or blocked scan."""
+    """Retry an interrupted, incomplete, or blocked scan, or recheck proposals that require verification."""
     return _run("security", "security:run", "security_retry_scan", params.model_dump(),
                 lambda db, user: security_routes.retry_scan(params.scan_id, db, user,
                     _scan_body(params, user, "security_retry_scan")),
@@ -1262,7 +1262,7 @@ SECURITY_TOOLS = [
      "Start a security scan. Requires request_key.", False),
     (security_cancel_scan, "security_cancel_scan", "security:run", "Stop an eligible security scan.", False),
     (security_retry_scan, "security_retry_scan", "security:run",
-     "Retry an interrupted, incomplete, or blocked scan. Requires request_key.", False),
+     "Retry an interrupted, incomplete, or blocked scan, or recheck proposals that require verification. Requires request_key.", False),
     (security_list_issue_candidates, "security_list_issue_candidates", "security:issues",
      "List findings eligible for GitHub issues with exact redacted drafts.", True),
     (security_preview_issue, "security_preview_issue", "security:issues",

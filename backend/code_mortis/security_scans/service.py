@@ -3,7 +3,7 @@
 import json
 import re
 import time
-from collections import deque
+from collections import defaultdict, deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from contextlib import nullcontext
 from datetime import datetime, timedelta
@@ -26,6 +26,7 @@ from code_mortis.core.analysis import (
     EXECUTION_LIMITS,
     ROLLING_BUDGET,
     engine_snapshot,
+    fingerprint,
     job_live,
     new_engine_snapshot,
     require_execution_engine,
@@ -359,6 +360,42 @@ def live_claim(db, claim, *, lock=False):
     return attempt.isdigit() and job_live(db.get(Job, job_id, with_for_update=lock or None), int(attempt), now())
 
 
+def unit_usage(task, tokens):
+    retry = task.get("history_retry")
+    if not retry or tokens is None:
+        return tokens, tokens
+    # A resumed durable request reports its cumulative usage. Charge only the difference.
+    previous = task.get("tokens")
+    if previous is None:
+        return None, None
+    total = max(previous, retry["prior_tokens"] + tokens)
+    return total, total - previous
+
+
+def reusable_task(task, ai_policy):
+    # Retry bookkeeping includes paths requested but never supplied to the model.
+    if "history_retry" in task:
+        task = {key: value for key, value in task.items() if key != "history_retry"}
+    return payload.reusable_source_context(task, ai_policy)
+
+
+def still_redacted(item, value):
+    try:
+        return security_engine.redacted_context(item, value) == value
+    except verification.VerificationOutputError:
+        return False
+
+
+def evidence_incomplete(task):
+    if "assessment_incomplete" in task:
+        return task["assessment_incomplete"] is True
+    # Legacy checkpoints saved the reason after credential redaction.
+    prefix = "Required security evidence remains unavailable:"
+    explanation = str(task.get("result", {}).get("explanation", ""))
+    visible, mask, _ = explanation.partition("[redacted]")
+    return explanation.startswith(prefix) or (bool(mask) and prefix.startswith(visible))
+
+
 def checkpoint(scan_id, key, state, *, claim=None, **values):
     authorization_error = None
     with transaction() as db:
@@ -386,12 +423,14 @@ def checkpoint(scan_id, key, state, *, claim=None, **values):
         for field in ("source_packing", "source_navigation"):
             if field in values and field in tasks.get(key, {}):
                 values[field] = tasks[key][field]
-        tasks[key] = {**tasks.get(key, {}), "status": state, **values}
         previous = scan.progress.get("tokens", 0)
-        if values.get("tokens") is None and "tokens" in values:
-            previous = None
-        elif type(values.get("tokens")) is int and state in {"completed", "failed"}:
-            previous = previous + values["tokens"] if previous is not None else None
+        if "tokens" in values:
+            values["tokens"], charge = unit_usage(tasks.get(key, {}), values["tokens"])
+            if charge is None:
+                previous = None
+            elif previous is not None and state in {"completed", "failed"}:
+                previous += charge
+        tasks[key] = {**tasks.get(key, {}), "status": state, **values}
         scan.progress = {**scan.progress, "tasks": tasks, "tokens": previous}
     if authorization_error is not None:
         raise authorization_error
@@ -461,8 +500,9 @@ def assessment_fingerprint(proposal):
 
 def direct_assessment_history(proposal, history, item, fingerprint_match):
     keys = assessment_keys(proposal, item, primary_only=True)
+    finding_ids = {fingerprint_match, *proposal.get("related_finding_ids", ())}
     return [old for old in history
-            if (old["id"] == fingerprint_match or keys & assessment_keys(old, item, primary_only=True))
+            if (old["id"] in finding_ids or keys & assessment_keys(old, item, primary_only=True))
             and model_finding_allowed(old, item)]
 
 
@@ -594,6 +634,10 @@ def observe(db, scan, evidence, existing_id=None):
             observed = snapshot["evidence"]
             same_evidence = combine_observation_sources(evidence, observed) == observed
             merged = finding.evidence.get("ai_analysis")
+            if scan.progress.get("assessment_resume") and evidence["kind"] != "code" and same_evidence:
+                # Trivy already recorded this observation. Later assessments may have
+                # updated the same finding several times before the worker resumed.
+                return finding
             if snapshot == current and (same_evidence or (finding.kind != "code" and evidence == merged)):
                 return finding
             if (finding.kind != "code" and merged and (same_evidence or evidence == merged)
@@ -844,6 +888,13 @@ def perform(scan_id, claim):
             if executing(row, claim):
                 return row
 
+    def assessment_history_snapshot(db, *, lock=False, fingerprints=None):
+        query = select(SecurityFinding).where(SecurityFinding.repository_id == scan.repository_id).order_by(SecurityFinding.id)
+        findings = list(db.scalars(query.with_for_update() if lock else query))
+        if fingerprints is not None:
+            fingerprints.update((finding.fingerprint, finding.id) for finding in findings)
+        return [finding_snapshot(row) for row in findings]
+
     def check_deadline():
         if limits["timeout_seconds"] is not None and time.monotonic() - started >= limits["timeout_seconds"]:
             raise TimeoutError("Security scan reached its time limit. Start a new scan with a larger timeout.")
@@ -893,7 +944,7 @@ def perform(scan_id, claim):
     assessment_capped = rolling_budget and limits.get("assessment_token_budget") is not None
     verification_capped = rolling_budget and limits.get("verification_token_budget") is not None
 
-    def task_input(task, context, key, saved_histories=None):
+    def task_input(task, context, key, saved_histories=None, *, history_retry=False):
         context = {**context, "language": config.get("language", "English"),
                    "task_contract": config.get("task_contract", "security-task/v2")}
         if task == "assessment":
@@ -902,27 +953,36 @@ def perform(scan_id, claim):
             context["assessment_policy"] = digest(security_engine.INSTRUCTIONS + security_engine.ASSESSMENT_INSTRUCTIONS + supplement)
         identity = digest(json.dumps([cache_config, context], sort_keys=True))
         for source_id, saved_config, cached in saved.get(key, ()):
-            if (cached.get("status") != "completed" or cached.get("result", {}).get("verdict") == "uncertain"
-                    or not payload.reusable_source_context(cached, ai_policy)):
+            if cached.get("status") != "completed" or not reusable_task(cached, ai_policy):
+                continue
+            if history_retry:
+                # A resumed job may reuse its own refreshed result, including a final uncertainty.
+                retry = cached.get("history_retry")
+                if source_id != scan_id or not retry or cached.get("stale_history"):
+                    continue
+                if cached["result"].get("verdict") == "uncertain" and "recheck_required_paths" not in retry:
+                    # Replay the durable rounds to recover evidence requests absent from the older checkpoint.
+                    continue
+            elif cached.get("result", {}).get("verdict") == "uncertain":
                 continue
             contexts = [context]
             if saved_histories and source_id in saved_histories:
                 contexts.append({**context, "history": saved_histories[source_id]})
             for candidate in contexts:
                 if cached.get("input_hash") == digest(json.dumps([saved_config, candidate], sort_keys=True)):
-                    try:
-                        if security_engine.redacted_context(item, cached["result"]) != cached["result"]:
-                            break
-                    except verification.VerificationOutputError:
+                    if not still_redacted(item, cached["result"]):
                         break
                     return context, digest(json.dumps([cache_config, candidate], sort_keys=True)), (source_id, cached)
         return context, identity, None
 
-    def ai(item, task, context, key, allowance=None, *, budget_demand=None, record_required_paths=None, saved_histories=None):
-        context, identity, checkpoint_match = task_input(task, context, key, saved_histories)
+    def ai(item, task, context, key, allowance=None, *, budget_demand=None, required_paths=None, saved_histories=None,
+           history_retry=None):
+        context, identity, checkpoint_match = task_input(task, context, key, saved_histories, history_retry=history_retry)
         if checkpoint_match is not None:
             source_id, cached = checkpoint_match
             if source_id == scan_id:
+                if history_retry and "recheck_required_paths" in cached["history_retry"]:
+                    required_paths[:] = cached["history_retry"]["recheck_required_paths"]
                 return cached["result"]
             save_task(key, "completed", result=cached["result"], input_hash=identity, tokens=0, reused=True,
                       **({"citation_contract": cached["citation_contract"]} if "citation_contract" in cached else {}),
@@ -943,8 +1003,11 @@ def perform(scan_id, claim):
             authorize(db, db.get(Repository, row.repository_id), db.get(User, row.actor_id), db.get(Connection, row.connection_id))
             used = row.progress.get("tokens")
             packing, navigation = None, None
-            for prior in (row.progress.get("tasks", {}).get(key, {}), *(entry[2] for entry in saved.get(key, ()))):
-                if not payload.reusable_source_context(prior, ai_policy):
+            prior_tasks = [row.progress.get("tasks", {}).get(key, {})]
+            if not history_retry:
+                prior_tasks.extend(entry[2] for entry in saved.get(key, ()))
+            for prior in prior_tasks:
+                if not reusable_task(prior, ai_policy):
                     continue
                 if packing is None:
                     packing = prior.get("source_packing")
@@ -992,8 +1055,9 @@ def perform(scan_id, claim):
                             raise ReviewStopped("The shared connection changed during the security scan.")
                         authorize(db, db.get(Repository, current.repository_id), db.get(User, current.actor_id), selected)
 
+                request_key = f"{key}:history-retry" if history_retry else key
                 return execute(config["connection"], credentials, context, instructions=instructions, schema=schema,
-                    validator=validator, claim=claim, stage="security", task_key=f"{key}:round:{round}", scan_id=scan_id,
+                    validator=validator, claim=claim, stage="security", task_key=f"{request_key}:round:{round}", scan_id=scan_id,
                     stopped=stopped, authorize=authorized, effort=effort, token_budget=budget, timeout=timeout,
                     **({"scan_phase": task} if limits.get(f"{task}_token_budget") is not None else {}),
                     **({"budget_demand": budget_demand} if budget_demand is not None else {}))
@@ -1006,11 +1070,19 @@ def perform(scan_id, claim):
                                                 infer=infer, source_packing=packing, output_token_policy=token_policy,
                                                 select_packing=select_packing, navigation=navigation,
                                                 select_navigation=select_navigation, record_sources=record_sources,
-                                                record_required_paths=record_required_paths,
+                                                record_required_paths=required_paths.extend if required_paths is not None else None,
                                                 **({"effort": effort} if effort != "high" else {}),
                                                 **({"max_output_tokens": output_cap} if output_cap is not None else {}))
+            retry_checkpoint = {}
+            if history_retry:
+                # A resumed reassessment can reuse the verdict without replaying its evidence requests.
+                retry_checkpoint = {"stale_history": False, "history_retry": {
+                    **history_retry, "recheck_required_paths": list(dict.fromkeys(required_paths)),
+                }}
             save_task(key, "completed", result=result, input_hash=identity, tokens=usage["tokens"],
-                      citation_contract=security_engine.CITATION_CONTRACT)
+                      **({"assessment_incomplete": usage.get("assessment_incomplete") is True}
+                         if task == "assessment" else {}),
+                      citation_contract=security_engine.CITATION_CONTRACT, **retry_checkpoint)
             return result
         except TransientAuthorizationError:
             raise
@@ -1023,10 +1095,11 @@ def perform(scan_id, claim):
                     tokens = tokens if type(tokens) is int and tokens >= 0 else None
                     used = row.progress.get("tokens")
                     tasks = dict(row.progress.get("tasks", {}))
-                    tasks[key] = {**tasks.get(key, {}), "status": "failed", "tokens": tokens,
+                    total, charge = unit_usage(tasks.get(key, {}), tokens)
+                    tasks[key] = {**tasks.get(key, {}), "status": "failed", "tokens": total,
                                   "error": "Security inference stopped before result acceptance."}
                     row.progress = {**row.progress, "tasks": tasks,
-                                    "tokens": used + tokens if used is not None and tokens is not None else None}
+                                    "tokens": used + charge if used is not None and charge is not None else None}
             raise
         except (verification.VerificationOutputError, RunnerBlocked) as exc:
             tokens = getattr(exc, "usage", {}).get("tokens")
@@ -1043,7 +1116,8 @@ def perform(scan_id, claim):
             save_task(key, "failed", error="AI analysis was interrupted; token consumption is unknown.", tokens=None)
             raise
 
-    problems, observed = [], set()
+    recovery = scan.progress.get("assessment_resume")
+    problems, observed = [], set(recovery["observed"] if recovery else ())
     assessment_problems, uncertain_keys, assessment_blockers = [], set(), set()
     item = None
     try:
@@ -1074,7 +1148,9 @@ def perform(scan_id, claim):
                         item.secret_rules.append(old["evidence"])
             problems.extend(result["problems"])
             with transaction() as db:
-                row = db.get(SecurityScan, scan_id)
+                row = db.get(SecurityScan, scan_id, with_for_update=bool(recovery))
+                if recovery and recovery["history"] != fingerprint(assessment_history_snapshot(db, lock=True)):
+                    raise ValueError("Finding history or scan proposals changed before assessment could resume. Retry this security scan.")
                 row.coverage = {"inventory": item.inventory, "excluded": item.excluded, "problems": item.problems,
                                 "trivy": result["metadata"], "targets": json.loads(item.redact(json.dumps(result["targets"]))),
                                 "redacted_lines": item.secret_lines}
@@ -1162,33 +1238,73 @@ def perform(scan_id, claim):
             direct_targets = config.get("assessment_targets") == ASSESSMENT_TARGETS
             frontier = assessment_frontier if direct_targets else assessment.independent_batch
 
-            def assessment_history_snapshot(db, *, lock=False, fingerprints=None):
-                query = select(SecurityFinding).where(SecurityFinding.repository_id == scan.repository_id).order_by(SecurityFinding.id)
-                findings = list(db.scalars(query.with_for_update() if lock else query))
-                if fingerprints is not None:
-                    fingerprints.update((finding.fingerprint, finding.id) for finding in findings)
-                return [finding_snapshot(row) for row in findings]
+            # Resume after the last committed batch. Replaying a confirmed proposal can
+            # overwrite a later proposal that the refreshed assessment linked to the same finding.
+            proposal_hash = fingerprint(candidates)
+            if recovery:
+                with transaction() as db:
+                    live_history = assessment_history_snapshot(db)
+                    saved_tasks = db.get(SecurityScan, scan_id).progress.get("tasks", {})
+                if recovery["proposals"] != proposal_hash or recovery["history"] != fingerprint(live_history):
+                    raise ValueError("Finding history or scan proposals changed before assessment could resume. Retry this security scan.")
+                pending_ids = set(recovery["remaining"])
+                remaining = [row for row in remaining if row.id in pending_ids]
+                problems.extend(recovery["problems"])
+                # Older checkpoints counted every uncertain verdict as incomplete. Reclassify
+                # only settled proposals; a stale verdict or missing evidence still blocks completion.
+                legacy_warning = "A proposed security finding requires additional verification."
+                saved_problems = list(recovery["assessment_problems"])
+                if legacy_warning in saved_problems:
+                    for position in range(len(candidates)):
+                        task = saved_tasks.get(f"assessment:{position}", {})
+                        if (position not in pending_ids and task.get("status") == "completed"
+                                and task.get("result", {}).get("verdict") == "uncertain"
+                                and not task.get("stale_history") and not evidence_incomplete(task)):
+                            saved_problems.remove(legacy_warning)
+                            if legacy_warning not in saved_problems:
+                                break
+                assessment_problems.extend("A proposed security finding could not be fully assessed."
+                                           if problem == legacy_warning else problem for problem in saved_problems)
+                uncertain_keys.update(map(tuple, recovery["uncertain_keys"]))
+                assessment_completed, assessment_failed = recovery["completed"], recovery["failed"]
+                stage(scan_id, "assessment", "running", claim=claim, completed=assessment_completed, failed=assessment_failed)
 
             def candidate_history(proposal, history):
                 if direct_targets:
                     return direct_assessment_history(
                         proposal, history, item, fingerprints.get(assessment_fingerprint(proposal)),
                     )
-                return assessment_history(proposal, history, item)
+                matches = assessment_history(proposal, history, item)
+                if not proposal.get("related_finding_ids"):
+                    return matches
+                ids = set(proposal["related_finding_ids"]) | {old["id"] for old in matches}
+                return [old for old in history if old["id"] in ids and model_finding_allowed(old, item)]
 
-            def matching_proposal(candidate):
-                for _, _, task in saved.get(f"assessment:{candidate.id}", ()):
+            def matching_proposal(candidate, current_tasks):
+                key = f"assessment:{candidate.id}"
+                for tasks in (current_tasks, *(source.progress.get("tasks", {}) for source in sources)):
+                    task = tasks.get(key, {})
                     result = task.get("result", {})
-                    if (not task.get("stale_history") or result.get("verdict") != "uncertain"
-                            or task.get("proposal") != candidate.proposal
-                            or not payload.reusable_source_context(task, ai_policy)):
+                    retry = task.get("history_retry")
+                    if not retry and not (task.get("stale_history") and result.get("verdict") == "uncertain"):
                         continue
-                    evidence = result["evidence"]
-                    try:
-                        if security_engine.redacted_context(item, evidence) == evidence:
-                            return {**candidate.proposal, "evidence": [*candidate.proposal["evidence"], *evidence]}
-                    except verification.VerificationOutputError:
+                    if task.get("proposal") != candidate.proposal or not reusable_task(task, ai_policy):
                         continue
+                    evidence = list(retry["evidence"]) if retry else []
+                    if task.get("stale_history"):
+                        evidence.extend(citation for citation in result["evidence"] if citation not in evidence)
+                    if not payload.reusable_source_context({"evidence": evidence}, ai_policy) or not still_redacted(item, evidence):
+                        continue
+                    finding_ids = set()
+                    for position in retry["after"] if retry else ():
+                        earlier = tasks.get(f"assessment:{position}", {})
+                        verdict = earlier.get("result", {})
+                        if verdict.get("verdict") == "confirmed":
+                            target = verdict.get("finding_id") or fingerprints.get(assessment_fingerprint(earlier["proposal"]))
+                            if target:
+                                finding_ids.add(target)
+                    return {**candidate.proposal, "evidence": [*candidate.proposal["evidence"], *evidence],
+                            "related_finding_ids": finding_ids}
                 return candidate.proposal
 
             def assessment_context(candidate, history, current_progress):
@@ -1198,7 +1314,7 @@ def perform(scan_id, claim):
                     # Assess with the same source context, including guards not quoted in the allegation.
                     paths = sorted(set(paths) | set(analysis_task.get("context_paths", [])))
                 context = {"proposal": candidate.proposal,
-                    "history": selected_histories[candidate.id] if direct_targets else candidate_history(candidate.proposal, history),
+                    "history": selected_histories[candidate.id] if direct_targets else candidate_history(matching_proposals[candidate.id], history),
                     "head_sha": item.sha, "diff": "",
                     "sources": {"current": {path: item.source(path) for path in paths}}}
                 # Reconstruct history only to recognize cached inputs. New requests use live history.
@@ -1215,14 +1331,30 @@ def perform(scan_id, claim):
                             row = before if candidate.position <= position else after
                         if row is not None:
                             recovered.append(row)
-                    proposal = matching_proposals[candidate.id] if direct_targets else candidate.proposal
-                    saved_histories[source_id] = candidate_history(proposal, recovered)
+                    saved_histories[source_id] = candidate_history(matching_proposals[candidate.id], recovered)
                 return context, saved_histories
 
+            def keep_assessment(key, original):
+                save_task(key, "completed", stale_history=False, history_retry=None,
+                          **{**original, "assessment_incomplete": evidence_incomplete(original)})
+                return original["result"]
+
             def submit_assessment(pool, candidate, context, required_paths, allowance=None, *, budget_demand=None):
-                paths = required_paths[candidate.id] = []
-                return pool.submit(ai, item, "assessment", context[0], f"assessment:{candidate.id}", allowance,
-                                   budget_demand=budget_demand, record_required_paths=paths.extend, saved_histories=context[1])
+                key = f"assessment:{candidate.id}"
+                retry = rechecks.get(candidate.id, {})
+                paths = required_paths[candidate.id] = list(retry.get("required_paths", ()))
+                original = retry.get("if_unchanged")
+                if original and current_tasks[key]["status"] == "queued":
+                    # A predecessor that was itself waiting may have been rejected.
+                    # If the exact original input still applies, its validated verdict still applies.
+                    _, identity, _ = task_input("assessment", context[0], key, history_retry=True)
+                    if (identity == current_tasks[key]["input_hash"] and reusable_task(original, ai_policy)
+                            and still_redacted(item, original["result"])):
+                        kept.add(candidate.id)
+                        return pool.submit(keep_assessment, key, original)
+                return pool.submit(ai, item, "assessment", context[0], key, allowance,
+                                   budget_demand=budget_demand, required_paths=paths, saved_histories=context[1],
+                                   history_retry=retry)
 
             def assessment_responses(pool, ready, admitted, history, current_progress, required_paths, stop_admitting):
                 futures, prepared = {}, {}
@@ -1264,7 +1396,7 @@ def perform(scan_id, claim):
                 while remaining:
                     if stopped():
                         raise ReviewStopped("Security scan cancelled.")
-                    fingerprints = {} if direct_targets else None
+                    fingerprints = {}
                     with transaction() as db:
                         history = assessment_history_snapshot(db, fingerprints=fingerprints)
                         current_progress = db.get(SecurityScan, scan_id).progress
@@ -1273,24 +1405,28 @@ def perform(scan_id, claim):
                         raise ValueError("Token usage is unknown; further AI checks require an explicit retry.")
 
                     required_paths = {}
+                    kept = set()
                     stop_admitting = Event()
                     added_citations = {}
+                    current_tasks = current_progress["tasks"]
+                    rechecks = {row.id: retry for row in remaining
+                                if (retry := current_tasks.get(f"assessment:{row.id}", {}).get("history_retry"))}
+                    matching_proposals = {row.id: matching_proposal(row, current_tasks) for row in remaining}
                     if direct_targets:
-                        matching_proposals = {row.id: matching_proposal(row) for row in remaining}
                         selected_histories = {identity: candidate_history(proposal, history)
                                               for identity, proposal in matching_proposals.items()}
                     if rolling or direct_targets:
                         initial_keys = {}
                         for row in remaining:
                             if direct_targets:
-                                fingerprint = assessment_fingerprint(row.proposal)
+                                proposal_fingerprint = assessment_fingerprint(row.proposal)
                                 keys = assessment_keys(matching_proposals[row.id], item, primary_only=True)
-                                keys.add(("fingerprint", fingerprint))
+                                keys.add(("fingerprint", proposal_fingerprint))
                                 keys.update(("finding", finding["id"]) for finding in selected_histories[row.id])
-                                if target := fingerprints.get(fingerprint):
+                                if target := fingerprints.get(proposal_fingerprint):
                                     keys.add(("finding", target))
                             else:
-                                keys = assessment_keys(row.proposal, item, history)
+                                keys = assessment_keys(matching_proposals[row.id], item, history)
                             initial_keys[row.id] = keys
                         candidate_keys = set().union(*initial_keys.values())
                     if rolling:
@@ -1305,7 +1441,7 @@ def perform(scan_id, claim):
                                  else assessment_batch(remaining, history, item, concurrency))
                         contexts = {row.id: assessment_context(row, history, current_progress) for row in batch}
                         needed = sum(task_input("assessment", contexts[row.id][0], f"assessment:{row.id}",
-                                                contexts[row.id][1])[2] is None for row in batch)
+                                                contexts[row.id][1], history_retry=row.id in rechecks)[2] is None for row in batch)
                         allowance = None if limits["token_budget"] is None or not needed else (limits["token_budget"] - used) // needed
                         futures = {submit_assessment(pool, row, contexts[row.id], required_paths, allowance,
                                                      budget_demand=len(batch) if finite_rolling else None): row for row in batch}
@@ -1331,7 +1467,7 @@ def perform(scan_id, claim):
                         except InferenceStageBudgetError:
                             assessment_failed += 1
                             assessment_problems.append(f"Assessment token budget could not admit assessment: {candidate.proposal['path']}.")
-                            proposal = candidate.proposal
+                            proposal = matching_proposals[candidate.id]
                             uncertain_keys.update(assessment_keys({**proposal, "evidence": [*proposal["evidence"],
                                 *({"path": path} for path in required_paths[candidate.id])]}, item, history))
                         except InferenceBudgetError:
@@ -1359,29 +1495,40 @@ def perform(scan_id, claim):
                     if stopped():
                         raise ReviewStopped("Security scan cancelled.")
                     stale_results = {}
+                    retry_after = {}
+                    conditional = set()
                     if rolling:
                         settling = {identity: wave for identity, wave in admitted.items() if wave < first_failed_wave}
                         batch = [row for row in remaining if row.id in settling]
                     if direct_targets or rolling:
                         waves = ((row.id,) for row in batch) if direct_targets else (
                             wave for _, wave in groupby(settling, key=settling.__getitem__))
-                        earlier_citations = set()
+                        earlier_citations = defaultdict(set)
                         # A later admission may finish before an earlier response reveals their dependency.
                         for wave in waves:
-                            wave_citations = set()
+                            wave_citations = {}
                             for identity in wave:
                                 if identity not in results:
                                     continue
                                 cited = added_citations.get(identity, set())
                                 dependencies = initial_keys[identity] | cited if direct_targets else initial_keys[identity]
-                                if dependencies & earlier_citations:
+                                conflicts = set().union(*(earlier_citations[key] for key in dependencies if key in earlier_citations))
+                                if conflicts:
                                     stale_results[identity] = results[identity] = {
                                         **results[identity], "verdict": "uncertain", "finding_id": None,
                                         "explanation": "Finding history changed during assessment. Retry this security scan to evaluate the candidate with the updated history.",
                                     }
+                                    if not fatal and (identity not in rechecks or identity in kept):
+                                        if conflicts.issubset(retry_after):
+                                            conditional.add(identity)
+                                        retry_after[identity] = sorted(conflicts)
+                                        # The recheck can change history for a later candidate as well.
+                                        wave_citations[identity] = dependencies | cited
                                 elif results[identity]["verdict"] == "confirmed":
-                                    wave_citations.update(dependencies if direct_targets else cited)
-                            earlier_citations.update(wave_citations)
+                                    wave_citations[identity] = dependencies if direct_targets else cited
+                            for identity, citations in wave_citations.items():
+                                for key in citations:
+                                    earlier_citations[key].add(identity)
                     with transaction() as db:
                         row = db.get(SecurityScan, scan_id)
                         if not executing(row, claim) or row.cancel_requested or not live_claim(db, claim):
@@ -1402,11 +1549,17 @@ def perform(scan_id, claim):
                         check_deadline()
                         for candidate in batch:
                             assessed = results.get(candidate.id)
-                            if assessed is None:
+                            if assessed is None or candidate.id in retry_after:
                                 continue
                             if assessed["verdict"] == "uncertain":
-                                assessment_problems.append("A proposed security finding requires additional verification.")
-                                proposal = candidate.proposal
+                                if candidate.id in stale_results:
+                                    assessment_problems.append(
+                                        "Finding history changed during assessment and needs a valid reassessment.")
+                                elif evidence_incomplete(row.progress.get("tasks", {}).get(
+                                        f"assessment:{candidate.id}", {"result": assessed})):
+                                    assessment_problems.append(
+                                        "Required security evidence remains unavailable for a proposed finding.")
+                                proposal = matching_proposals[candidate.id]
                                 uncertain_keys.update(assessment_keys({
                                     **proposal,
                                     "evidence": [*proposal["evidence"], *assessed["evidence"],
@@ -1425,13 +1578,41 @@ def perform(scan_id, claim):
                             tasks = dict(row.progress["tasks"])
                             for identity, assessed in stale_results.items():
                                 key = f"assessment:{identity}"
-                                tasks[key] = {**tasks[key], "result": assessed,
-                                              **({"stale_history": True} if direct_targets else {})}
+                                task = {**tasks[key], "result": assessed, "stale_history": True}
+                                if identity in retry_after:
+                                    # Persist the retry with the findings that made the original input stale.
+                                    task["history_retry"] = {"after": retry_after[identity],
+                                                             "evidence": assessed["evidence"], "prior_tokens": task["tokens"],
+                                                             "required_paths": required_paths[identity]}
+                                    if identity in conditional:
+                                        task["history_retry"]["if_unchanged"] = {
+                                            field: tasks[key][field] for field in
+                                            ("result", "assessment_incomplete", "source_packing", "source_navigation",
+                                             "context_paths", "reused")
+                                            if field in tasks[key]
+                                        }
+                                    task.update(status="queued", reused=False)
+                                    for field in ("source_packing", "source_navigation", "context_paths"):
+                                        task.pop(field, None)
+                                tasks[key] = task
                             row.progress = {**row.progress, "tasks": tasks}
+                        done = {candidate.id for candidate in batch if candidate.id not in retry_after}
+                        remaining = [candidate for candidate in remaining if candidate.id not in done]
+                        assessment_completed -= len(retry_after)
+                        if retry_after or recovery:
+                            db.flush()
+                            recovery = {
+                                "proposals": proposal_hash, "history": fingerprint(assessment_history_snapshot(db)),
+                                "remaining": [candidate.id for candidate in remaining], "observed": sorted(observed),
+                                "completed": assessment_completed, "failed": assessment_failed,
+                                "problems": problems[assessment_problem_count:], "assessment_problems": list(assessment_problems),
+                                "uncertain_keys": sorted(uncertain_keys),
+                            }
+                            row.progress = {**row.progress, "assessment_resume": recovery}
                     if fatal:
                         raise fatal
-                    done = {row.id for row in batch}
-                    remaining = [row for row in remaining if row.id not in done]
+                    if retry_after:
+                        stage(scan_id, "assessment", "running", claim=claim, completed=assessment_completed, failed=assessment_failed)
             stage(scan_id, "assessment",
                   "completed" if len(problems) == assessment_problem_count and not assessment_problems else "partial",
                   claim=claim)
@@ -1640,7 +1821,7 @@ def report_data(db, scan, problems):
 
 
 def work_units(progress):
-    return [{"task": key, **{name: value for name, value in task.items() if name not in {"result", "proposal"}}}
+    return [{"task": key, **{name: value for name, value in task.items() if name not in {"result", "proposal", "history_retry"}}}
             for key, task in progress.get("tasks", {}).items()]
 
 
@@ -1704,7 +1885,7 @@ def public_scan(scan):
                 result.report = {**result.report, "problems": [problem.replace(old, message) if isinstance(problem, str) else problem
                                                              for problem in result.report["problems"]]}
     result.progress = {key: value for key, value in result.progress.items()
-                       if key not in {"tasks", "execution", "execution_seconds"}}
+                       if key not in {"tasks", "execution", "execution_seconds", "assessment_resume"}}
     result.progress["work"] = {state: sum(task["status"] == state for task in tasks.values())
                                 for state in ("running", "completed", "failed", "interrupted")}
     result.progress["work"]["reused"] = sum(bool(task.get("reused")) for task in tasks.values())

@@ -2242,10 +2242,45 @@ test("security assessments and open drawer update live through validation withou
   expect(writes).toEqual([]);
 });
 
-test("partial scans identify unresolved assessments when all source files were analyzed", async ({ page }) => {
-  await mock(page);
+test("completed scans retain proposals that require verification and allow retry", async ({ page }, info) => {
+  const writes = await mock(page);
+  const candidate = securityAssessment("0", { outcome: "uncertain",
+    result: { verdict: "uncertain", explanation: "The supplied source does not establish whether all callers check ownership.", evidence: [] } });
   await page.route("**/api/v1/security/scans/scan", (route) => route.fulfill({ json: {
-    repository, scan: { ...scan, status: "partial", stages: { ...scan.stages,
+    repository, scan: { ...scan, stages: { ...scan.stages,
+      analysis: { status: "completed", total: 1, completed: 1 },
+      assessment: { status: "completed", total: 1, completed: 1 },
+    }, report: { unsettled_candidates: [{ proposal: candidate.proposal, assessment: candidate.result }] } },
+    can_write: true, finding_count: 1, finding_state_counts: { open: 1 }, activity_count: 0, activity: [],
+    assessment: { total: 1, status_counts: { completed: 1 }, outcome_counts: { uncertain: 1 }, revision: "1" },
+  } }));
+  await page.goto("/security/scans/scan");
+  await expect(page.locator("main header").getByText(/^completed$/i)).toBeVisible();
+  const stages = page.getByRole("region", { name: "Scan stages" });
+  await expect(stages).toContainText("Scan complete with warnings");
+  await expect(stages).toContainText("1 / 1 files");
+  await expect(stages.getByText("1 proposed finding requires verification.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Requires verification" })).toBeVisible();
+  await page.locator("summary").getByText("Security candidate 0", { exact: true }).click();
+  await expect(page.getByText("The supplied source does not establish whether all callers check ownership.", { exact: true })).toBeVisible();
+  await page.locator("main header").screenshot({ path: info.outputPath("scan-completed-with-warning.png") });
+
+  await page.getByRole("button", { name: "Retry scan", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Retry security scan" });
+  await dialog.getByRole("button", { name: "Retry scan", exact: true }).click();
+  await expect(page).toHaveURL(/\/security\/scans\/queued$/);
+  expect(writes[0]).toEqual({
+    path: "/security/scans/scan/retry",
+    body: { connection_id: "connection", model: "test-model", request_key: expect.any(String) },
+  });
+});
+
+test("saved partial scans identify inconclusive proposals when all assessments finished", async ({ page }) => {
+  await mock(page);
+  const problem = "A proposed security finding requires additional verification.";
+  await page.route("**/api/v1/security/scans/scan", (route) => route.fulfill({ json: {
+    repository, scan: { ...scan, status: "partial", error: problem,
+      report: { problems: [problem, problem] }, stages: { ...scan.stages,
       analysis: { status: "completed", total: 1, completed: 1 },
       assessment: { status: "partial", total: 2, completed: 2 },
     } }, can_write: false, finding_count: 0, activity_count: 0, activity: [],
@@ -2255,9 +2290,45 @@ test("partial scans identify unresolved assessments when all source files were a
   await expect(page.locator("main header").getByText("Partial", { exact: true })).toBeVisible();
   const stages = page.getByRole("region", { name: "Scan stages" });
   await expect(stages).toContainText("1 / 1 files");
-  const explanation = stages.getByText("Assessment: 2 inconclusive proposals.", { exact: true });
+  const explanation = stages.getByText("2 proposed findings require verification.", { exact: true });
   await expect(explanation).toBeVisible();
   expect(await explanation.evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(true);
+});
+
+test("partial scans show unfinished assessment work alongside an inconclusive proposal", async ({ page }) => {
+  await mock(page);
+  await page.route("**/api/v1/security/scans/scan", (route) => route.fulfill({ json: {
+    repository, scan: { ...scan, status: "partial", stages: { ...scan.stages,
+      analysis: { status: "completed", total: 1, completed: 1 },
+      assessment: { status: "partial", total: 2, completed: 1, failed: 1 },
+    } }, can_write: false, finding_count: 0, activity_count: 0, activity: [],
+    assessment: { total: 2, status_counts: { completed: 1, failed: 1 },
+      outcome_counts: { uncertain: 1, failed: 1 }, revision: "1" },
+  } }));
+  await page.goto("/security/scans/scan");
+  const stages = page.getByRole("region", { name: "Scan stages" });
+  const explanation = stages.getByText("Incomplete: Assessment. 1 proposed finding requires verification.", { exact: true });
+  await expect(explanation).toBeVisible();
+  expect(await explanation.evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(true);
+  await stages.getByRole("button", { name: "Scan stage details" }).click();
+  await expect(page.getByText("1 failed", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry scan", exact: true })).toHaveCount(0);
+});
+
+test("partial scans show assessment evidence gaps even when every task returned a result", async ({ page }) => {
+  await mock(page);
+  const problem = "Required security evidence remains unavailable for a proposed finding.";
+  await page.route("**/api/v1/security/scans/scan", (route) => route.fulfill({ json: {
+    repository, scan: { ...scan, status: "partial", error: problem, report: { problems: [problem] },
+      stages: { ...scan.stages, assessment: { status: "partial", total: 1, completed: 1 } } },
+    can_write: true, finding_count: 0, activity_count: 0, activity: [],
+    assessment: { total: 1, status_counts: { completed: 1 }, outcome_counts: { uncertain: 1 }, revision: "1" },
+  } }));
+  await page.goto("/security/scans/scan");
+  const stages = page.getByRole("region", { name: "Scan stages" });
+  await expect(stages).toContainText("Incomplete: Assessment. 1 proposed finding requires verification.");
+  await expect(page.getByRole("paragraph").filter({ hasText: problem })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry scan", exact: true })).toBeVisible();
 });
 
 test("security assessment pagination retains live updates and failures hide sensitive history after access loss", async ({ page }) => {
