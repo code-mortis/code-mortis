@@ -4384,7 +4384,8 @@ def test_finished_report_grades_migration_uses_saved_findings_and_preserves_fail
 
 
 @pytest.mark.parametrize("lost_response", [False, True])
-def test_verified_issue_close_and_recurrence_reopen_reconcile_without_inference(seed, security_github, monkeypatch, lost_response):
+@pytest.mark.parametrize("unsettled", [False, True])
+def test_verified_issue_close_and_recurrence_reopen_reconcile_without_inference(seed, security_github, monkeypatch, lost_response, unsettled):
     with transaction() as db:
         scan = saved_scan(db, seed, "completed")
         finding = saved_finding(db, seed, scan, state="resolved")
@@ -4424,8 +4425,12 @@ def test_verified_issue_close_and_recurrence_reopen_reconcile_without_inference(
     with transaction() as db:
         finding = db.get(SecurityFinding, identity)
         assert finding.state == "resolved" and finding.issue["closed_by_app"] and finding.issue["sync_status"] == "synced", finding.issue
-        finding.state, finding.version = "open", 1
-        finding.issue = {**finding.issue, "desired_state": "open", "intent_version": 1}
+        recurrence = saved_scan(db, seed)
+        security.observe(db, recurrence, {**finding.evidence, "source_sha": recurrence.head_sha})
+        recurrence.status = "completed"
+        recurrence.report = {"unsettled_candidates": [
+            {"proposal": {"path": "other.py"}, "assessment": {"verdict": "uncertain"}},
+        ] if unsettled else []}
     security_issues.sync(identity)
     with transaction() as db:
         finding = db.get(SecurityFinding, identity)

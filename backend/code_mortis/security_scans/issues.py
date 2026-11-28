@@ -261,7 +261,8 @@ def sync(finding_id):
                 saved, state, version = dict(finding.issue), finding.state, finding.version
                 scan = db.get(SecurityScan, saved.get("verification_scan_id")) if saved.get("verification_scan_id") else None
                 scan_sha, scan_branch = (scan.head_sha, scan.branch) if scan else (None, None)
-                scan_verified = bool(scan and scan.status == "completed" and not scan.report.get("unsettled_candidates"))
+                scan_verified = bool(scan and scan.status == "completed"
+                                     and (saved.get("desired_state") == "open" or not scan.report.get("unsettled_candidates")))
                 if scan and not scan_verified and scan.status in {"completed", "partial"} and saved.get("desired_state") == "closed":
                     observation = db.scalar(select(SecurityOccurrence).where(
                         SecurityOccurrence.scan_id == scan.id, SecurityOccurrence.finding_id == finding.id,
