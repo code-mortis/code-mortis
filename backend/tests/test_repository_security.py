@@ -1,5 +1,6 @@
 import json
 import subprocess
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
@@ -2187,6 +2188,7 @@ def test_security_stage_status_only_reflects_its_own_results(
     proposal = {"title": "Synthetic defect", "category": "test", "severity": "low", "path": "app.py",
         "explanation": "Synthetic", "trigger": "Input", "impact": "Impact", "remediation": "Fix",
         "verification": "Test", "evidence": [citation]}
+    assessment_calls = []
 
     def ask(*args, **kwargs):
         task, context = args[3:5]
@@ -2197,6 +2199,8 @@ def test_security_stage_status_only_reflects_its_own_results(
                         feedback={"errors": [{"reason": "invented quote"}]})
                 return {"findings": [], "required_paths": []}, {"tokens": 12}
             return {"findings": [proposal], "required_paths": []}, {"tokens": 12}
+        if task == "assessment":
+            assessment_calls.append(context["proposal"]["path"])
         verdict = assessment_result if task == "assessment" else verification_result
         if verdict == "error":
             if task == "verification":
@@ -2216,6 +2220,7 @@ def test_security_stage_status_only_reflects_its_own_results(
         identity = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
             connection_id="connection", request_key=uid())).id
     perform_security(identity, "test:1")
+    assert assessment_calls == ["app.py"]
     with transaction() as db:
         scan = db.get(SecurityScan, identity)
         partial = bool(earlier_error or assessment_result != "rejected" or verification_result != "still_present")
@@ -2427,7 +2432,8 @@ def test_security_assessment_ignores_supporting_path_bridges_but_orders_finding_
 
 
 @pytest.mark.parametrize("discovery", [
-    "queued", "in_flight", "same_wave", "late_later", "shared_expansion", "external_history", "late_quota", "late_unknown",
+    "queued", "in_flight", "same_wave", "late_later", "shared_expansion", "shared_expansion_uncertain",
+    "shared_expansion_budget", "chained_overlap", "chained_overlap_rejected", "external_history", "late_quota", "late_unknown",
 ])
 @pytest.mark.parametrize("budget", [None, 200_000])
 def test_security_assessment_refills_free_slots_and_waits_for_saved_history(
@@ -2447,13 +2453,27 @@ def test_security_assessment_refills_free_slots_and_waits_for_saved_history(
 
     initial = set(paths[:4])
     late_failure = discovery in {"late_quota", "late_unknown"}
-    same_wave = discovery in {"same_wave", "late_later", "shared_expansion"}
-    refilled_path = "linked.py" if discovery == "in_flight" or same_wave or late_failure else "fifth.py"
+    shared_expansion = discovery.startswith("shared_expansion")
+    same_wave = discovery in {"same_wave", "late_later"} or shared_expansion
+    affected = {}
+    supporting_paths = {}
+    if shared_expansion:
+        supporting_paths = {"first.py": ["support.py"], "slow1.py": ["support.py"]}
+    if same_wave:
+        affected = {"slow1.py": "first.py"}
+    elif discovery == "in_flight":
+        affected = {"linked.py": "slow1.py"}
+    elif discovery in {"chained_overlap", "chained_overlap_rejected"}:
+        affected = {"slow1.py": "first.py"}
+        if discovery == "chained_overlap":
+            affected["slow2.py"] = "slow1.py"
+        supporting_paths = {"first.py": ["left.py"], "slow1.py": ["left.py", "right.py"], "slow2.py": ["right.py"]}
+    refilled_path = "linked.py" if affected or late_failure else "fifth.py"
     barrier, lock = Barrier(4), Lock()
     release, refilled, first_collected = Event(), Event(), Event()
     initial_collected = Event()
-    started = []
-    retrying, retry_matches = False, []
+    started, task_keys = [], {}
+    explicit_retry, explicit_matches = False, []
     active = peak = 0
     original_stage = security.stage
 
@@ -2466,7 +2486,6 @@ def test_security_assessment_refills_free_slots_and_waits_for_saved_history(
                 initial_collected.set()
 
     def ask(*args, **kwargs):
-        nonlocal active, peak
         task, context = args[3:5]
         if task == "analysis":
             path = context["assigned_path"]
@@ -2476,21 +2495,48 @@ def test_security_assessment_refills_free_slots_and_waits_for_saved_history(
             proposals = [proposal, {**proposal, "title": "Related"}] if path == "first.py" else [proposal]
             return {"findings": proposals, "required_paths": []}, {"tokens": 12}
         assert task == "assessment"
+        return kwargs["infer"](context, schema={}, instructions="Assess synthetic test", validator=None,
+                               budget=args[5], timeout=args[6], round=1)
+
+    def infer(connection, credentials, context, *, task_key, scan_phase=None, **kwargs):
+        nonlocal active, peak
         proposal = context["proposal"]
         title = proposal["title"]
-        if retrying:
+        if explicit_retry:
             match = None
             if title in {"Related", "slow1.py"}:
                 match, = [entry["id"] for entry in context["history"] if entry["id"] == first_id]
             if title == "slow1.py":
-                retry_matches.append(match)
+                explicit_matches.append(match)
             return {"verdict": "confirmed", "finding_id": match, "explanation": "Checked",
                     "evidence": proposal["evidence"], "required_paths": []}, {"tokens": 12}
         with lock:
+            recheck = title in task_keys
+            task_keys.setdefault(title, []).append(task_key)
             started.append(title)
             active += 1
             peak = max(peak, active)
         try:
+            evidence = [*proposal["evidence"], *(citation(path) for path in supporting_paths.get(title, []))]
+            if recheck:
+                earlier_path = affected[title]
+                earlier, = [entry for entry in context["history"] if entry["path"] == earlier_path]
+                if discovery == "chained_overlap" and title == "slow2.py":
+                    assert all(entry["path"] != "first.py" for entry in context["history"])
+                with transaction() as db:
+                    assert db.scalar(select(SecurityOccurrence.id).where(
+                        SecurityOccurrence.scan_id == identity, SecurityOccurrence.finding_id == earlier["id"]))
+                if discovery == "shared_expansion_budget":
+                    assert scan_phase == "assessment"
+                    raise security.InferenceStageBudgetError("Assessment cap reached", {"tokens": 0})
+                if discovery == "shared_expansion_uncertain":
+                    verdict = "uncertain"
+                elif discovery in {"shared_expansion", "chained_overlap"}:
+                    verdict = "confirmed"
+                else:
+                    verdict = "rejected"
+                return {"verdict": verdict, "finding_id": None, "explanation": "Checked fresh history",
+                        "evidence": evidence, "required_paths": []}, {"tokens": 12}
             if title in initial:
                 barrier.wait(timeout=10)
             if title == refilled_path:
@@ -2517,7 +2563,6 @@ def test_security_assessment_refills_free_slots_and_waits_for_saved_history(
                         SecurityOccurrence.scan_id == identity, SecurityOccurrence.finding_id == accepted["id"]))
                 if title == "Related":
                     finding_id = accepted["id"]
-            evidence = proposal["evidence"]
             if (discovery == "queued" and title in {"first.py", "Related"}
                     or discovery == "in_flight" and title == "slow1.py"):
                 evidence = [*evidence, citation("linked.py")]
@@ -2525,8 +2570,6 @@ def test_security_assessment_refills_free_slots_and_waits_for_saved_history(
                 evidence = [*evidence, citation("slow1.py")]
             elif discovery == "late_later" and title == "slow1.py":
                 evidence = [*evidence, citation("first.py")]
-            elif discovery == "shared_expansion" and title in {"first.py", "slow1.py"}:
-                evidence = [*evidence, citation("support.py")]
             return {"verdict": "confirmed", "finding_id": finding_id, "explanation": "Checked",
                     "evidence": evidence, "required_paths": []}, {"tokens": 12}
         finally:
@@ -2534,10 +2577,15 @@ def test_security_assessment_refills_free_slots_and_waits_for_saved_history(
                 active -= 1
 
     monkeypatch.setattr(security_engine, "ask", ask)
+    monkeypatch.setattr(workflow_inference, "execute", infer)
     monkeypatch.setattr(security, "stage", stage)
+    request = {"connection_id": "connection", "concurrency": 4, "token_budget": budget}
     with transaction() as db:
+        if discovery == "shared_expansion_budget":
+            repo = db.get(Repository, seed["repo"].id)
+            repo.scan_settings = {**repo.scan_settings, "assessment_token_budget": 100_000}
         identity = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
-            connection_id="connection", request_key=uid(), concurrency=4, token_budget=budget)).id
+            **request, request_key=uid())).id
 
     with ThreadPoolExecutor(max_workers=1) as executor:
         worker = executor.submit(perform_security, identity, "test:1")
@@ -2573,33 +2621,184 @@ def test_security_assessment_refills_free_slots_and_waits_for_saved_history(
             assert "Related" not in started
             assert scan.progress["tokens"] == (72 + 12 * len(started) if discovery == "late_quota" else None)
         else:
-            assert len(started) == scan.stages["assessment"]["completed"] == 7
-            assert scan.progress["tokens"] == 156
-            if discovery == "queued":
-                assert scan.status == "completed", scan.error
+            expected = Counter([*paths, "Related"])
+            budget_refused = discovery == "shared_expansion_budget"
+            partial = budget_refused or discovery == "shared_expansion_uncertain"
+            expected.update(affected.keys())
+            assert Counter(started) == expected
+            assessment_stage = scan.stages["assessment"]
+            assert assessment_stage["completed"] + assessment_stage["failed"] == assessment_stage["total"] == 7
+            assert scan.progress["tokens"] == 156 + (0 if budget_refused else 12 * len(affected))
+            assert scan.status == assessment_stage["status"] == ("partial" if partial else "completed"), scan.error
+            if not affected:
                 assert started[-2:] == ["Related", "linked.py"]
-            else:
-                assert scan.status == "partial"
-                position, withheld = (2, "slow1.py") if same_wave else (5, "linked.py")
+            for path in affected:
+                first_key, retry_key = task_keys[path]
+                assert first_key != retry_key
+                position = paths.index(path) + 1  # Related is another proposal for the first path.
                 task = scan.progress["tasks"][f"assessment:{position}"]
-                assert task["tokens"] == 12 and task["result"]["verdict"] == "uncertain"
-                assert task["stale_history"] is True
-                assert "history changed" in task["result"]["explanation"]
-                assert not db.scalar(select(SecurityFinding.id).where(SecurityFinding.path == withheld))
-                assert scan.report["unsettled_candidates"][0]["assessment"] == task["result"]
-        if discovery == "late_later":
+                assert task["tokens"] == (12 if budget_refused else 24)
+                assert task["proposal"]["evidence"] == [citation(path)]
+                affected_finding = db.scalar(select(SecurityFinding.id).where(SecurityFinding.path == path))
+                assert bool(affected_finding) == (discovery in {"shared_expansion", "chained_overlap"})
+                if not budget_refused:
+                    verdict = "uncertain" if partial else "confirmed" if affected_finding else "rejected"
+                    assert task["result"]["verdict"] == verdict
+                    assert task["result"]["explanation"] == "Checked fresh history"
+                if partial:
+                    assert len(scan.report["unsettled_candidates"]) == 1
+                    assert scan.report["unsettled_candidates"][0]["assessment"] == task["result"]
+            if discovery == "chained_overlap_rejected":
+                downstream = scan.progress["tasks"]["assessment:3"]
+                assert downstream["tokens"] == 12 and downstream["result"]["verdict"] == "confirmed"
+                assert downstream["result"]["explanation"] == "Checked"
+                assert db.scalar(select(SecurityFinding.id).where(SecurityFinding.path == "slow2.py"))
+        if discovery == "shared_expansion_budget":
             first_id = db.scalar(select(SecurityFinding.id).where(SecurityFinding.path == "first.py"))
             retry_id = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
-                connection_id="connection", request_key=uid(), concurrency=4, token_budget=budget), parent=scan).id
+                **request, request_key=uid()), parent=scan).id
 
-    if discovery == "late_later":
-        retrying = True
+    if discovery == "shared_expansion_budget":
+        explicit_retry = True
         perform_security(retry_id, "retry:1")
         with transaction() as db:
             retry = db.get(SecurityScan, retry_id)
             assert retry.status == "completed", retry.error
-            assert retry_matches == [first_id]
+            assert explicit_matches == [first_id]
             assert db.get(SecurityFinding, first_id).path == "slow1.py"
+
+
+@pytest.mark.parametrize("interruption", ["after_recheck", "after_recheck_with_trivy", "before_recheck", "before_recheck_with_edit"])
+def test_security_assessment_history_recheck_resumes_safely(seed, security_github, monkeypatch, tmp_path, interruption):
+    paths = ("first.py", "second.py")
+    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
+    item.inventory = {path: {"code": True, "hash": digest(path), "lines": 1} for path in paths}
+    item.source = lambda path, sha=None: path
+    item.renamed = lambda sha, path: path
+    with_trivy = interruption == "after_recheck_with_trivy"
+    scanner_finding = {"kind": "infrastructure", "title": "Scanner finding", "severity": "medium",
+                       "path": "first.py", "fingerprint": digest("trivy"), "sources": ["trivy"],
+                       "rule_id": "synthetic", "source_sha": SHA, "source_hash": digest("first.py")}
+    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
+    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {
+        "findings": [scanner_finding] if with_trivy else [], "targets": {}, "problems": [], "metadata": {},
+    })
+
+    def citation(path):
+        return {"revision": "current", "path": path, "start_line": 1, "end_line": 1, "quote": path}
+
+    barrier = Barrier(2)
+    calls = []
+    finish, stage = security.finish, security.stage
+    after_recheck = interruption.startswith("after_recheck")
+    external_edit = interruption == "before_recheck_with_edit"
+    interrupted = False
+
+    def ask(*args, **kwargs):
+        task, context = args[3:5]
+        if interrupted:
+            assert not after_recheck and not external_edit, "Job resume should use saved inference."
+            assert task == "assessment" and context["proposal"]["path"] == "second.py" and context["history"]
+        if task == "analysis":
+            path = context["assigned_path"]
+            proposal = {"title": path, "category": "test", "severity": "low", "path": path,
+                        "explanation": "Synthetic", "trigger": "Input", "impact": "Impact", "remediation": "Fix",
+                        "verification": "Test", "evidence": [citation(path)]}
+            calls.append((task, path))
+            return {"findings": [proposal], "required_paths": []}, {"tokens": 12}
+        assert task == "assessment"
+        proposal = context["proposal"]
+        path = proposal["path"]
+        calls.append((task, path))
+        finding_id = None
+        if context["history"]:
+            earlier, = context["history"]
+            assert earlier["path"] == "first.py"
+            if with_trivy:
+                assert earlier["kind"] == "infrastructure"
+                assert bool(earlier["evidence"].get("ai_analysis")) == (path == "second.py")
+            else:
+                assert path == "second.py"
+            finding_id = earlier["id"]
+        if path == "first.py" or not context["history"]:
+            barrier.wait(timeout=10)
+        return {"verdict": "confirmed", "finding_id": finding_id, "explanation": "Checked",
+                "evidence": [*proposal["evidence"], citation("support.py")], "required_paths": []}, {"tokens": 12}
+
+    def interrupt():
+        nonlocal interrupted
+        interrupted = True
+        raise pat_provenance.TransientAuthorizationError("Temporary authorization outage")
+
+    def interrupted_finish(*args, **kwargs):
+        if not interrupted:
+            interrupt()
+        return finish(*args, **kwargs)
+
+    def interrupted_stage(scan_id, name, status, **kwargs):
+        stage(scan_id, name, status, **kwargs)
+        if interrupted or name != "assessment" or status != "running" or kwargs.get("completed") != 1:
+            return
+        with transaction() as db:
+            task = db.get(SecurityScan, scan_id).progress["tasks"].get("assessment:1", {})
+        if task.get("stale_history") and task["status"] == "queued":
+            interrupt()
+
+    monkeypatch.setattr(security_engine, "ask", ask)
+    if after_recheck:
+        monkeypatch.setattr(security, "finish", interrupted_finish)
+    else:
+        monkeypatch.setattr(security, "stage", interrupted_stage)
+    with transaction() as db:
+        scan_id = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
+            connection_id="connection", request_key=uid(), concurrency=2)).id
+        job_id = db.scalar(select(Job.id).where(Job.kind == "security_scan", Job.payload["scan_id"].as_string() == scan_id))
+
+    jobs.execute_job(job_id)
+    with transaction() as db:
+        scan = db.get(SecurityScan, scan_id)
+        assert scan.status == "queued" and scan.progress["tokens"] == (60 if after_recheck else 48)
+        finding, = db.scalars(select(SecurityFinding))
+        assert finding.path == ("second.py" if after_recheck and not with_trivy else "first.py")
+        finding_id, version = finding.id, finding.version
+        original_occurrence = db.scalars(select(SecurityOccurrence)).one().snapshot
+        if with_trivy:
+            assert version == original_occurrence["version"] + 2
+            assert finding.evidence["ai_analysis"]["path"] == "second.py"
+        saved_evidence = finding.evidence
+        task = scan.progress["tasks"]["assessment:1"]
+        if after_recheck:
+            assert task["result"]["finding_id"] == finding_id
+        else:
+            assert task["status"] == "queued" and task["stale_history"] is True
+        if external_edit:
+            finding.state = "accepted_risk"
+            finding.version += 1
+        db.get(Job, job_id).available_at = now()
+
+    jobs.execute_job(job_id)
+    expected = Counter((task, path) for task in ("analysis", "assessment") for path in paths)
+    if not external_edit:
+        expected["assessment", "second.py"] += 1
+    assert Counter(calls) == expected
+    with transaction() as db:
+        scan = db.get(SecurityScan, scan_id)
+        finding, = db.scalars(select(SecurityFinding))
+        assert finding.id == finding_id
+        occurrence = db.scalars(select(SecurityOccurrence)).one()
+        assert (occurrence.finding_id, occurrence.snapshot) == (finding_id, original_occurrence)
+        if external_edit:
+            assert scan.status == "partial", scan.error
+            assert "Finding history or scan proposals changed before assessment could resume" in scan.error
+            assert scan.progress["tokens"] == 48
+            assert (finding.path, finding.state, finding.version) == ("first.py", "accepted_risk", version + 1)
+        else:
+            assert scan.status == "completed", scan.error
+            assert scan.progress["tokens"] == 60 and scan.progress["tasks"]["assessment:1"]["tokens"] == 24
+            if with_trivy:
+                assert (finding.path, finding.version, finding.evidence) == ("first.py", version, saved_evidence)
+            else:
+                assert (finding.path, finding.version) == ("second.py", version if after_recheck else version + 1)
 
 
 @pytest.mark.parametrize("history_changed", [False, True])
