@@ -162,6 +162,29 @@ def test_finding_filters_apply_to_every_breakdown(client, monkeypatch):
     }
 
 
+def test_category_variants_share_one_key_and_saved_values_stay_unchanged(client):
+    with transaction() as db:
+        run(db)
+        finding(db, "lower", category="correctness")
+        finding(db, "title", category="Correctness", status="resolved")
+        finding(db, "spaced", category="Data  Integrity ")
+        finding(db, "snake", category="data_integrity")
+        finding(db, "other", category="performance")
+
+    overview = get(client)
+    assert {row["key"]: row["count"] for row in overview["categories"]} == {
+        "correctness": 2, "data integrity": 2, "performance": 1,
+    }
+    filtered = get(client, "findings", QUERY + "&category=CORRECTNESS")
+    assert (filtered["total"], filtered["unfiltered_total"]) == (2, 5)
+    assert filtered["categories"] == [{"key": "correctness", "count": 2}]
+    assert filtered["category_options"] == ["correctness", "data integrity", "performance"]
+    assert {row["key"]: row["count"] for row in filtered["statuses"]} == {"open": 1, "resolved": 1, "dismissed": 0}
+    assert get(client, "findings", QUERY + "&category=Data_Integrity")["total"] == 2
+    with transaction() as db:
+        assert (db.get(Finding, "title").category, db.get(Finding, "spaced").category) == ("Correctness", "Data  Integrity ")
+
+
 def test_timezone_dst_and_exclusive_end(client):
     start = datetime(2026, 3, 8, 5, tzinfo=UTC)
     end = datetime(2026, 3, 9, 4, tzinfo=UTC)

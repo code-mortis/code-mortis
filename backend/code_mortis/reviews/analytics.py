@@ -28,6 +28,13 @@ from code_mortis.schemas.analytics import (
 SEVERITIES = ("critical", "high", "medium", "low")
 STATUSES = ("open", "resolved", "dismissed")
 STAGES = ("review", "assessment", "verification", "summary")
+# Saved categories keep their original text; analytics groups case, spacing and underscore variants under one key.
+CATEGORY = func.lower(func.trim(func.regexp_replace(Finding.category, r"[\s_]+", " ", "g")))
+
+
+def category_key(value):
+    """Python twin of CATEGORY, used for filter values so they match every saved variant."""
+    return " ".join(value.replace("_", " ").split()).lower()
 
 
 def ordered(rows, ordering, key=lambda row: row.key, count=lambda row: row.count):
@@ -110,7 +117,7 @@ class Scope:
 
     def grouped_findings(self, *conditions, by_repository=False):
         bucket = func.date_trunc(self.bucket, func.timezone(self.filters.timezone, Finding.created_at))
-        fields = (bucket.label("date"), Finding.severity, Finding.category, Finding.status)
+        fields = (bucket.label("date"), Finding.severity, CATEGORY.label("category"), Finding.status)
         if by_repository:
             fields = (PullRequest.repository_id, *fields)
         query = self.query(Finding, *fields, func.count().label("count")).where(*conditions).group_by(*fields)
@@ -292,7 +299,7 @@ def findings(scope):
     conditions = [
         column.in_(values) for column, values in (
             (Finding.severity, scope.filters.severity),
-            (Finding.category, scope.filters.category),
+            (CATEGORY, sorted({category_key(value) for value in scope.filters.category})),
             (Finding.status, scope.filters.status),
         ) if values
     ]
@@ -300,7 +307,7 @@ def findings(scope):
     severity, category, status = finding_totals(rows)
     unfiltered_categories = category
     if conditions:
-        category_counts = scope.query(Finding, Finding.category, func.count()).group_by(Finding.category)
+        category_counts = scope.query(Finding, CATEGORY, func.count()).group_by(CATEGORY)
         unfiltered_categories = dict(scope.db.execute(category_counts).all())
     points = scope.trend()
     for row in rows:
