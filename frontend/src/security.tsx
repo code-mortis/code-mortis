@@ -110,8 +110,8 @@ function ScanStages({ scan, assessment, uncertain }: { scan: Scan; assessment?: 
       : `${current?.label ?? "Scan"} ${label(scan.status).toLowerCase()}`;
   const Icon = warnings ? TriangleAlert : scan.status === "completed" ? CircleCheck : running ? CircleDot : scan.status === "failed" ? CircleX
     : scan.status === "blocked" ? Pause : scan.status === "cancelled" ? CircleSlash : Circle;
-  const color = warnings || scan.status === "blocked" ? "text-amber-800 dark:text-amber-300"
-    : scan.status === "completed" ? "text-emerald-700 dark:text-emerald-300" : scan.status === "failed" ? "text-red-700 dark:text-red-300"
+  const color = warnings || scan.status === "blocked" ? "text-warning"
+    : scan.status === "completed" ? "text-success" : scan.status === "failed" ? "text-destructive"
       : running ? "text-primary" : "text-muted-foreground";
   const explanation = scan.status === "queued" ? "Waiting for a worker to start the scan." : running
     ? ({ snapshot: "Preparing repository files.", trivy: "Checking dependencies and configuration.",
@@ -823,7 +823,7 @@ function FindingContents({ detail, snapshot, headSha }: { detail: Schema["Securi
       <div className="flex flex-wrap items-center gap-2"><SecurityStatus value={text(selectedEvidence.severity) || "unknown"} /><FindingCategory value={text(selectedEvidence.kind) || "unknown"} /></div>
     </div>
     <div className="grid shrink-0 grid-cols-[18px_minmax(0,1fr)] items-start gap-x-3 gap-y-1 border-y bg-muted/50 px-6 py-4 sm:grid-cols-[18px_minmax(0,1fr)_auto]" data-slot="security-finding-status">
-      <StatusIcon className={`mt-0.5 size-[18px] ${finding.state === "resolved" ? "text-emerald-800 dark:text-emerald-300" : "text-muted-foreground"}`} aria-hidden="true" />
+      <StatusIcon className={`mt-0.5 size-[18px] ${finding.state === "resolved" ? "text-success" : "text-muted-foreground"}`} aria-hidden="true" />
       <div className="space-y-1"><div className="flex flex-wrap items-center gap-2"><span className="text-xs text-muted-foreground">Current status</span><SecurityStatus value={finding.state} /></div><p className="text-xs leading-relaxed text-muted-foreground">Original scan evidence and resolution history are preserved.</p></div>
       <Button variant="link" size="sm" className="col-start-2 min-h-11 justify-self-start px-0 text-xs sm:col-start-auto sm:min-h-8" onClick={() => { setTab("activity"); activityTab.current?.focus(); }}>View activity</Button>
     </div>

@@ -92,7 +92,7 @@ export function Inbox({ admin }: { admin: boolean }) {
       <PullRequestListHeading />
       {list.items.map((pr) => <PullRequestRow key={pr.id} id={pr.id} number={pr.number} repositoryId={pr.repository_id} admin={admin} ignored={pr.ignored} title={pr.title} findings={pr.open_findings} timestamp={pr.created_at}
         state={{ inbox: `${location.pathname}${location.search}` }}
-        metadata={<><span>#{pr.number} ·</span><span className="break-all">{pr.repository_name}</span><span className="break-all">@{pr.author}</span>{pr.publication === "failed" && <span className="text-destructive">Publication failed</span>}{pr.publication === "partially_published" && <span className="text-amber-800 dark:text-amber-300">Partially published</span>}{pr.draft && <span>Draft</span>}</>}
+        metadata={<><span>#{pr.number} ·</span><span className="break-all">{pr.repository_name}</span><span className="break-all">@{pr.author}</span>{pr.publication === "failed" && <span className="text-destructive">Publication failed</span>}{pr.publication === "partially_published" && <span className="text-warning">Partially published</span>}{pr.draft && <span>Draft</span>}</>}
         reviewStatus={pr.review_status} prState={pr.state} hasRunningReview={pr.has_running_review} />)}
       <Pagination page={list.page} pageSize={data.page_size} total={list.total} loading={query.isFetching && (query.isPlaceholderData || !!query.error)}
         error={query.error} onRetry={query.refetch} label="pull requests" onPageChange={(page) => {

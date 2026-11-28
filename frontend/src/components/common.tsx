@@ -43,10 +43,10 @@ export function Status({ value, label, icon, showSpinner = true }: { value: stri
         "gap-1.5",
         !label && "capitalize",
         good &&
-          "border-transparent bg-emerald-700/8 text-emerald-800 dark:text-emerald-300",
-        bad && "border-transparent bg-red-600/8 text-red-700 dark:text-red-300",
+          "border-transparent bg-success/8 text-success",
+        bad && "border-transparent bg-destructive/8 text-destructive",
         caution &&
-          "border-transparent bg-amber-700/8 text-amber-800 dark:text-amber-300",
+          "border-transparent bg-warning/8 text-warning",
       )}
     >
       {label || words(value)}
@@ -69,7 +69,7 @@ export function ErrorNotice({ error, title, tone = "error" }: { error: unknown; 
     <div
       role="alert"
       className={cn("flex gap-3 rounded-md border p-4 text-sm", tone === "warning"
-        ? "border-amber-700/25 bg-amber-700/8 text-amber-800 dark:text-amber-300"
+        ? "border-warning/25 bg-warning/8 text-warning"
         : "border-destructive/25 bg-destructive/5 text-destructive")}
     >
       <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />

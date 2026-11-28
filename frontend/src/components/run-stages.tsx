@@ -97,8 +97,8 @@ export function RunStages({ run, assessment, assessmentStatus, summaryStage, sum
   const exceptions = progressPhase === "assessment" ? assessmentExceptions(assessment) : "";
   const Icon = status === "completed" ? CircleCheck : status === "running" ? CircleDot : status === "failed" ? CircleX
     : status === "partial" ? TriangleAlert : ["blocked", "waiting"].includes(status) ? Pause : ["cancelled", "superseded", "skipped"].includes(status) ? CircleSlash : Circle;
-  const color = status === "completed" ? "text-emerald-700 dark:text-emerald-300" : status === "failed" ? "text-red-700 dark:text-red-300"
-    : ["partial", "blocked"].includes(status) ? "text-amber-800 dark:text-amber-300" : status === "running" ? "text-primary" : "text-muted-foreground";
+  const color = status === "completed" ? "text-success" : status === "failed" ? "text-destructive"
+    : ["partial", "blocked"].includes(status) ? "text-warning" : status === "running" ? "text-primary" : "text-muted-foreground";
   const titleText = titles[status] ?? "Review status unavailable";
   const title = <><Icon aria-hidden="true" className={`mt-1 size-4 shrink-0 ${color}`} /><span className="line-clamp-2 @min-[500px]:line-clamp-1">{titleText}</span></>;
   return <StageCard label="Review stages" status={status} progress={progress} detailsLabel="Review stage details"

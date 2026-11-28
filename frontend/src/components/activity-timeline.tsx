@@ -18,9 +18,9 @@ export function ActivityTimeline({ events }: { events: ActivityEvent[] }) {
         : ["partial", "blocked"].includes(event.status ?? "") ? TriangleAlert
           : ["cancelled", "skipped"].includes(event.status ?? "") ? CircleSlash
             : event.status === "running" ? CirclePlay : event.status === "queued" ? Clock3 : Circle;
-      const color = event.status === "completed" ? "text-emerald-700 dark:text-emerald-300"
+      const color = event.status === "completed" ? "text-success"
         : event.status === "failed" ? "text-destructive"
-          : ["partial", "blocked"].includes(event.status ?? "") ? "text-amber-800 dark:text-amber-300"
+          : ["partial", "blocked"].includes(event.status ?? "") ? "text-warning"
             : "text-muted-foreground";
       const feedback = event.error ? errorFeedback(event.error) : null;
       return <li key={event.id} className="flex gap-3 px-4 py-3 sm:px-5">

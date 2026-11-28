@@ -547,7 +547,7 @@ function FindingPanel({ id, canWrite, snapshot, headSha }: {
         <div className="flex flex-wrap items-center gap-2"><Status value={String(evidence.severity ?? "unknown")} />{!!evidence.category && <FindingCategory value={String(evidence.category)} />}</div>
       </div>}
       <div className="grid shrink-0 grid-cols-[18px_minmax(0,1fr)] items-start gap-x-3 gap-y-1 border-y bg-muted/50 px-6 py-4 sm:grid-cols-[18px_minmax(0,1fr)_auto]">
-        <StatusIcon className={`mt-0.5 size-[18px] ${f?.status === "resolved" ? "text-emerald-800 dark:text-emerald-300" : "text-muted-foreground"}`} aria-hidden="true" />
+        <StatusIcon className={`mt-0.5 size-[18px] ${f?.status === "resolved" ? "text-success" : "text-muted-foreground"}`} aria-hidden="true" />
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2"><span className="text-xs text-muted-foreground">Current status</span>{f ? <Status value={f.status} /> : <span className="text-xs">{query.isPending ? "Loading…" : "Unavailable"}</span>}</div>
           <p className="text-xs leading-relaxed text-muted-foreground">{latestVerification ? <>Latest verification: {words(latestVerification.verdict ?? latestVerification.status)} at <span className="font-mono">{latestVerification.head_sha.slice(0, 7)}</span>.</> : "Original review evidence and resolution history are preserved."}</p>

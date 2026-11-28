@@ -6858,11 +6858,15 @@ test("appearance palettes keep text, actions, syntax and focus readable", () => 
         expect(contrast(colors[foreground], colors[background]), `${theme.id} ${mode} ${foreground}`).toBeGreaterThanOrEqual(4.5);
       }
       for (const surface of ["--background", "--card", "--muted"] as const) {
-        for (const foreground of ["--primary", "--muted-foreground", "--code-keyword", "--code-string", "--code-number", "--code-function"] as const) {
+        for (const foreground of ["--primary", "--muted-foreground", "--destructive", "--success", "--warning", "--code-keyword", "--code-string", "--code-number", "--code-function"] as const) {
           expect(contrast(colors[foreground], colors[surface]), `${theme.id} ${mode} ${foreground} on ${surface}`).toBeGreaterThanOrEqual(4.5);
         }
         expect(contrast(colors["--ring"], colors[surface]), `${theme.id} ${mode} focus`).toBeGreaterThanOrEqual(3);
         expect(contrast(colors["--input"], colors[surface]), `${theme.id} ${mode} input border`).toBeGreaterThanOrEqual(3);
+      }
+      if (mode === "dark") {
+        expect(colors["--card"], `${theme.id} dark card depth`).not.toBe(colors["--background"]);
+        expect(colors["--popover"], `${theme.id} dark popover depth`).not.toBe(colors["--card"]);
       }
     }
   }
@@ -7451,13 +7455,13 @@ test("GitHub installation lists order and label uninstall operations consistentl
     ]);
     const rows = section.locator(".settings-record:not(.settings-list-heading)");
     await expect(rows.first()).toContainText("Selected repositories");
-    await expect(rows.first().locator('[data-slot="badge"]')).toHaveClass(/bg-emerald/);
+    await expect(rows.first().locator('[data-slot="badge"]')).toHaveClass(/bg-success/);
     if (name === "Connected installations") await expect(rows.last()).toContainText("No repository access.");
     for (const row of await rows.all()) {
       if (await row.locator('[data-slot="badge"]').textContent() === "Installed") continue;
       await expect(row).not.toContainText("Unknown repository access");
       await expect(row).not.toContainText("Selected repositories");
-      await expect(row.locator('[data-slot="badge"]')).not.toHaveClass(/bg-emerald/);
+      await expect(row.locator('[data-slot="badge"]')).not.toHaveClass(/bg-success/);
     }
     await expect(section.getByRole("button", { name: /^Connect$|^Retry uninstall$/ })).toHaveCount(0);
   }

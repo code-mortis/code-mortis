@@ -34,27 +34,31 @@ function calm(hex: string, keep: number) {
 }
 function tokens(source: Palette) {
   // Tinted light surfaces read as dirty, so light themes keep only a hint of hue and use white panels.
+  // Shadows barely show on dark pages, so dark panels and popovers must be lighter than the page.
   const light = luminance(source.background) >= 0.5;
-  const palette = !light ? source : {
+  const palette = light ? {
     ...source, background: mix(calm(source.background, 0.35), "#ffffff", 0.3), panel: "#ffffff",
     element: calm(source.element, 0.4), border: calm(source.border, 0.4),
-  };
+  } : source.panel === source.background ? { ...source, panel: mix(source.background, source.element, 0.35) } : source;
   const surfaces = [palette.background, palette.panel, palette.element];
+  // Status text also sits on its own faint tint (badges and notices use bg-<status>/8).
+  const status = (color: string) => readable(color, [...surfaces, mix(palette.panel, color, 0.1)]);
   const foreground = readable(palette.text, surfaces);
   const primary = readable(palette.primary, surfaces);
   const accent = light ? mix(palette.panel, primary, 0.1) : mix(palette.element, primary, 0.12);
-  const destructive = readable(palette.error, surfaces);
+  const destructive = status(palette.error);
   const added = mix(palette.panel, palette.success, 0.12);
   const removed = mix(palette.panel, palette.error, 0.12);
   return {
     "--background": palette.background, "--foreground": foreground,
     "--card": palette.panel, "--card-foreground": foreground,
-    "--popover": palette.panel, "--popover-foreground": foreground,
+    "--popover": light ? palette.panel : mix(palette.panel, palette.element, 0.5), "--popover-foreground": foreground,
     "--primary": primary, "--primary-foreground": readable(palette.background, [primary]),
     "--secondary": palette.element, "--secondary-foreground": foreground,
     "--muted": palette.element, "--muted-foreground": readable(palette.muted, [...surfaces, accent]),
     "--accent": accent, "--accent-foreground": readable(palette.text, [accent]),
     "--destructive": destructive, "--destructive-foreground": readable(palette.background, [destructive]),
+    "--success": status(palette.success), "--warning": status(palette.warning),
     "--border": palette.border, "--input": readable(palette.border, surfaces, 3), "--ring": readable(palette.primary, surfaces, 3),
     "--code-keyword": readable(palette.secondary, surfaces), "--code-string": readable(palette.success, surfaces),
     "--code-number": readable(palette.warning, surfaces), "--code-function": readable(palette.info, surfaces),
@@ -99,6 +103,7 @@ export const themes = [
     "--popover": "#ffffff", "--popover-foreground": "#342d2b", "--primary": "#a04226", "--primary-foreground": "#ffffff",
     "--secondary": "#efece9", "--secondary-foreground": "#463a36", "--muted": "#f2f0ed", "--muted-foreground": "#6e635e",
     "--accent": "#f6e9e3", "--accent-foreground": "#883b26", "--destructive": "#a2384d", "--destructive-foreground": "#ffffff",
+    "--success": "#4f7835", "--warning": "#9b601f",
     "--border": "#e3dfda", "--input": "#918074", "--ring": "#b3593e",
     "--code-keyword": "#a04226", "--code-string": "#506337", "--code-number": "#82581f", "--code-function": "#2a6761",
     "--code-added": "#415733", "--code-added-background": "#e8eddf", "--code-removed": "#913049", "--code-removed-background": "#f8e7eb",
@@ -107,6 +112,7 @@ export const themes = [
     "--popover": "#312d36", "--popover-foreground": "#ece6df", "--primary": "#f09474", "--primary-foreground": "#252329",
     "--secondary": "#37313b", "--secondary-foreground": "#e2d8df", "--muted": "#302c34", "--muted-foreground": "#b6acb6",
     "--accent": "#403039", "--accent-foreground": "#f5b39c", "--destructive": "#f08d9c", "--destructive-foreground": "#252329",
+    "--success": "#9dcb82", "--warning": "#f0a96b",
     "--border": "#443e49", "--input": "#867b88", "--ring": "#de937d",
     "--code-keyword": "#f2a286", "--code-string": "#bacb9b", "--code-number": "#dbbd88", "--code-function": "#9ccbc5",
     "--code-added": "#c5d6ac", "--code-added-background": "#333a31", "--code-removed": "#f4b9c2", "--code-removed-background": "#422e38",

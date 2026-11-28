@@ -24,8 +24,8 @@ const freshnessDescriptions: Record<string, string> = {
 function SecurityGradeShield({ grade }: { grade?: string | null }) {
   const letter = grade || "?";
   const color = letter === "?" ? "text-muted-foreground"
-    : letter === "A" ? "text-emerald-800 dark:text-emerald-300"
-    : ["D", "F"].includes(letter) ? "text-red-700 dark:text-red-300" : "text-amber-800 dark:text-amber-300";
+    : letter === "A" ? "text-success"
+    : ["D", "F"].includes(letter) ? "text-destructive" : "text-warning";
   return <Shield data-slot="security-grade-shield" aria-hidden="true" className={`size-6 ${color}`} strokeWidth={1.5} fill="currentColor" fillOpacity={0.08}>
     <text x="12" y="12.5" textAnchor="middle" dominantBaseline="central" fill="currentColor" fillOpacity="1" stroke="none" fontSize="11" fontWeight="600">{letter}</text>
   </Shield>;

@@ -316,7 +316,7 @@ test("scan alerts omit ordinary cancellation but preserve specific reasons and a
     await page.clock.fastForward(5000);
     const notice = page.getByRole("alert");
     await expect(notice).toHaveText(error);
-    await expect(notice).toHaveClass(status === "partial" ? /text-amber-800/ : /text-destructive/);
+    await expect(notice).toHaveClass(status === "partial" ? /text-warning/ : /text-destructive/);
   }
   Object.assign(saved, { status: "running", error: null });
   await page.clock.fastForward(5000);
@@ -355,7 +355,7 @@ test("security errors explain failed evidence and keep diagnostics collapsed and
   const stages = page.getByRole("region", { name: "Scan stages" });
   await expect(stages).toContainText("Scan complete with warnings");
   const alert = stages.locator("xpath=following-sibling::*[1]").getByRole("alert");
-  await expect(alert).toHaveClass(/text-amber-800/);
+  await expect(alert).toHaveClass(/text-warning/);
   await expect(alert.locator(".lucide-triangle-alert")).toBeVisible();
   await expect(alert.getByText("AI citation mismatch", { exact: true })).toBeVisible();
   await expect(alert).toContainText("The source was read; this is not a missing-file error.");
@@ -435,11 +435,11 @@ for (const grade of ["A", "D"]) test(`finished reports show grade ${grade} witho
   const shield = page.locator('[data-slot="security-grade-shield"]');
   const status = shield.locator("../..").locator('[data-slot="badge"]');
   await expect(status).toHaveText("Partial");
-  await expect(status).toHaveClass(/text-amber-800/);
+  await expect(status).toHaveClass(/text-warning/);
   await expect(status.locator(".lucide-shield-alert")).toBeVisible();
   await expect(shield).toHaveText(grade);
   await expect(shield).toHaveCSS("width", "24px");
-  await expect(shield).toHaveClass(grade === "A" ? /text-emerald-800/ : /text-red-700/);
+  await expect(shield).toHaveClass(grade === "A" ? /text-success/ : /text-destructive/);
   const trigger = shield.locator("..");
   await expect(trigger.locator('[data-slot="badge"]')).toHaveCount(0);
   await trigger.focus();
@@ -470,7 +470,7 @@ for (const [state, badgeLabel] of [["current", "D"], ["incomplete", "D"], ["outd
     const explanation = { current: "current default-branch commit", incomplete: "latest assessment is incomplete", outdated: "Current changes have not been scanned", not_scanned: "No security scan has been recorded", unavailable: "freshness could not be verified" }[state];
     await expect(page.getByRole("tooltip")).toContainText(explanation);
     if (["outdated", "unavailable"].includes(state)) {
-      await expect(badge.locator('[data-slot="badge"]')).toHaveClass(/text-red-700/);
+      await expect(badge.locator('[data-slot="badge"]')).toHaveClass(/text-destructive/);
       await expect(page.getByText(state === "outdated" ? "Security Outdated" : "Security Unverified", { exact: true })).toHaveCount(0);
     }
     await page.keyboard.press("Escape");
@@ -542,8 +542,8 @@ test("repository saved grade badges use text without an icon", async ({ page }, 
     const badge = page.getByRole("heading", { name: "Saved grade", exact: true }).locator("..").getByRole("link", { name, exact: true });
     await expect(badge).toHaveAttribute("href", "/security/repositories/22");
     await expect(badge.locator("svg")).toHaveCount(0);
-    if (item.label === "D") await expect(badge.locator('[data-slot="badge"]')).toHaveClass(/text-red-700/);
-    else await expect(badge.locator('[data-slot="badge"]')).not.toHaveClass(/text-(red|amber|emerald)-/);
+    if (item.label === "D") await expect(badge.locator('[data-slot="badge"]')).toHaveClass(/text-destructive/);
+    else await expect(badge.locator('[data-slot="badge"]')).not.toHaveClass(/text-(destructive|warning|success)\b/);
     if (item.change.state === "outdated") {
       await badge.hover();
       await expect(page.getByRole("tooltip")).toContainText("The report covers an earlier commit or default branch.");
@@ -1765,12 +1765,12 @@ test("scan history fills missing grades without substituting a previous grade", 
     await expect(row.locator("a")).toHaveCount(0);
   }
   await page.getByRole("button", { name: "Previous scan history", exact: true }).click();
-  await expect(completed.locator('[data-slot="badge"]').last()).toHaveClass(/text-emerald-800/);
+  await expect(completed.locator('[data-slot="badge"]').last()).toHaveClass(/text-success/);
   await expect(completed.locator('[data-slot="badge"] svg')).toHaveCount(0);
   const warning = page.locator('[data-slot="security-scan-row"][href="/security/scans/warnings"]');
   await expect(warning.locator('[data-slot="security-grade-letter"]')).toHaveText("D");
   await expect(warning.locator('[data-slot="badge"]').last()).toHaveText("Partial");
-  await expect(warning.locator('[data-slot="badge"]').last()).toHaveClass(/text-amber-800/);
+  await expect(warning.locator('[data-slot="badge"]').last()).toHaveClass(/text-warning/);
   await expect(warning.locator('[data-slot="badge"] svg')).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: `/private/tmp/code-mortis-security-history-badges-${info.project.name}.png`, fullPage: true });

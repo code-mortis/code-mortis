@@ -13,10 +13,11 @@
   --chart-3: var(--code-function);
   --chart-4: var(--code-number);
   --chart-5: var(--code-string);
-  --chart-critical: #991b1b;
-  --chart-high: #dc2626;
-  --chart-medium: #a16207;
-  --chart-low: #64748b;
+  /* Severity follows the theme; critical leans toward the text color so it stays distinct from high. */
+  --chart-critical: color-mix(in oklab, var(--destructive) 60%, var(--foreground));
+  --chart-high: var(--destructive);
+  --chart-medium: var(--warning);
+  --chart-low: var(--muted-foreground);
   --sidebar: var(--background);
   --sidebar-foreground: var(--foreground);
   --sidebar-primary: var(--primary);
@@ -28,10 +29,6 @@
 }
 .dark {
   color-scheme: dark;
-  --chart-critical: #fca5a5;
-  --chart-high: #f87171;
-  --chart-medium: #fde047;
-  --chart-low: #94a3b8;
 }
 @theme inline {
   --font-sans: "Inter Variable", sans-serif;
@@ -51,6 +48,8 @@
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);

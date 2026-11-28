@@ -423,7 +423,7 @@ function CreateTokenForm({ permissions, maxDays, defaultDays, reauthRequired, re
       <h2 ref={heading} tabIndex={-1} className="text-xl font-semibold tracking-tight">New API token</h2>
       <p className="mt-1 text-sm text-muted-foreground">Create a named, expiring token that acts as you within its permissions and repositories.</p>
     </header>
-    {reauthRequired && <div role="alert" className="rounded-md border border-amber-700/25 bg-amber-700/5 p-4 text-sm">
+    {reauthRequired && <div role="alert" className="rounded-md border border-warning/25 bg-warning/5 p-4 text-sm">
       <p className="font-medium">Sign in with GitHub again to create a token.</p>
       <p className="mt-1 leading-relaxed text-muted-foreground">
         Token creation needs a GitHub sign-in from the last 15 minutes. Your existing session keeps working elsewhere, and revoking tokens stays available.
@@ -434,7 +434,7 @@ function CreateTokenForm({ permissions, maxDays, defaultDays, reauthRequired, re
     </div>}
     <form aria-label="New API token" className="space-y-6" onSubmit={(event) => void submit(event)}>
       {!!error && <div ref={errorSummary} tabIndex={-1}><ErrorNotice error={error} /></div>}
-      {lost && <div role="alert" className="rounded-md border border-amber-700/25 bg-amber-700/5 p-4 text-sm">
+      {lost && <div role="alert" className="rounded-md border border-warning/25 bg-warning/5 p-4 text-sm">
         <p className="font-medium">The request did not complete.</p>
         <p className="mt-1 leading-relaxed text-muted-foreground">
           A token named “{lost}” may have been created. Do not submit again right away: check the token list for “{lost}” first,
