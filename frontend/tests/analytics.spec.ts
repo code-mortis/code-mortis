@@ -345,7 +345,12 @@ test("compact metrics and table values expose full numbers on hover, focus and t
   await metric.focus();
   await expect(page.getByRole("tooltip")).toHaveText("441,757,065");
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("button", { name: "Critical: 1,200 findings", exact: true })).toContainText("1.2k");
+  const criticalRow = page.getByRole("button", { name: "Critical: 1,200 findings", exact: true });
+  await expect(criticalRow).toContainText("1.2k");
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await criticalRow.focus();
+  await expect(page.getByRole("tooltip")).toHaveText("1,200");
+  await page.keyboard.press("Escape");
   await page.getByRole("tab", { name: "Usage", exact: true }).click();
   await expect(page.locator("#analytics-panel dl dd")).toHaveText(["1.2M", "26 / 28", "43.9k", "65.1k"]);
   const modelValue = page.getByRole("table", { name: "Usage by model", exact: true }).getByRole("button", { name: "1,245,800", exact: true });
@@ -569,7 +574,7 @@ test("security analytics preserves filters and exposes accessible scan data", as
   await scanPanel.getByRole("application").focus();
   await expect(scanPanel.getByRole("status")).toContainText("Security scans");
   await expect(scanPanel.getByRole("status")).toContainText("Findings detected");
-  await expect(page.getByRole("region", { name: "Current resolution", exact: true }).getByRole("application")).toContainText("Accepted risk");
+  await expect(page.getByRole("region", { name: "Current resolution", exact: true }).getByRole("listitem").filter({ hasText: "Accepted risk" })).toBeVisible();
   await page.getByRole("tab", { name: "Usage", exact: true }).click();
   await expect(page.getByRole("tab", { name: "Usage", exact: true })).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("ArrowRight");
@@ -664,9 +669,15 @@ test("charts follow every palette and remain keyboard accessible", async ({ page
     const rgb = `rgb(${[1, 3, 5].map((start) => parseInt(muted.slice(start, start + 2), 16)).join(", ")})`;
     await expect(page.locator(".recharts-cartesian-axis-tick-value").first()).toHaveCSS("fill", rgb);
   }
-  const severityPanel = page.getByRole("region", { name: "Severity", exact: true });
-  await severityPanel.getByRole("application").focus();
-  await expect(severityPanel.getByRole("status")).toContainText("Critical");
+  const activityPanel = page.getByRole("region", { name: "Review activity", exact: true });
+  await activityPanel.getByRole("application").focus();
+  await expect(activityPanel.getByRole("status")).toContainText("Review runs");
+  await expect(page.getByRole("region", { name: "Severity", exact: true }).getByRole("listitem")).toHaveText([/^Critical/, /^High/, /^Medium/, /^Low/]);
+  const critical = page.getByRole("region", { name: "Severity", exact: true }).getByRole("button", { name: /^Critical: \d+ findings$/ });
+  await critical.focus();
+  await expect(critical).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("tab", { name: "Findings", exact: true })).toHaveAttribute("aria-selected", "true");
 });
 
 test("capture Analytics in each tab and theme with long labels", async ({ page }, info) => {
@@ -685,7 +696,7 @@ test("capture Analytics in each tab and theme with long labels", async ({ page }
     await page.getByRole("tab", { name: tab, exact: true }).click();
     await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-busy", "false");
     await expect(page.locator("#analytics-panel > p, #analytics-panel section > div > details")).toHaveCount(0);
-    await expect(page.locator("[data-slot=chart]").first()).toBeVisible();
+    if (tab !== "Reviews") await expect(page.locator("[data-slot=chart]").first()).toBeVisible();
     await expect(page.locator("#analytics-panel dl dt")).toHaveCount(4);
     await expect(page.locator("#analytics-panel dl dd")).toHaveCount(4);
     await page.evaluate(async () => {
@@ -700,34 +711,35 @@ test("capture Analytics in each tab and theme with long labels", async ({ page }
     const supportingPanel = page.getByRole("heading", { name: supporting, exact: true, level: 2 }).locator("..");
     const [leadBox, supportingBox] = await Promise.all([leadPanel.boundingBox(), supportingPanel.boundingBox()]);
     const supportingBackground = await supportingPanel.evaluate((panel) => getComputedStyle(panel).backgroundColor);
-    await expect(leadPanel).not.toHaveCSS("background-color", supportingBackground);
-    if (info.project.name === "desktop") {
+    // Panels share one surface; hierarchy comes from width and order, not a tint.
+    await expect(leadPanel).toHaveCSS("background-color", supportingBackground);
+    if (info.project.name === "desktop" && tab === "Reviews") {
       expect(Math.abs(leadBox!.y - supportingBox!.y)).toBeLessThan(1);
-      expect(leadBox!.width).toBeGreaterThan(supportingBox!.width);
-    } else {
       expect(Math.abs(leadBox!.width - supportingBox!.width)).toBeLessThan(1);
-      const [first, second] = tab === "Findings" ? [supportingBox!, leadBox!] : [leadBox!, supportingBox!];
-      expect(first.y + first.height).toBeLessThan(second.y);
+    } else {
+      expect(leadBox!.y + leadBox!.height).toBeLessThan(supportingBox!.y);
+      if (info.project.name === "desktop") expect(leadBox!.width).toBeGreaterThan(supportingBox!.width);
+      else expect(Math.abs(leadBox!.width - supportingBox!.width)).toBeLessThan(1);
     }
     if (tab === "Findings") {
       await expect(page.locator("#analytics-panel dl dt")).toHaveText(["Findings", "Open", "Resolved", "Dismissed"]);
       const metrics = await page.locator("#analytics-panel dl").boundingBox();
       const filters = await page.getByRole("group", { name: "Finding filters", exact: true }).boundingBox();
-      const severity = await page.getByRole("region", { name: "Severity", exact: true }).boundingBox();
+      const trend = await page.getByRole("region", { name: "Finding trends", exact: true }).boundingBox();
       expect(filters!.y).toBeGreaterThanOrEqual(metrics!.y + metrics!.height);
-      expect(filters!.y + filters!.height).toBeLessThanOrEqual(severity!.y);
-      await expect(page.getByRole("tabpanel").getByRole("heading", { level: 2 })).toHaveText(["Severity", "Categories", "Current resolution", "Finding trends"]);
+      expect(filters!.y + filters!.height).toBeLessThanOrEqual(trend!.y);
+      await expect(page.getByRole("tabpanel").getByRole("heading", { level: 2 })).toHaveText(["Finding trends", "Severity", "Current resolution", "Categories"]);
     }
     if (tab === "Reviews") {
       await expect(page.locator("#analytics-panel dl dt")).toHaveText(["Review runs", "PRs reviewed", "Average review duration", "Contributors"]);
       await expect(page.locator("#analytics-panel dl > div").filter({ hasText: "Average review duration" })).toContainText("3 min");
       await expect(page.locator("#analytics-panel dl > div").filter({ hasText: "Contributors" })).toContainText("2");
-      const chart = page.getByRole("region", { name: "Assessment outcomes", exact: true }).locator("[data-slot=chart]");
-      expect(await chart.evaluate((element) => {
-        const box = element.getBoundingClientRect();
-        const ticks = [...element.querySelectorAll(".recharts-cartesian-axis-tick-value")];
-        return ticks.length > 0 && ticks.every((tick) => tick.getBoundingClientRect().left >= box.left);
-      })).toBe(true);
+      const assessments = page.getByRole("region", { name: "Assessment outcomes", exact: true });
+      await expect(assessments.getByRole("listitem")).toHaveCount(5);
+      await expect(assessments).toContainText("Awaiting assessment");
+      expect(await assessments.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+      // Coverage rows overlap (selected includes completed), so they show counts without shares.
+      await expect(page.getByRole("region", { name: "File review results", exact: true })).not.toContainText("%");
     }
     if (tab === "Usage") {
       await expect(page.getByRole("table", { name: "Usage by model", exact: true }).getByRole("columnheader")).toHaveCount(3);

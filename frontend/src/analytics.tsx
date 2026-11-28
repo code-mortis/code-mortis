@@ -18,7 +18,6 @@ import { analyticsLabel as label, analyticsPercent as percent, analyticsRange, a
 
 const number = (value: number | null | undefined) => <AnalyticsNumber value={value} />;
 const panelGrid = "grid min-w-0 gap-4 @min-[48rem]/analytics:grid-cols-12";
-const leadPanel = "bg-[color-mix(in_srgb,var(--card)_96%,var(--primary))]";
 
 function DateFilter({ id, name, value, onChange }: { id: string; name: string; value: string | null; onChange: (value: string) => void }) {
   const [open, setOpen] = useState(false);
@@ -203,17 +202,17 @@ export default function Analytics({ repository }: { repository: Pick<Schema["Rep
               { label: "Reported tokens", value: number(overview.data.usage.tokens) },
             ]} />
             <div className={panelGrid}>
-              <TrendChart title="Review activity" className={`${leadPanel} @min-[48rem]/analytics:col-span-8`} description="Runs are grouped by creation date; findings by first detection. One PR can have several runs." data={overview.data.trend} keys={["runs", "findings"]} />
-              <BreakdownChart title="Severity" className="@min-[48rem]/analytics:col-span-4" description="Explore findings first detected in this period." data={overview.data.severities} severity onSelect={(value) => findingFilter("severity", value)} />
-              <BreakdownChart title="Categories" className="col-span-full" description="Saved finding classifications, including custom categories." data={overview.data.categories} onSelect={(value) => findingFilter("category", value)} />
+              <TrendChart title="Review activity" className="col-span-full" description="Runs are grouped by creation date; findings by first detection. One PR can have several runs." data={overview.data.trend} keys={["runs", "findings"]} />
+              <BreakdownChart title="Severity" className="@min-[48rem]/analytics:col-span-5" description="Explore findings first detected in this period." data={overview.data.severities} onSelect={(value) => findingFilter("severity", value)} />
+              <BreakdownChart title="Categories" className="@min-[48rem]/analytics:col-span-7" description="Saved finding classifications, including custom categories." data={overview.data.categories} onSelect={(value) => findingFilter("category", value)} />
             </div>
           </>}
           {tab === "findings" && findings.data && <>
             {!findings.data.total ? <Empty title="No findings match these filters">Change the severity, category, or status selection.</Empty> : <div className={panelGrid}>
-              <BreakdownChart title="Severity" className="@min-[48rem]/analytics:col-span-5" data={findings.data.severities} severity />
-              <BreakdownChart title="Categories" className="@min-[48rem]/analytics:col-span-7" data={findings.data.categories} />
-              <BreakdownChart title="Current resolution" className="@min-[48rem]/analytics:col-span-5" description="Confirmed current state of findings detected in this period. Dismissal is separate from resolution." data={findings.data.statuses} />
-              <TrendChart title="Finding trends" className={`${leadPanel} @min-[48rem]/analytics:col-span-7`} description="Unique findings grouped by first detection date, using the selected filters." data={findings.data.trend} keys={["findings"]} />
+              <TrendChart title="Finding trends" className="col-span-full" description="Unique findings grouped by first detection date, using the selected filters." data={findings.data.trend} keys={["findings"]} />
+              <BreakdownChart title="Severity" className="@min-[48rem]/analytics:col-span-4" data={findings.data.severities} />
+              <BreakdownChart title="Current resolution" className="@min-[48rem]/analytics:col-span-4" description="Confirmed current state of findings detected in this period. Dismissal is separate from resolution." data={findings.data.statuses} />
+              <BreakdownChart title="Categories" className="@min-[48rem]/analytics:col-span-4" data={findings.data.categories} />
             </div>}
           </>}
           {tab === "reviews" && reviews.data && <>
@@ -223,10 +222,10 @@ export default function Analytics({ repository }: { repository: Pick<Schema["Rep
               { label: "Contributors", value: number(reviews.data.contributors.length) },
             ]} />
             <div className={panelGrid}>
-              <BreakdownChart title="Review outcomes" className={`${leadPanel} @min-[48rem]/analytics:col-span-7`} description="Execution status is separate from GitHub publication and finding resolution." data={reviews.data.outcomes} />
-              <BreakdownChart title="File review results" className="@min-[48rem]/analytics:col-span-5" description={<>Validated results per run; a file reviewed again counts again. {number(reviews.data.coverage_missing_runs)} runs have no valid saved coverage.</>} data={reviews.data.coverage} />
-              <BreakdownChart title="Assessment outcomes" className="@min-[48rem]/analytics:col-span-7" description={<>Each candidate appears in one outcome. {number(reviews.data.assessment_missing_runs)} legacy runs have no recorded assessment policy.</>} data={reviews.data.assessments} />
-              <AnalyticsPanel title="Contributor activity" className="@min-[48rem]/analytics:col-span-5" description="Distinct reviewed PRs by saved PR author. Activity counts do not measure code quality."><DataTable label="Contributor activity" headings={["PR author", "PRs reviewed"]} rows={reviews.data.contributors.map((row) => [row.key, number(row.count)])} /></AnalyticsPanel>
+              <BreakdownChart title="Review outcomes" className="@min-[48rem]/analytics:col-span-4" description="Execution status is separate from GitHub publication and finding resolution." data={reviews.data.outcomes} />
+              <BreakdownChart title="File review results" share={false} className="@min-[48rem]/analytics:col-span-4" description={<>Validated results per run; a file reviewed again counts again. {number(reviews.data.coverage_missing_runs)} runs have no valid saved coverage.</>} data={reviews.data.coverage} />
+              <BreakdownChart title="Assessment outcomes" className="@min-[48rem]/analytics:col-span-4" description={<>Each candidate appears in one outcome. {number(reviews.data.assessment_missing_runs)} legacy runs have no recorded assessment policy.</>} data={reviews.data.assessments} />
+              <AnalyticsPanel title="Contributor activity" className="col-span-full" description="Distinct reviewed PRs by saved PR author. Activity counts do not measure code quality."><DataTable label="Contributor activity" headings={["PR author", "PRs reviewed"]} rows={reviews.data.contributors.map((row) => [row.key, number(row.count)])} /></AnalyticsPanel>
             </div>
           </>}
           {tab === "usage" && usage.data && <>
@@ -237,11 +236,11 @@ export default function Analytics({ repository }: { repository: Pick<Schema["Rep
               { label: "Mean tokens / reviewed PR", value: number(usage.data.total.mean_per_reviewed_pr) },
             ]} />
             <div className={panelGrid}>
-              <TrendChart title="Token usage" className={`${leadPanel} @min-[48rem]/analytics:col-span-8`} description="Saved consumption by run creation date, including retries. Gaps mean no usage was reported for the period." data={usage.data.trend} keys={["tokens"]} />
-              <AnalyticsPanel title="Usage by stage" className="@min-[48rem]/analytics:col-span-4" description="Each saved consumption record is counted once."><DataTable label="Usage by stage" headings={["Stage", "Reported tokens", "Missing reports"]} rows={usage.data.stages.map((row) => [label(row.key), number(row.usage.tokens), number(row.usage.missing_reports)])} /></AnalyticsPanel>
-              <UsageTable title="Usage by repository" rows={usage.data.repositories} className="col-span-full" />
-              <UsageTable title="Usage by model" rows={usage.data.models} className="@min-[48rem]/analytics:col-span-6" />
+              <TrendChart title="Token usage" className="col-span-full" description="Saved consumption by run creation date, including retries. Gaps mean no usage was reported for the period." data={usage.data.trend} keys={["tokens"]} />
+              <AnalyticsPanel title="Usage by stage" className="@min-[48rem]/analytics:col-span-6" description="Each saved consumption record is counted once."><DataTable label="Usage by stage" headings={["Stage", "Reported tokens", "Missing reports"]} rows={usage.data.stages.map((row) => [label(row.key), number(row.usage.tokens), number(row.usage.missing_reports)])} /></AnalyticsPanel>
               <UsageTable title="Usage by effort" rows={usage.data.efforts} className="@min-[48rem]/analytics:col-span-6" />
+              <UsageTable title="Usage by repository" rows={usage.data.repositories} className="col-span-full" />
+              <UsageTable title="Usage by model" rows={usage.data.models} className="col-span-full" />
             </div>
           </>}
           {tab === "security" && security.data && <>
@@ -252,11 +251,11 @@ export default function Analytics({ repository }: { repository: Pick<Schema["Rep
               { label: "Resolved findings", value: number(security.data.resolved) },
             ]} />
             <div className={panelGrid}>
-              <TrendChart title="Security activity" className={`${leadPanel} @min-[48rem]/analytics:col-span-8`} description="Scans are grouped by creation date; unique findings by first detection. Repeated observations do not add findings." data={security.data.trend} keys={["runs", "findings"]} runLabel="Security scans" />
-              <BreakdownChart title="Severity" className="@min-[48rem]/analytics:col-span-4" description="Severity of unique findings first detected in this period, across all current states." data={security.data.severities} severity />
-              <BreakdownChart title="Finding types" className="@min-[48rem]/analytics:col-span-4" description="Saved security classifications, including code, dependencies, secrets, and infrastructure." data={security.data.kinds} />
-              <BreakdownChart title="Current resolution" className="@min-[48rem]/analytics:col-span-4" description="Current state of findings first detected in this period. False positives and accepted risk are separate from resolved findings." data={security.data.states} />
-              <BreakdownChart title="Scan outcomes" className="@min-[48rem]/analytics:col-span-4" description="Saved execution status for scans started in this period. Partial, failed, and unscanned work never implies a clean repository." data={security.data.outcomes} />
+              <TrendChart title="Security activity" className="col-span-full" description="Scans are grouped by creation date; unique findings by first detection. Repeated observations do not add findings." data={security.data.trend} keys={["runs", "findings"]} runLabel="Security scans" />
+              <BreakdownChart title="Severity" className="@min-[48rem]/analytics:col-span-6" description="Severity of unique findings first detected in this period, across all current states." data={security.data.severities} />
+              <BreakdownChart title="Finding types" className="@min-[48rem]/analytics:col-span-6" description="Saved security classifications, including code, dependencies, secrets, and infrastructure." data={security.data.kinds} />
+              <BreakdownChart title="Current resolution" className="@min-[48rem]/analytics:col-span-6" description="Current state of findings first detected in this period. False positives and accepted risk are separate from resolved findings." data={security.data.states} />
+              <BreakdownChart title="Scan outcomes" className="@min-[48rem]/analytics:col-span-6" description="Saved execution status for scans started in this period. Partial, failed, and unscanned work never implies a clean repository." data={security.data.outcomes} />
             </div>
           </>}
         </>}

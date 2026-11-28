@@ -9,13 +9,12 @@
   color-scheme: light;
   --radius: 0.5rem;
   --chart-1: var(--primary);
-  --chart-2: var(--code-keyword);
   --chart-3: var(--code-function);
   --chart-4: var(--code-number);
   --chart-5: var(--code-string);
-  /* Severity follows the theme; critical leans toward the text color so it stays distinct from high. */
-  --chart-critical: color-mix(in oklab, var(--destructive) 60%, var(--foreground));
-  --chart-high: var(--destructive);
+  /* Severity follows the theme as a hue ramp (red, red-orange, amber, gray) that reads the same in both modes. */
+  --chart-critical: var(--destructive);
+  --chart-high: color-mix(in oklab, var(--destructive) 55%, var(--warning));
   --chart-medium: var(--warning);
   --chart-low: var(--muted-foreground);
   --sidebar: var(--background);

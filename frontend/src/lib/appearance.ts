@@ -32,6 +32,18 @@ function calm(hex: string, keep: number) {
   const gray = Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b).toString(16).padStart(2, "0");
   return mix(hex, `#${gray}${gray}${gray}`, 1 - keep);
 }
+function hue(hex: string) {
+  const [r, g, b] = channels(hex).map((value) => value / 255);
+  const max = Math.max(r, g, b), delta = max - Math.min(r, g, b);
+  if (!delta) return 0;
+  const sector = max === r ? (g - b) / delta : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4;
+  return (sector * 60 + 360) % 360;
+}
+// Two series share one chart, so the second takes the first palette color whose hue clearly differs from primary.
+function secondSeries(palette: Palette, primary: string, surfaces: string[]) {
+  const apart = (color: string) => { const gap = Math.abs(hue(color) - hue(primary)); return Math.min(gap, 360 - gap) >= 60; };
+  return readable([palette.secondary, palette.info, palette.success, palette.warning].find(apart) ?? palette.secondary, surfaces);
+}
 function tokens(source: Palette) {
   // Tinted light surfaces read as dirty, so light themes keep only a hint of hue and use white panels.
   // Shadows barely show on dark pages, so dark panels and popovers must be lighter than the page.
@@ -58,7 +70,7 @@ function tokens(source: Palette) {
     "--muted": palette.element, "--muted-foreground": readable(palette.muted, [...surfaces, accent]),
     "--accent": accent, "--accent-foreground": readable(palette.text, [accent]),
     "--destructive": destructive, "--destructive-foreground": readable(palette.background, [destructive]),
-    "--success": status(palette.success), "--warning": status(palette.warning),
+    "--success": status(palette.success), "--warning": status(palette.warning), "--chart-2": secondSeries(palette, primary, surfaces),
     "--border": palette.border, "--input": readable(palette.border, surfaces, 3), "--ring": readable(palette.primary, surfaces, 3),
     "--code-keyword": readable(palette.secondary, surfaces), "--code-string": readable(palette.success, surfaces),
     "--code-number": readable(palette.warning, surfaces), "--code-function": readable(palette.info, surfaces),
@@ -103,7 +115,7 @@ export const themes = [
     "--popover": "#ffffff", "--popover-foreground": "#342d2b", "--primary": "#a04226", "--primary-foreground": "#ffffff",
     "--secondary": "#efece9", "--secondary-foreground": "#463a36", "--muted": "#f2f0ed", "--muted-foreground": "#6e635e",
     "--accent": "#f6e9e3", "--accent-foreground": "#883b26", "--destructive": "#a2384d", "--destructive-foreground": "#ffffff",
-    "--success": "#4f7835", "--warning": "#9b601f",
+    "--success": "#506337", "--warning": "#82581f", "--chart-2": "#2a6761",
     "--border": "#e3dfda", "--input": "#918074", "--ring": "#b3593e",
     "--code-keyword": "#a04226", "--code-string": "#506337", "--code-number": "#82581f", "--code-function": "#2a6761",
     "--code-added": "#415733", "--code-added-background": "#e8eddf", "--code-removed": "#913049", "--code-removed-background": "#f8e7eb",
@@ -112,7 +124,7 @@ export const themes = [
     "--popover": "#312d36", "--popover-foreground": "#ece6df", "--primary": "#f09474", "--primary-foreground": "#252329",
     "--secondary": "#37313b", "--secondary-foreground": "#e2d8df", "--muted": "#302c34", "--muted-foreground": "#b6acb6",
     "--accent": "#403039", "--accent-foreground": "#f5b39c", "--destructive": "#f08d9c", "--destructive-foreground": "#252329",
-    "--success": "#9dcb82", "--warning": "#f0a96b",
+    "--success": "#bacb9b", "--warning": "#dbbd88", "--chart-2": "#9ccbc5",
     "--border": "#443e49", "--input": "#867b88", "--ring": "#de937d",
     "--code-keyword": "#f2a286", "--code-string": "#bacb9b", "--code-number": "#dbbd88", "--code-function": "#9ccbc5",
     "--code-added": "#c5d6ac", "--code-added-background": "#333a31", "--code-removed": "#f4b9c2", "--code-removed-background": "#422e38",
