@@ -6862,6 +6862,7 @@ test("appearance palettes keep text, actions, syntax and focus readable", () => 
           expect(contrast(colors[foreground], colors[surface]), `${theme.id} ${mode} ${foreground} on ${surface}`).toBeGreaterThanOrEqual(4.5);
         }
         expect(contrast(colors["--ring"], colors[surface]), `${theme.id} ${mode} focus`).toBeGreaterThanOrEqual(3);
+        expect(contrast(colors["--input"], colors[surface]), `${theme.id} ${mode} input border`).toBeGreaterThanOrEqual(3);
       }
     }
   }

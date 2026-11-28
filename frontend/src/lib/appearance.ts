@@ -26,11 +26,23 @@ function readable(color: string, surfaces: string[], minimum = 4.5) {
   }
   return target;
 }
-function tokens(palette: Palette) {
+// Keeps `keep` of a color's chroma by mixing it toward a gray of equal luma.
+function calm(hex: string, keep: number) {
+  const [r, g, b] = channels(hex);
+  const gray = Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b).toString(16).padStart(2, "0");
+  return mix(hex, `#${gray}${gray}${gray}`, 1 - keep);
+}
+function tokens(source: Palette) {
+  // Tinted light surfaces read as dirty, so light themes keep only a hint of hue and use white panels.
+  const light = luminance(source.background) >= 0.5;
+  const palette = !light ? source : {
+    ...source, background: mix(calm(source.background, 0.35), "#ffffff", 0.3), panel: "#ffffff",
+    element: calm(source.element, 0.4), border: calm(source.border, 0.4),
+  };
   const surfaces = [palette.background, palette.panel, palette.element];
   const foreground = readable(palette.text, surfaces);
   const primary = readable(palette.primary, surfaces);
-  const accent = mix(palette.element, primary, 0.12);
+  const accent = light ? mix(palette.panel, primary, 0.1) : mix(palette.element, primary, 0.12);
   const destructive = readable(palette.error, surfaces);
   const added = mix(palette.panel, palette.success, 0.12);
   const removed = mix(palette.panel, palette.error, 0.12);
@@ -43,7 +55,7 @@ function tokens(palette: Palette) {
     "--muted": palette.element, "--muted-foreground": readable(palette.muted, [...surfaces, accent]),
     "--accent": accent, "--accent-foreground": readable(palette.text, [accent]),
     "--destructive": destructive, "--destructive-foreground": readable(palette.background, [destructive]),
-    "--border": palette.border, "--input": palette.border, "--ring": readable(palette.primary, surfaces, 3),
+    "--border": palette.border, "--input": readable(palette.border, surfaces, 3), "--ring": readable(palette.primary, surfaces, 3),
     "--code-keyword": readable(palette.secondary, surfaces), "--code-string": readable(palette.success, surfaces),
     "--code-number": readable(palette.warning, surfaces), "--code-function": readable(palette.info, surfaces),
     "--code-added": readable(palette.success, [added]), "--code-added-background": added,
@@ -83,11 +95,11 @@ const importedThemes = [
 export const themes = [
   // The site's ember orange and cream, adapted for long reading sessions.
   { id: "code-mortis", label: "Code Mortis", light: {
-    "--background": "#f8f5ef", "--foreground": "#342d2b", "--card": "#fffdf9", "--card-foreground": "#342d2b",
-    "--popover": "#fffdf9", "--popover-foreground": "#342d2b", "--primary": "#a04226", "--primary-foreground": "#fffdf9",
-    "--secondary": "#ede6df", "--secondary-foreground": "#463a36", "--muted": "#f0ebe3", "--muted-foreground": "#6e635e",
-    "--accent": "#f4e5db", "--accent-foreground": "#883b26", "--destructive": "#a2384d", "--destructive-foreground": "#fffdf9",
-    "--border": "#dfd7cd", "--input": "#918074", "--ring": "#b3593e",
+    "--background": "#f9f8f6", "--foreground": "#342d2b", "--card": "#ffffff", "--card-foreground": "#342d2b",
+    "--popover": "#ffffff", "--popover-foreground": "#342d2b", "--primary": "#a04226", "--primary-foreground": "#ffffff",
+    "--secondary": "#efece9", "--secondary-foreground": "#463a36", "--muted": "#f2f0ed", "--muted-foreground": "#6e635e",
+    "--accent": "#f6e9e3", "--accent-foreground": "#883b26", "--destructive": "#a2384d", "--destructive-foreground": "#ffffff",
+    "--border": "#e3dfda", "--input": "#918074", "--ring": "#b3593e",
     "--code-keyword": "#a04226", "--code-string": "#506337", "--code-number": "#82581f", "--code-function": "#2a6761",
     "--code-added": "#415733", "--code-added-background": "#e8eddf", "--code-removed": "#913049", "--code-removed-background": "#f8e7eb",
   }, dark: {
