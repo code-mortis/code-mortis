@@ -4431,8 +4431,12 @@ def test_cancel_saves_report_and_explicit_retry_creates_a_new_history_entry(seed
     assert retry.status_code == 202 and retry.json()["parent_id"] == created["id"] and retry.json()["id"] != created["id"]
 
 
-@pytest.mark.parametrize("needs_verification", [False, True])
-def test_completed_scan_retry_requires_an_unsettled_candidate(seed, security_github, client, needs_verification):
+@pytest.mark.parametrize(("report", "expected_status"), [
+    (None, 409),
+    ({"unsettled_candidates": []}, 409),
+    ({"unsettled_candidates": [{"assessment": {"verdict": "uncertain"}}]}, 202),
+])
+def test_completed_scan_retry_requires_an_unsettled_candidate(seed, security_github, client, report, expected_status):
     body = {"connection_id": "connection", "request_key": uid()}
     created = client.post("/api/v1/security/repositories/22/scans", json=body)
     assert created.status_code == 202
@@ -4440,10 +4444,10 @@ def test_completed_scan_retry_requires_an_unsettled_candidate(seed, security_git
     with transaction() as db:
         scan = db.get(SecurityScan, identity)
         scan.status = "completed"
-        scan.report = {"unsettled_candidates": [{"assessment": {"verdict": "uncertain"}}] if needs_verification else []}
+        scan.report = report
     retry = client.post(f"/api/v1/security/scans/{identity}/retry", json={**body, "request_key": uid()})
-    assert retry.status_code == (202 if needs_verification else 409), retry.text
-    if needs_verification:
+    assert retry.status_code == expected_status, retry.text
+    if expected_status == 202:
         assert retry.json()["parent_id"] == identity
 
 

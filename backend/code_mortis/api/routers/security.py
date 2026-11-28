@@ -266,7 +266,7 @@ def cancel_scan(scan_id: str, db: DB, user: USER):
 @router.post("/scans/{scan_id}/retry", response_model=SecurityScanOut, status_code=202)
 def retry_scan(scan_id: str, db: DB, user: USER, body: SecurityScanInput):
     scan, repo, remote = scan_access(db, user, scan_id, write=True)
-    needs_verification = scan.status == "completed" and scan.report.get("unsettled_candidates")
+    needs_verification = scan.status == "completed" and (scan.report or {}).get("unsettled_candidates")
     if scan.status not in {"partial", "failed", "cancelled", "blocked"} and not needs_verification:
         raise HTTPException(409, "Only interrupted, incomplete or blocked scans, or scans with proposals requiring verification, can be retried.")
     if scan.status == "blocked":
