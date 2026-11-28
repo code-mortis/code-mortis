@@ -89,6 +89,14 @@ def test_historical_secret_fingerprint_redaction_preserves_lines_and_stops(tmp_p
         item.redact("x" * 10000)
 
 
+def test_legacy_assessment_recovery_recognizes_a_redacted_missing_evidence_reason():
+    explanation = security_engine.redact_secrets("Required security evidence remains unavailable: guard.py.", ["security"])
+    checkpoint = {"result": {"verdict": "uncertain", "explanation": explanation}}
+    assert security.evidence_incomplete(checkpoint)
+    assert not security.evidence_incomplete({**checkpoint, "assessment_incomplete": False})
+    assert not security.evidence_incomplete({"result": {"explanation": "The [redacted] caller is unknown."}})
+
+
 def test_secret_in_structural_path_withholds_dispatch(tmp_path, monkeypatch):
     item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
     item.secret_values = ["synthetic-credential"]
@@ -1063,6 +1071,36 @@ def test_security_assessment_history_is_live_scoped_filtered_and_read_only(seed,
     assert ended["items"][4]["status"] == "interrupted"
     assert ended["items"][5]["outcome"] == "withheld"
     assert "pending" not in ended["outcome_counts"]
+
+
+def test_security_assessment_detail_hides_stale_result_during_automatic_retry(seed, security_github, client):
+    stale = {"verdict": "uncertain", "finding_id": None,
+             "explanation": "Finding history changed during assessment. Retry this security scan to evaluate the candidate with the updated history.",
+             "evidence": [], "required_paths": []}
+    with transaction() as db:
+        scan = saved_scan(db, seed, status="queued")
+        identity = scan.id
+    endpoint = f"/api/v1/security/scans/{identity}/assessments/0"
+    fresh = {**stale, "verdict": "rejected", "explanation": "The current evidence does not support the proposal."}
+    for scan_status, task_status, result, phase, outcome in (
+        ("queued", "queued", stale, "queued", "pending"),
+        ("running", "running", stale, "checking", "pending"),
+        ("running", "completed", fresh, "finished", "rejected"),
+        ("partial", "completed", stale, "finished", "uncertain"),
+    ):
+        with transaction() as db:
+            scan = db.get(SecurityScan, identity)
+            scan.status = scan_status
+            task = {"status": task_status, "proposal": {"title": "Candidate", "path": "app.py"}, "result": result,
+                    "stale_history": result == stale, "history_retry": {"after": [1]}}
+            scan.progress = {**scan.progress, "tasks": {"assessment:0": task}}
+        response = client.get(endpoint)
+        assert response.status_code == 200, response.text
+        item = response.json()
+        assert (item["status"], item["progress_phase"], item["outcome"]) == (task_status, phase, outcome)
+        assert item["result"] == (None if outcome == "pending" else result)
+        with transaction() as db:
+            assert db.get(SecurityScan, identity).progress["tasks"]["assessment:0"] == task
 
 
 def test_security_assessments_support_legacy_checkpoints_and_do_not_renumber_during_analysis(seed, security_github, client):
@@ -2806,6 +2844,88 @@ def test_security_assessment_history_recheck_resumes_safely(seed, security_githu
                 assert (finding.path, finding.version, finding.evidence) == ("first.py", version, saved_evidence)
             else:
                 assert (finding.path, finding.version) == ("second.py", version if after_recheck else version + 1)
+
+
+@pytest.mark.parametrize("interruption", [None, "checkpoint", "legacy_checkpoint"])
+def test_uncertain_history_recheck_keeps_related_finding_open(seed, security_github, monkeypatch, tmp_path, interruption):
+    paths = ("first.py", "second.py", "guard.py", "shared.cfg")
+    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
+    item.inventory = {path: {"code": path.endswith(".py"), "hash": digest(path), "lines": 1} for path in paths}
+    item.source = lambda path, sha=None: path
+    item.renamed = lambda sha, path: path
+    item.diff = lambda *args, **kwargs: "Synthetic diff"
+    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
+    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {
+        "findings": [], "targets": {}, "problems": [], "metadata": {},
+    })
+
+    def citation(path, revision="current"):
+        return {"revision": revision, "path": path, "start_line": 1, "end_line": 1, "quote": path}
+
+    first_assessments = Barrier(2)
+    rechecks = []
+
+    def ask(*args, **kwargs):
+        task, context = args[3:5]
+        if task == "analysis":
+            path = context["assigned_path"]
+            proposal = {"title": path, "category": "test", "severity": "low", "path": path,
+                        "explanation": "Synthetic", "trigger": "Input", "impact": "Impact", "remediation": "Fix",
+                        "verification": "Test", "evidence": [citation(path)]}
+            return {"findings": [] if path == "guard.py" else [proposal], "required_paths": []}, {"tokens": 1}
+        if task == "verification":
+            assert context["finding"]["path"] == "guard.py"
+            return {"verdict": "fixed", "explanation": "Checked",
+                    "evidence": [citation("guard.py", "original"), citation("guard.py")]}, {"tokens": 1}
+        path = context["proposal"]["path"]
+        recheck = path == "second.py" and bool(context["history"])
+        if recheck:
+            rechecks.append(path)
+            kwargs["record_required_paths"](["guard.py"])
+        else:
+            first_assessments.wait(timeout=10)
+        return {"verdict": "uncertain" if recheck else "confirmed", "finding_id": None, "explanation": "Checked",
+                "evidence": [citation(path), citation("shared.cfg")], "required_paths": []}, {"tokens": 1}
+
+    checkpoint = security.checkpoint
+    interrupted = False
+
+    def interrupt_after_checkpoint(*args, **kwargs):
+        nonlocal interrupted
+        if interruption and not interrupted and kwargs.get("result", {}).get("verdict") == "uncertain":
+            if interruption == "legacy_checkpoint":
+                kwargs["history_retry"] = {key: value for key, value in kwargs["history_retry"].items()
+                                           if key != "recheck_required_paths"}
+            checkpoint(*args, **kwargs)
+            interrupted = True
+            raise pat_provenance.TransientAuthorizationError("Temporary authorization outage")
+        return checkpoint(*args, **kwargs)
+
+    monkeypatch.setattr(security_engine, "ask", ask)
+    monkeypatch.setattr(security, "checkpoint", interrupt_after_checkpoint)
+    with transaction() as db:
+        prior = saved_scan(db, seed, status="completed")
+        finding_id = saved_finding(db, seed, prior, path="guard.py").id
+        scan_id = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
+            connection_id="connection", request_key=uid(), concurrency=2)).id
+        job_id = db.scalar(select(Job.id).where(Job.kind == "security_scan", Job.payload["scan_id"].as_string() == scan_id))
+
+    jobs.execute_job(job_id)
+    if interruption:
+        with transaction() as db:
+            assert interrupted and db.get(SecurityScan, scan_id).status == "queued"
+            db.get(Job, job_id).available_at = now()
+        jobs.execute_job(job_id)
+    assert rechecks == ["second.py"] * (2 if interruption == "legacy_checkpoint" else 1)
+    with transaction() as db:
+        scan = db.get(SecurityScan, scan_id)
+        assert scan.status == "completed", scan.error
+        assert scan.progress["tokens"] == 7
+        assert scan.report["unsettled_candidates"][0]["assessment"]["verdict"] == "uncertain"
+        assert all("history_retry" not in unit for unit in scan.report["coverage"]["units"])
+        occurrence = db.scalar(select(SecurityOccurrence).where(
+            SecurityOccurrence.scan_id == scan_id, SecurityOccurrence.finding_id == finding_id))
+        assert (db.get(SecurityFinding, finding_id).state, occurrence.outcome) == ("open", "not_observed")
 
 
 @pytest.mark.parametrize("history_changed", [False, True])

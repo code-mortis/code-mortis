@@ -386,6 +386,16 @@ def still_redacted(item, value):
         return False
 
 
+def evidence_incomplete(task):
+    if "assessment_incomplete" in task:
+        return task["assessment_incomplete"] is True
+    # Legacy checkpoints saved the reason after credential redaction.
+    prefix = "Required security evidence remains unavailable:"
+    explanation = str(task.get("result", {}).get("explanation", ""))
+    visible, mask, _ = explanation.partition("[redacted]")
+    return explanation.startswith(prefix) or (bool(mask) and prefix.startswith(visible))
+
+
 def checkpoint(scan_id, key, state, *, claim=None, **values):
     authorization_error = None
     with transaction() as db:
@@ -947,7 +957,11 @@ def perform(scan_id, claim):
                 continue
             if history_retry:
                 # A resumed job may reuse its own refreshed result, including a final uncertainty.
-                if source_id != scan_id or not cached.get("history_retry") or cached.get("stale_history"):
+                retry = cached.get("history_retry")
+                if source_id != scan_id or not retry or cached.get("stale_history"):
+                    continue
+                if cached["result"].get("verdict") == "uncertain" and "recheck_required_paths" not in retry:
+                    # Replay the durable rounds to recover evidence requests absent from the older checkpoint.
                     continue
             elif cached.get("result", {}).get("verdict") == "uncertain":
                 continue
@@ -961,12 +975,14 @@ def perform(scan_id, claim):
                     return context, digest(json.dumps([cache_config, candidate], sort_keys=True)), (source_id, cached)
         return context, identity, None
 
-    def ai(item, task, context, key, allowance=None, *, budget_demand=None, record_required_paths=None, saved_histories=None,
-           history_retry=False):
+    def ai(item, task, context, key, allowance=None, *, budget_demand=None, required_paths=None, saved_histories=None,
+           history_retry=None):
         context, identity, checkpoint_match = task_input(task, context, key, saved_histories, history_retry=history_retry)
         if checkpoint_match is not None:
             source_id, cached = checkpoint_match
             if source_id == scan_id:
+                if history_retry and "recheck_required_paths" in cached["history_retry"]:
+                    required_paths[:] = cached["history_retry"]["recheck_required_paths"]
                 return cached["result"]
             save_task(key, "completed", result=cached["result"], input_hash=identity, tokens=0, reused=True,
                       **({"citation_contract": cached["citation_contract"]} if "citation_contract" in cached else {}),
@@ -1054,13 +1070,19 @@ def perform(scan_id, claim):
                                                 infer=infer, source_packing=packing, output_token_policy=token_policy,
                                                 select_packing=select_packing, navigation=navigation,
                                                 select_navigation=select_navigation, record_sources=record_sources,
-                                                record_required_paths=record_required_paths,
+                                                record_required_paths=required_paths.extend if required_paths is not None else None,
                                                 **({"effort": effort} if effort != "high" else {}),
                                                 **({"max_output_tokens": output_cap} if output_cap is not None else {}))
+            retry_checkpoint = {}
+            if history_retry:
+                # A resumed reassessment can reuse the verdict without replaying its evidence requests.
+                retry_checkpoint = {"stale_history": False, "history_retry": {
+                    **history_retry, "recheck_required_paths": list(dict.fromkeys(required_paths)),
+                }}
             save_task(key, "completed", result=result, input_hash=identity, tokens=usage["tokens"],
                       **({"assessment_incomplete": usage.get("assessment_incomplete") is True}
                          if task == "assessment" else {}),
-                      citation_contract=security_engine.CITATION_CONTRACT, **({"stale_history": False} if history_retry else {}))
+                      citation_contract=security_engine.CITATION_CONTRACT, **retry_checkpoint)
             return result
         except TransientAuthorizationError:
             raise
@@ -1093,12 +1115,6 @@ def perform(scan_id, claim):
         except Exception:
             save_task(key, "failed", error="AI analysis was interrupted; token consumption is unknown.", tokens=None)
             raise
-
-    def evidence_incomplete(task):
-        if "assessment_incomplete" in task:
-            return task["assessment_incomplete"] is True
-        return str(task.get("result", {}).get("explanation", "")).startswith(
-            "Required security evidence remains unavailable:")
 
     recovery = scan.progress.get("assessment_resume")
     problems, observed = [], set(recovery["observed"] if recovery else ())
@@ -1337,8 +1353,8 @@ def perform(scan_id, claim):
                         kept.add(candidate.id)
                         return pool.submit(keep_assessment, key, original)
                 return pool.submit(ai, item, "assessment", context[0], key, allowance,
-                                   budget_demand=budget_demand, record_required_paths=paths.extend, saved_histories=context[1],
-                                   history_retry=candidate.id in rechecks)
+                                   budget_demand=budget_demand, required_paths=paths, saved_histories=context[1],
+                                   history_retry=retry)
 
             def assessment_responses(pool, ready, admitted, history, current_progress, required_paths, stop_admitting):
                 futures, prepared = {}, {}

@@ -6,8 +6,10 @@ from alembic.config import Config
 
 from code_mortis.core.db import now, transaction, uid
 from code_mortis.models import SecurityActivity, SecurityFinding, SecurityOccurrence, SecurityScan
+from code_mortis.security_scans.engine import redact_secrets
 
 UNCERTAIN = "A proposed security finding requires additional verification."
+MISSING_EVIDENCE = "Required security evidence remains unavailable:"
 
 
 def save_scan(db, seed, *, variant):
@@ -39,7 +41,13 @@ def save_scan(db, seed, *, variant):
     elif variant == "legacy invalidated history":
         assessment["explanation"] = "Finding history changed during assessment. Retry this scan."
     elif variant == "missing evidence":
-        assessment["explanation"] = "Required security evidence remains unavailable: dependency.py."
+        assessment["explanation"] = f"{MISSING_EVIDENCE} dependency.py."
+    elif variant in {"redacted missing evidence", "fully masked missing evidence prefix"}:
+        secret = "security" if variant == "redacted missing evidence" else MISSING_EVIDENCE
+        assessment["explanation"] = redact_secrets(f"{MISSING_EVIDENCE} dependency.py.", [secret])
+        assert "[redacted]" in assessment["explanation"]
+    elif variant == "redacted ordinary uncertainty":
+        assessment["explanation"] = redact_secrets("Input synthetic-secret is unproven.", ["synthetic-secret"])
     elif variant == "structured missing evidence":
         task["assessment_incomplete"] = True
     elif variant == "mismatched proposal":
@@ -101,7 +109,9 @@ def test_complete_historical_scan_when_only_assessment_verdict_is_inconclusive(s
     config = Config("alembic.ini")
     command.downgrade(config, "20261128_mcp_tasks")
     variants = ("complete", "legacy verification", "incomplete scanner", "failed assessment", "invalidated history",
-                "legacy invalidated history", "missing evidence", "structured missing evidence", "mismatched proposal",
+                "legacy invalidated history", "missing evidence", "redacted missing evidence",
+                "fully masked missing evidence prefix", "redacted ordinary uncertainty",
+                "structured missing evidence", "mismatched proposal",
                 "missing fix verification", "extra fix verification", "mismatched coverage", "malformed task")
     try:
         with transaction() as db:
@@ -112,7 +122,7 @@ def test_complete_historical_scan_when_only_assessment_verdict_is_inconclusive(s
     with transaction() as db:
         for variant, original in saved.items():
             scan = db.get(SecurityScan, original["scan"])
-            complete = variant in {"complete", "legacy verification"}
+            complete = variant in {"complete", "legacy verification", "redacted ordinary uncertainty"}
             status = "completed" if complete else "partial"
             assert scan.status == status, variant
             assert scan.error == (None if complete else original["error"])

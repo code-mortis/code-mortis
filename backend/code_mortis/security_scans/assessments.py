@@ -44,12 +44,14 @@ def read(db, scan):
         proposal = proposals[position]
         task = tasks.get(f"assessment:{position}", {})
         proposal = {key: value for key, value in task.get("proposal", proposal).items() if key in SecurityProposal.model_fields}
-        result = {key: value for key, value in task.get("result", {}).items() if key in SecurityAssessment.model_fields} or None
         status = task.get("status", "queued" if running else "interrupted")
         if status not in {"queued", "running", "completed", "failed", "interrupted"}:
             status = "interrupted"
         if not running and status in {"queued", "running"}:
             status = "interrupted"
+        result = None
+        if status not in {"queued", "running"} or not task.get("stale_history"):
+            result = {key: value for key, value in task.get("result", {}).items() if key in SecurityAssessment.model_fields} or None
         finding_id = None
         if result and result.get("verdict") == "confirmed":
             finding_id = observations.get(result.get("finding_id"))

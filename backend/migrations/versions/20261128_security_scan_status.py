@@ -77,6 +77,10 @@ def complete_except_verdicts(row):
                 or explanation.startswith((INCOMPLETE_EVIDENCE, STALE_HISTORY))):
             return False
         if verdict == "uncertain":
+            # Redaction can hide the generated missing-evidence prefix in legacy results.
+            visible, mask, _ = explanation.partition("[redacted]")
+            if "assessment_incomplete" not in task and mask and INCOMPLETE_EVIDENCE.startswith(visible):
+                return False
             unsettled.append({"proposal": task["proposal"], "assessment": result})
     verifications = [task["result"] for key, task in tasks.items() if key.startswith("verification:")]
     if (len(analysis_keys) + len(assessment_tasks) + len(verifications) != len(tasks)
