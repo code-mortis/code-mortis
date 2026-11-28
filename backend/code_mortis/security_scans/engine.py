@@ -705,7 +705,10 @@ def ask(item, connection, credentials, task, context, budget, timeout, stopped, 
         if task == "assessment":
             result["finding_id"] = None
         try:
-            return redacted_context(item, result), {"tokens": used}
+            return redacted_context(item, result), {
+                "tokens": used,
+                **({"assessment_incomplete": True} if task == "assessment" else {}),
+            }
         except verification.VerificationOutputError as exc:
             exc.usage = {"tokens": used}
             raise

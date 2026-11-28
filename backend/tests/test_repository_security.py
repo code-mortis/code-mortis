@@ -554,10 +554,12 @@ def test_sync_rechecks_approval_and_permission_before_comment_mutation(seed, sec
         assert db.get(SecurityFinding, identity).issue["sync_status"] == "failed"
 
 
+@pytest.mark.parametrize("status", ["partial", "completed"])
 @pytest.mark.parametrize("proof", ["fixed", "missing", "uncertain", "not_observed", "stale", "other_finding", "other_scan", "failed_scan"])
-def test_partial_scan_issue_close_requires_this_findings_applied_verification(seed, security_github, monkeypatch, proof):
+def test_scan_with_unsettled_work_requires_this_findings_applied_verification(seed, security_github, monkeypatch, proof, status):
     with transaction() as db:
-        scan = saved_scan(db, seed, status="failed" if proof == "failed_scan" else "partial")
+        scan = saved_scan(db, seed, status="failed" if proof == "failed_scan" else status,
+                          report={"unsettled_candidates": [{"assessment": {"verdict": "uncertain"}}]})
         finding = saved_finding(db, seed, scan, state="resolved")
         finding.version = 1
         identity, operation = finding.id, uid()
@@ -2155,12 +2157,12 @@ def test_partial_assessment_closes_only_independent_fixes(seed, security_github,
 
     with transaction() as db:
         scan = db.get(SecurityScan, scan_id)
-        assert scan.status == scan.report["status"] == "partial", scan.error
-        assert scan.stages["assessment"]["status"] == "partial"
+        blocked = relationship == "incomplete_trivy"
+        assert scan.status == scan.report["status"] == ("partial" if blocked else "completed"), scan.error
+        assert scan.stages["assessment"]["status"] == "completed"
         assert scan.stages["verification"]["completed"] == 2
         assert scan.report["unsettled_candidates"][0]["proposal"]["path"] == "candidate.py"
         assert db.get(SecurityFinding, related).state == "open"
-        blocked = relationship == "incomplete_trivy"
         assert db.get(SecurityFinding, independent).state == ("open" if blocked else "resolved")
         assert {row["finding_id"]: row["outcome"] for row in scan.report["findings"]} == {
             related: "not_observed", independent: "not_observed" if blocked else "fixed",
@@ -2171,6 +2173,7 @@ def test_partial_assessment_closes_only_independent_fixes(seed, security_github,
 @pytest.mark.parametrize(("earlier_error", "assessment_result", "verification_result"), [
     (None, "rejected", "still_present"),
     ("analysis", "rejected", "still_present"),
+    ("analysis", "uncertain", "still_present"),
     ("trivy", "rejected", "still_present"),
     (None, "uncertain", "still_present"),
     (None, "error", "still_present"),
@@ -2223,9 +2226,12 @@ def test_security_stage_status_only_reflects_its_own_results(
     assert assessment_calls == ["app.py"]
     with transaction() as db:
         scan = db.get(SecurityScan, identity)
-        partial = bool(earlier_error or assessment_result != "rejected" or verification_result != "still_present")
+        partial = bool(earlier_error or assessment_result == "error" or verification_result != "still_present")
         assert scan.status == ("partial" if partial else "completed"), scan.error
-        assert scan.stages["assessment"]["status"] == ("completed" if assessment_result == "rejected" else "partial")
+        assert scan.stages["assessment"]["status"] == ("partial" if assessment_result == "error" else "completed")
+        if earlier_error == "analysis" and assessment_result == "uncertain":
+            assert scan.progress["tasks"]["analysis:bad.py"]["status"] == "failed"
+            assert len(scan.report["unsettled_candidates"]) == 1
         assert scan.stages["verification"]["status"] == ("completed" if verification_result == "still_present" else "partial")
         assert scan.stages["verification"]["completed"] == scan.stages["verification"]["total"] == 1
         assert bool(scan.error) == bool(scan.report["problems"]) == partial
@@ -2623,7 +2629,8 @@ def test_security_assessment_refills_free_slots_and_waits_for_saved_history(
         else:
             expected = Counter([*paths, "Related"])
             budget_refused = discovery == "shared_expansion_budget"
-            partial = budget_refused or discovery == "shared_expansion_uncertain"
+            partial = budget_refused
+            uncertain = discovery == "shared_expansion_uncertain"
             expected.update(affected.keys())
             assert Counter(started) == expected
             assessment_stage = scan.stages["assessment"]
@@ -2642,10 +2649,10 @@ def test_security_assessment_refills_free_slots_and_waits_for_saved_history(
                 affected_finding = db.scalar(select(SecurityFinding.id).where(SecurityFinding.path == path))
                 assert bool(affected_finding) == (discovery in {"shared_expansion", "chained_overlap"})
                 if not budget_refused:
-                    verdict = "uncertain" if partial else "confirmed" if affected_finding else "rejected"
+                    verdict = "uncertain" if uncertain else "confirmed" if affected_finding else "rejected"
                     assert task["result"]["verdict"] == verdict
                     assert task["result"]["explanation"] == "Checked fresh history"
-                if partial:
+                if uncertain:
                     assert len(scan.report["unsettled_candidates"]) == 1
                     assert scan.report["unsettled_candidates"][0]["assessment"] == task["result"]
             if discovery == "chained_overlap_rejected":
@@ -2917,7 +2924,8 @@ def test_explicit_security_retry_rechecks_uncertainty_and_reuses_settled_work(
     perform_security(parent_id, "test:1")
     with transaction() as db:
         parent = db.get(SecurityScan, parent_id)
-        assert parent.status == "partial" and parent.progress["tokens"] == 28
+        parent_partial = task == "verification"
+        assert parent.status == ("partial" if parent_partial else "completed") and parent.progress["tokens"] == 28
         original_progress = json.loads(json.dumps(parent.progress))
         retry_id = security.create_scan(db, seed["repo"], seed["user"],
             SecurityScanInput(**body, request_key=uid()), parent=parent).id
@@ -2932,13 +2940,14 @@ def test_explicit_security_retry_rechecks_uncertainty_and_reuses_settled_work(
         assert sorted((kind, path) for kind, path, allowance in calls) == expected
         assert calls[0][2] is None if budget is None else 0 < calls[0][2] <= budget
         assert retry.progress["tokens"] == 7 * len(expected)
-        assert retry.status == ("partial" if uncertain else "completed"), retry.error
-        assert retry.stages[task]["status"] == ("partial" if uncertain else "completed")
+        expected_partial = task == "verification" and uncertain
+        assert retry.status == ("partial" if expected_partial else "completed"), retry.error
+        assert retry.stages[task]["status"] == ("partial" if expected_partial else "completed")
         tasks = retry.progress["tasks"]
         assert sum(bool(value.get("reused")) for value in tasks.values()) == 4 - len(expected)
         assert all(value["citation_contract"] == security_engine.CITATION_CONTRACT for value in tasks.values())
         assert db.get(SecurityScan, parent_id).progress == original_progress
-        assert db.get(SecurityScan, parent_id).status == "partial"
+        assert db.get(SecurityScan, parent_id).status == ("partial" if parent_partial else "completed")
         assert all(finding.state == "open" for finding in db.scalars(select(SecurityFinding)))
 
 
@@ -3376,10 +3385,10 @@ def test_security_scan_persists_selected_citations_and_preserves_uncertain_and_r
     perform_security(identity, "test:1")
     with transaction() as db:
         scan = db.get(SecurityScan, identity)
-        assert scan.status == ("partial" if uncertain else "completed"), scan.error
-        assert scan.report["problems"] == (["A proposed security finding requires additional verification."] if uncertain else [])
+        assert scan.status == "completed", scan.error
+        assert scan.report["problems"] == []
         assert scan.grade == "B"
-        assert all(scan.stages[name]["status"] == ("partial" if uncertain and name == "assessment" else "completed") for name in security.STAGES)
+        assert all(scan.stages[name]["status"] == "completed" for name in security.STAGES)
         assert scan.stages["assessment"]["completed"] == 3 and scan.stages["assessment"]["failed"] == 0
         assert len(calls) == 6 and scan.progress["tokens"] == 42
         assert len(scan.report["findings"]) == (1 if uncertain else 2)
@@ -3864,7 +3873,8 @@ def test_security_missing_evidence_can_use_real_inventory_before_failing(tmp_pat
         assert error.value.feedback["required_paths"] == missing
     else:
         result, usage = ask_security(item, connection, {}, task, context, 100, 60, lambda: False, uid())
-        assert result["required_paths"] == [] and usage == {"tokens": 7 * len(calls)}
+        assert result["required_paths"] == [] and usage["tokens"] == 7 * len(calls)
+        assert bool(usage.get("assessment_incomplete")) == (task == "assessment" and case == "repeat")
         if task != "analysis":
             assert result["verdict"] == "uncertain"
     expected_calls = 4 if case == "after_schema_error" else 2 if case in {"repeat", "uncertain"} else 3
@@ -3916,7 +3926,8 @@ def test_security_unavailable_evidence_preserves_uncertainty_and_scope(tmp_path,
         {"sources": {"current": {"app.py": "safe"}}, "original_sha": OLD, "diff": ""},
         100, 60, lambda: False, uid())
     assert result["verdict"] == "uncertain" and result["required_paths"] == []
-    assert result.get("finding_id") is None and usage == {"tokens": 14} and calls == [100, 93]
+    assert result.get("finding_id") is None and usage["tokens"] == 14 and calls == [100, 93]
+    assert bool(usage.get("assessment_incomplete")) == (task == "assessment" and case == "repeated")
     assert reads == [("guard.py", None)] + ([("guard.py", OLD)] if task == "verification" else [])
     assert all(blocked not in context["available_paths"] and blocked not in context["sources"]["current"] for context in contexts)
     assert contexts[1]["validation_feedback"]["required_paths"] == [blocked]
@@ -3961,7 +3972,8 @@ def test_security_evidence_pass_limit_keeps_uncertainty_identity_and_usage(tmp_p
     else:
         result, usage = ask_security(*args, record_required_paths=requested.extend)
         assert result["verdict"] == "uncertain" and result["required_paths"] == []
-        assert result.get("finding_id") is None and usage == {"tokens": 28}
+        assert result.get("finding_id") is None and usage["tokens"] == 28
+        assert bool(usage.get("assessment_incomplete")) == (task == "assessment")
         assert "guard4.py" in result["explanation"] and "four evidence passes" in result["explanation"]
         assert requested == [f"guard{i}.py" for i in range(1, 5)]
     assert calls == [100, 93, 86, 79]
@@ -4297,6 +4309,22 @@ def test_cancel_saves_report_and_explicit_retry_creates_a_new_history_entry(seed
     assert changed.status_code == 409
     retry = client.post(f"/api/v1/security/scans/{created['id']}/retry", json={**body, "request_key": uid()})
     assert retry.status_code == 202 and retry.json()["parent_id"] == created["id"] and retry.json()["id"] != created["id"]
+
+
+@pytest.mark.parametrize("needs_verification", [False, True])
+def test_completed_scan_retry_requires_an_unsettled_candidate(seed, security_github, client, needs_verification):
+    body = {"connection_id": "connection", "request_key": uid()}
+    created = client.post("/api/v1/security/repositories/22/scans", json=body)
+    assert created.status_code == 202
+    identity = created.json()["id"]
+    with transaction() as db:
+        scan = db.get(SecurityScan, identity)
+        scan.status = "completed"
+        scan.report = {"unsettled_candidates": [{"assessment": {"verdict": "uncertain"}}] if needs_verification else []}
+    retry = client.post(f"/api/v1/security/scans/{identity}/retry", json={**body, "request_key": uid()})
+    assert retry.status_code == (202 if needs_verification else 409), retry.text
+    if needs_verification:
+        assert retry.json()["parent_id"] == identity
 
 
 def test_busy_checks_cover_running_background_and_summary_jobs(seed):

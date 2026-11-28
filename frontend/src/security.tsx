@@ -68,7 +68,7 @@ function useReturnFocus(returnTo?: HTMLElement | null) {
   };
 }
 
-function ScanStages({ scan, assessment }: { scan: Scan; assessment?: Schema["SecurityAssessmentSummary"] }) {
+function ScanStages({ scan, assessment, uncertain }: { scan: Scan; assessment?: Schema["SecurityAssessmentSummary"]; uncertain: number }) {
   const names = [...Object.keys(stageDescriptions),
     ...Object.keys(scan.stages).filter((name) => !Object.hasOwn(stageDescriptions, name))];
   const stages = names.map((name) => {
@@ -87,29 +87,37 @@ function ScanStages({ scan, assessment }: { scan: Scan; assessment?: Schema["Sec
   });
   const incompleteStages = stages.filter((stage) => ["failed", "partial", "blocked", "cancelled"].includes(stage.status));
   const current = stages.find((stage) => stage.status === "running") ?? incompleteStages[0];
-  const uncertain = assessment?.outcome_counts?.uncertain ?? 0;
-  const onlyAssessmentIncomplete = incompleteStages.length === 1 && incompleteStages[0].name === "assessment"
-    && incompleteStages[0].status === "partial";
-  const partialExplanation = onlyAssessmentIncomplete && uncertain > 0
-    ? `Assessment: ${count(uncertain)} inconclusive ${uncertain === 1 ? "proposal" : "proposals"}.`
-    : incompleteStages.length ? `Incomplete: ${incompleteStages.map((stage) => stage.label).join(", ")}.`
-      : "Some scan work could not be completed.";
+  const uncertainty = uncertain > 0
+    ? `${count(uncertain)} proposed ${uncertain === 1 ? "finding requires" : "findings require"} verification.`
+    : "";
+  // Older reports saved an inconclusive verdict as an analysis problem.
+  const problems = scan.report.problems;
+  const legacyUncertaintyOnly = Array.isArray(problems) && problems.length > 0
+    && problems.every((problem) => problem === "A proposed security finding requires additional verification.");
+  const assessmentOnlyWarning = uncertain > 0 && incompleteStages.length === 1 && incompleteStages[0].name === "assessment"
+    && legacyUncertaintyOnly && incompleteStages[0].status === "partial" && !incompleteStages[0].failed && !incompleteStages[0].error
+    && assessment?.total !== undefined && assessment.status_counts?.completed === assessment.total;
+  const incomplete = incompleteStages.length ? `Incomplete: ${incompleteStages.map((stage) => stage.label).join(", ")}.`
+    : "Some scan work could not be completed.";
+  const partialExplanation = assessmentOnlyWarning ? uncertainty : [incomplete, uncertainty].filter(Boolean).join(" ");
   const running = scan.status === "running";
   const finished = ["completed", "partial"].includes(scan.status);
+  const warnings = scan.status === "partial" || (scan.status === "completed" && uncertain > 0);
   const progressStage = finished ? stages.find((stage) => stage.name === "analysis") : current;
   const progress = scan.status === "queued" ? null : progressStage?.progress;
   const title = scan.status === "queued" ? "Waiting to start" : running ? current?.label ?? "Preparing scan"
-    : scan.status === "completed" ? "Scan complete" : scan.status === "partial" ? "Scan complete with warnings"
+    : warnings ? "Scan complete with warnings" : scan.status === "completed" ? "Scan complete"
       : `${current?.label ?? "Scan"} ${label(scan.status).toLowerCase()}`;
-  const Icon = scan.status === "completed" ? CircleCheck : running ? CircleDot : scan.status === "failed" ? CircleX
-    : scan.status === "partial" ? TriangleAlert : scan.status === "blocked" ? Pause : scan.status === "cancelled" ? CircleSlash : Circle;
-  const color = scan.status === "completed" ? "text-emerald-700 dark:text-emerald-300" : scan.status === "failed" ? "text-red-700 dark:text-red-300"
-    : ["partial", "blocked"].includes(scan.status) ? "text-amber-800 dark:text-amber-300" : running ? "text-primary" : "text-muted-foreground";
+  const Icon = warnings ? TriangleAlert : scan.status === "completed" ? CircleCheck : running ? CircleDot : scan.status === "failed" ? CircleX
+    : scan.status === "blocked" ? Pause : scan.status === "cancelled" ? CircleSlash : Circle;
+  const color = warnings || scan.status === "blocked" ? "text-amber-800 dark:text-amber-300"
+    : scan.status === "completed" ? "text-emerald-700 dark:text-emerald-300" : scan.status === "failed" ? "text-red-700 dark:text-red-300"
+      : running ? "text-primary" : "text-muted-foreground";
   const explanation = scan.status === "queued" ? "Waiting for a worker to start the scan." : running
     ? ({ snapshot: "Preparing repository files.", trivy: "Checking dependencies and configuration.",
       analysis: "Reviewing source files for vulnerabilities.", assessment: "Validating findings against source evidence.",
       verification: "Checking whether earlier findings are fixed.", report: "Saving the report and security grade." }[current?.name ?? ""] ?? "Preparing to scan the repository.")
-    : scan.status === "completed" ? "Review findings and coverage below."
+    : scan.status === "completed" ? uncertainty || "Review findings and coverage below."
       : scan.status === "partial" ? partialExplanation
         : scan.status === "blocked" ? "Waiting to continue. Completed results are saved."
           : scan.status === "failed" ? "Scan stopped after an error. Review Activity for details."
@@ -519,6 +527,10 @@ export function SecurityScan({ user }: { user: User }) {
   const scanError = scan.status === "cancelled" && scan.error === "Security scan cancelled." ? null : scan.error;
   const work = object(scan.progress.work);
   const report = object(scan.report);
+  const unsettledCandidates = entries(report.unsettled_candidates);
+  const uncertain = query.data.assessment?.outcome_counts?.uncertain ?? unsettledCandidates.length;
+  const canRetry = canWrite && (["partial", "failed", "cancelled", "blocked"].includes(scan.status)
+    || (scan.status === "completed" && unsettledCandidates.length > 0));
   const reportProblems = (Array.isArray(report.problems) ? report.problems : [])
     .map((problem) => typeof problem === "string" ? problem : text(object(problem).reason))
     .filter((problem) => problem && problem !== scan.error)
@@ -526,7 +538,7 @@ export function SecurityScan({ user }: { user: User }) {
   return <>
     <PageTitle title="Security scan" titleMeta={<>
       <Status value={scan.status} label={scan.status === "partial" ? "Partial" : undefined} />
-      {scan.grade && <SecurityBadge description={scan.status === "partial" ? "Grade based on confirmed findings." : "The grade saved with this scan. Current repository risk is shown separately."}>
+      {scan.grade && <SecurityBadge description={scan.status === "partial" || uncertain > 0 ? "Grade based on confirmed findings." : "The grade saved with this scan. Current repository risk is shown separately."}>
         <SecurityGradeBadge grade={scan.grade} label={`Security ${scan.grade}`} />
       </SecurityBadge>}
     </>} actions={<>
@@ -534,12 +546,12 @@ export function SecurityScan({ user }: { user: User }) {
         <DropdownMenuContent align="end">{(["markdown", "json"] as const).map((format) => <DropdownMenuItem asChild key={format}><a href={`/api/v1/security/scans/${scan.id}/report?format=${format}`} download>Download {format === "json" ? "JSON" : "Markdown"}</a></DropdownMenuItem>)}</DropdownMenuContent>
       </DropdownMenu>
       {canWrite && active(scan.status) && <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" disabled={action.isPending} onClick={() => action.mutate({ path: `/security/scans/${scan.id}/cancel` })}>Cancel scan</Button>}
-      {canWrite && ["partial", "failed", "cancelled", "blocked"].includes(scan.status) && <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={() => setRetrying("retry")}><RefreshCw aria-hidden="true" className="size-3.5" />Retry scan</Button>}
+      {canRetry && <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={() => setRetrying("retry")}><RefreshCw aria-hidden="true" className="size-3.5" />Retry scan</Button>}
       {canWrite && !active(scan.status) && <Button size="sm" className="min-h-11 sm:min-h-8" onClick={() => setRetrying("new")}><Play aria-hidden="true" className="size-3.5" />Rescan repository</Button>}
     </>} footer={<>
       {retiredEngine && <p role="status" className="mt-3 text-sm text-muted-foreground">This historical scan used a retired engine. Its saved results remain available. Rescan repository starts a new Mortis scan.</p>}
       <ErrorNotice error={action.error} />
-      <ScanStages scan={scan} assessment={query.data.assessment} />
+      <ScanStages scan={scan} assessment={query.data.assessment} uncertain={uncertain} />
       <p aria-label="Scan statistics" className="mt-2 flex flex-col gap-x-3 gap-y-1 text-xs text-muted-foreground sm:flex-row sm:flex-wrap">
         <span>Duration: <strong className="font-semibold text-foreground"><ExecutionDuration run={scan} /></strong></span>
         <span>{count(work.analysis_completed)} of {count(work.analysis_total)} source files analyzed · {count(work.completed)} completed work units · {count(work.failed)} failed · {count(scan.progress.tokens)} tokens</span>
@@ -564,7 +576,7 @@ export function SecurityScan({ user }: { user: User }) {
       <TabsTrigger ref={assessmentTab} value="assessment">Assessment <span className="text-xs font-normal tabular-nums text-muted-foreground">{query.data.assessment?.total ?? "…"}</span></TabsTrigger><TabsTrigger value="coverage">Coverage</TabsTrigger><TabsTrigger value="activity">Activity <span className="text-xs font-normal tabular-nums text-muted-foreground">{query.data.activity_count}</span></TabsTrigger></TabsList>
       <TabsContent value="findings"><div className="space-y-6">
         <Findings repositoryId={repo.id} scanId={scan.id} state="open" />
-          {entries(report.unsettled_candidates).length > 0 && <section className="space-y-3"><h2 className="text-sm font-semibold">Requires verification</h2>{entries(report.unsettled_candidates).map((row, index) => <details className={disclosure} key={index}><summary className={disclosureSummary}><span className="min-w-0 break-words [overflow-wrap:anywhere]">{text(object(row.proposal).title) || "Security candidate"}</span><ChevronDown aria-hidden="true" className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" /></summary><div className="mt-5 space-y-6"><section className="space-y-3"><h3 className="text-sm font-semibold">Assessment</h3><Markdown>{text(object(row.assessment).explanation)}</Markdown></section><SecurityEvidence title={text(object(row.proposal).title)} evidence={object(row.proposal)} commit={scan.head_sha} /></div></details>)}</section>}
+          {unsettledCandidates.length > 0 && <section className="space-y-3"><h2 className="text-sm font-semibold">Requires verification</h2>{unsettledCandidates.map((row, index) => <details className={disclosure} key={index}><summary className={disclosureSummary}><span className="min-w-0 break-words [overflow-wrap:anywhere]">{text(object(row.proposal).title) || "Security candidate"}</span><ChevronDown aria-hidden="true" className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" /></summary><div className="mt-5 space-y-6"><section className="space-y-3"><h3 className="text-sm font-semibold">Assessment</h3><Markdown>{text(object(row.assessment).explanation)}</Markdown></section><SecurityEvidence title={text(object(row.proposal).title)} evidence={object(row.proposal)} commit={scan.head_sha} /></div></details>)}</section>}
           {reportProblems.length > 0 && <section><h2 className="mb-3 text-base font-semibold">Scan problems</h2><ul className="space-y-2">{reportProblems.map((problem, index) => <li key={index}><ErrorNotice error={problem} /></li>)}</ul></section>}
       </div></TabsContent>
       {findingViews.filter((view) => view.state !== "open").map((view) => <TabsContent key={view.value} value={view.value}><Findings repositoryId={repo.id} scanId={scan.id} state={view.state} /></TabsContent>)}

@@ -1058,6 +1058,8 @@ def perform(scan_id, claim):
                                                 **({"effort": effort} if effort != "high" else {}),
                                                 **({"max_output_tokens": output_cap} if output_cap is not None else {}))
             save_task(key, "completed", result=result, input_hash=identity, tokens=usage["tokens"],
+                      **({"assessment_incomplete": usage.get("assessment_incomplete") is True}
+                         if task == "assessment" else {}),
                       citation_contract=security_engine.CITATION_CONTRACT, **({"stale_history": False} if history_retry else {}))
             return result
         except TransientAuthorizationError:
@@ -1091,6 +1093,12 @@ def perform(scan_id, claim):
         except Exception:
             save_task(key, "failed", error="AI analysis was interrupted; token consumption is unknown.", tokens=None)
             raise
+
+    def evidence_incomplete(task):
+        if "assessment_incomplete" in task:
+            return task["assessment_incomplete"] is True
+        return str(task.get("result", {}).get("explanation", "")).startswith(
+            "Required security evidence remains unavailable:")
 
     recovery = scan.progress.get("assessment_resume")
     problems, observed = [], set(recovery["observed"] if recovery else ())
@@ -1220,12 +1228,27 @@ def perform(scan_id, claim):
             if recovery:
                 with transaction() as db:
                     live_history = assessment_history_snapshot(db)
+                    saved_tasks = db.get(SecurityScan, scan_id).progress.get("tasks", {})
                 if recovery["proposals"] != proposal_hash or recovery["history"] != fingerprint(live_history):
                     raise ValueError("Finding history or scan proposals changed before assessment could resume. Retry this security scan.")
                 pending_ids = set(recovery["remaining"])
                 remaining = [row for row in remaining if row.id in pending_ids]
                 problems.extend(recovery["problems"])
-                assessment_problems.extend(recovery["assessment_problems"])
+                # Older checkpoints counted every uncertain verdict as incomplete. Reclassify
+                # only settled proposals; a stale verdict or missing evidence still blocks completion.
+                legacy_warning = "A proposed security finding requires additional verification."
+                saved_problems = list(recovery["assessment_problems"])
+                if legacy_warning in saved_problems:
+                    for position in range(len(candidates)):
+                        task = saved_tasks.get(f"assessment:{position}", {})
+                        if (position not in pending_ids and task.get("status") == "completed"
+                                and task.get("result", {}).get("verdict") == "uncertain"
+                                and not task.get("stale_history") and not evidence_incomplete(task)):
+                            saved_problems.remove(legacy_warning)
+                            if legacy_warning not in saved_problems:
+                                break
+                assessment_problems.extend("A proposed security finding could not be fully assessed."
+                                           if problem == legacy_warning else problem for problem in saved_problems)
                 uncertain_keys.update(map(tuple, recovery["uncertain_keys"]))
                 assessment_completed, assessment_failed = recovery["completed"], recovery["failed"]
                 stage(scan_id, "assessment", "running", claim=claim, completed=assessment_completed, failed=assessment_failed)
@@ -1296,7 +1319,8 @@ def perform(scan_id, claim):
                 return context, saved_histories
 
             def keep_assessment(key, original):
-                save_task(key, "completed", stale_history=False, history_retry=None, **original)
+                save_task(key, "completed", stale_history=False, history_retry=None,
+                          **{**original, "assessment_incomplete": evidence_incomplete(original)})
                 return original["result"]
 
             def submit_assessment(pool, candidate, context, required_paths, allowance=None, *, budget_demand=None):
@@ -1512,7 +1536,13 @@ def perform(scan_id, claim):
                             if assessed is None or candidate.id in retry_after:
                                 continue
                             if assessed["verdict"] == "uncertain":
-                                assessment_problems.append("A proposed security finding requires additional verification.")
+                                if candidate.id in stale_results:
+                                    assessment_problems.append(
+                                        "Finding history changed during assessment and needs a valid reassessment.")
+                                elif evidence_incomplete(row.progress.get("tasks", {}).get(
+                                        f"assessment:{candidate.id}", {"result": assessed})):
+                                    assessment_problems.append(
+                                        "Required security evidence remains unavailable for a proposed finding.")
                                 proposal = matching_proposals[candidate.id]
                                 uncertain_keys.update(assessment_keys({
                                     **proposal,
@@ -1541,7 +1571,8 @@ def perform(scan_id, claim):
                                     if identity in conditional:
                                         task["history_retry"]["if_unchanged"] = {
                                             field: tasks[key][field] for field in
-                                            ("result", "source_packing", "source_navigation", "context_paths", "reused")
+                                            ("result", "assessment_incomplete", "source_packing", "source_navigation",
+                                             "context_paths", "reused")
                                             if field in tasks[key]
                                         }
                                     task.update(status="queued", reused=False)
