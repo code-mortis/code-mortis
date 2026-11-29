@@ -2,8 +2,9 @@
 
 import json
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import PurePosixPath
+from typing import get_args
 
 from mortis_engine.llm_http import MAX_REQUEST_BYTES
 from mortis_engine.security_scans.engine import dependency_target_type
@@ -25,12 +26,15 @@ from code_mortis.models import (
     SecurityOccurrence,
     SecurityScan,
 )
+from code_mortis.repository_chat.planning import EvidenceKind
 from code_mortis.schemas.code_graph import CodeGraphLimits
 from code_mortis.schemas.common import ChatSettings
 from code_mortis.schemas.repository_chat import ChatSource
 
 TERMS = re.compile(r"[\w./-]+")
 PULL_NUMBERS = re.compile(r"(?:#|\b(?:pr|pull(?: request)?)\s+)([1-9][0-9]{0,8})\b", re.I)
+SEVERITY_LEVELS = ("critical", "high", "medium", "low", "info")
+LINE_RANGE = re.compile(r"[Ll]?([1-9]\d{0,8})(?:-[Ll]?([1-9]\d{0,8}))?")
 STOP_WORDS = frozenset("""
     about after all and are based can chart charts code could create describe diagram diagrams does explain
     feature features file files findings flow for from give have how into make most new plan please repo
@@ -47,8 +51,32 @@ def search_terms(question, requested=()):
     requested = requested[:4]
     expanded = [part for term in requested for part in TERMS.findall(term)[:3]]
     candidates = [*requested, *quoted, *asked, *expanded]
-    ordered = (term.strip(" ./-").casefold() for term in candidates if "\x00" not in term)
+    ordered = (term.strip().removeprefix("./").lstrip("/-").rstrip(" ./-").casefold()
+               for term in candidates if "\x00" not in term)
     return tuple(dict.fromkeys(term for term in ordered if 2 <= len(term) <= 240 and term not in STOP_WORDS))[:16]
+
+
+def graph_lookup(question, terms, repository):
+    # Retain literal identifiers even if the model translates the rest of the question.
+    literals = re.findall(r"`([^`\r\n]+)`", question)
+    literals.extend(term for term in TERMS.findall(question) if "/" in term or "_" in term or re.search("[a-z][A-Z]", term))
+    paths = []
+    passages = defaultdict(list)
+    name = repository.rsplit("/", 1)[-1]
+    name_words = set(re.findall(r"[^\W_]+", name.casefold()))
+    for term in dict.fromkeys([*terms, *literals]):
+        # The project name is implicit in every lookup. Expanding it into loose tokens
+        # can make an overview retrieve every file under the project's package directory.
+        if set(re.findall(r"[^\W_]+", term.casefold())) == name_words:
+            continue
+        path, _, needle = term.partition("::")
+        if not needle and (location := re.fullmatch(r"(.+?)[:#]([Ll]?\d+(?:-[Ll]?\d+)?)", path)):
+            path, needle = location.groups()
+        paths.append(path)
+        if path.strip() and needle.strip():
+            passages[path.strip().casefold()].append(needle.strip().casefold())
+    focused = tuple(dict.fromkeys([*search_terms("", literals), *search_terms("", paths)]))
+    return focused or tuple(t for t in search_terms(question) if t not in name_words), passages
 
 
 def matches(text, terms):
@@ -107,6 +135,14 @@ class Evidence:
                             label=clean(self.redact, label, 320), **reference)
         payload = {**source.model_dump(exclude_none=True), **data}
         size = len(json.dumps(payload, ensure_ascii=False).encode()) + len(source.id) + 6
+        if size > self.remaining and kind == "code" and (excerpt := payload.get("source")):
+            # A long named function can exceed the remaining evidence budget. Keep
+            # the readable prefix and its true line range when it still fits.
+            prefix = excerpt["text"].encode()[:2600].decode(errors="ignore")
+            if len(prefix) < len(excerpt["text"]):
+                payload["source"] = {**excerpt, "text": prefix,
+                    "end_line": excerpt["start_line"] + prefix.count("\n") - prefix.endswith("\n")}
+                size = len(json.dumps(payload, ensure_ascii=False).encode()) + len(source.id) + 6
         if size > self.remaining:
             return
         self.remaining -= size
@@ -144,19 +180,27 @@ def graph_matches(db, row, files, terms, redact, limit):
         symbol_query = select(CodeGraphSymbol).where(
             CodeGraphSymbol.snapshot_id == row.id, or_(exact_match, term_match(terms, name)))
         exact = case((exact_match, 0), else_=1)
-        candidates = db.scalars(symbol_query.order_by(exact, CodeGraphSymbol.file_path, CodeGraphSymbol.start_byte)
+        term_rank = case(*[(name.icontains(term, autoescape=True), index) for index, term in enumerate(terms[:6])],
+                         else_=len(terms))
+        candidates = db.scalars(symbol_query.order_by(exact, term_rank, CodeGraphSymbol.file_path, CodeGraphSymbol.start_byte)
                                 .limit(80))
         for symbol in candidates:
             if symbol.file_path in files and redact(symbol.name) == symbol.name:
                 symbols.setdefault(symbol.file_path, []).append(symbol)
     path_scores = {}
+    exact_paths = set()
     for path in files:
-        strongest = max((matches(symbol.name, terms) for symbol in symbols.get(path, ())), default=0)
+        definitions = symbols.get(path, ())
+        strongest = max((matches(symbol.name, terms) for symbol in definitions), default=0)
         path_scores[path] = matches(path, terms) * 2 + strongest
+        if (path.casefold() in terms or PurePosixPath(path).name.casefold() in terms
+                or any(symbol.name.casefold() in terms for symbol in definitions)):
+            exact_paths.add(path)
     # Add matching paths and repository entry points. An unlimited setting does not make
     # every unrelated file useful evidence for the current question.
     relevant = [path for path in files if path_scores[path] or priority(path) < 2]
-    ordered = sorted(relevant or files, key=lambda path: (-path_scores[path], priority(path), path.count("/"), path))
+    ordered = sorted(relevant or files, key=lambda path: (path not in exact_paths, -path_scores[path],
+                                                           priority(path), path.count("/"), path))
     chosen = []
     for path in ordered:
         if visible_path(path, redact, row.policy):
@@ -176,10 +220,49 @@ def catalog(db, chat, actor, question):
         data["indexed_file_count"] = len(files)
         data["candidate_files"] = [{"path": path, "symbols": [s.name for s in symbols.get(path, ())][:3]}
                                    for path in paths if len(path.encode()) <= 400]
+        build_files = (path for path in sorted(files, key=lambda path: (path.count("/"), path))
+                       if path.startswith(".github/workflows/") or PurePosixPath(path).name.lower() in {
+                           "contributing.md", "makefile", "justfile", ".gitlab-ci.yml", "jenkinsfile", "compose.dev.yaml"})
+        data["build_and_test_files"] = [path for path in build_files
+                                        if len(path.encode()) <= 400 and visible_path(path, redact, row.policy)][:24]
     return data
 
 
-def source_excerpts(row, files, paths, symbols, terms, redact, stopped, max_file_bytes=None):
+def passage_line(text, needle):
+    """Prefer a definition or section heading to an earlier mention of the same text."""
+    first = None
+    for index, line in enumerate(text.split("\n")):
+        stripped = line.lstrip().casefold()
+        if stripped.startswith("#") and "-".join(re.findall(r"[\w]+", stripped)) == needle.lstrip("#"):
+            return index
+        if needle not in stripped:
+            continue
+        if stripped.startswith(("#", "def ", "async def ", "class ", "function ", "export function ")):
+            return index
+        if first is None:
+            first = index
+    return first
+
+
+def call_spans(lines, name):
+    """Find candidate call sites for a named function in the verified file."""
+    if not name.isidentifier():
+        return
+    target = re.compile(r"(?<!\w)" + re.escape(name) + r"\s*\(", re.I)
+    definition = re.compile(r"(?:\b(?:def|function|fn|func|class)\s+)$", re.I)
+    count = 0
+    for index, line in enumerate(lines):
+        text = line.decode()
+        if text.lstrip().startswith(("#", "//", "/*", "*")):
+            continue
+        if any(not definition.search(text[:match.start()]) for match in target.finditer(text)):
+            yield max(0, index - 3), min(len(lines), index + 9)
+            count += 1
+            if count == 3:
+                break
+
+
+def source_excerpts(row, files, paths, symbols, terms, redact, stopped, max_file_bytes=None, *, cited_lines=None, passages=None):
     root = store.directory(row.repository_id)
     limits = CodeGraphLimits.model_validate(row.policy.get("limits", {}))
     bytes_left = limits.max_source_bytes
@@ -206,28 +289,60 @@ def source_excerpts(row, files, paths, symbols, terms, redact, stopped, max_file
             if "\x00" in decoded or redact(decoded) != decoded.replace("\r\n", "\n"):
                 continue
             selections = sorted(symbols.get(path, ()), key=lambda symbol: -matches(symbol.name, terms))
-            if selections:
-                start = selections[0].start_line - 1
-            else:
+            lines = raw.split(b"\n")
+            spans = {n - 1: None for n in (cited_lines or {}).get(path, ()) if n and 1 <= n <= len(lines)}
+            for needle in (passages or {}).get(path.casefold(), ()):
+                if location := LINE_RANGE.fullmatch(needle):
+                    first, last = int(location[1]), int(location[2] or location[1])
+                    if first <= last and first <= len(lines):
+                        spans[first - 1] = min(last, len(lines))
+                elif needle.startswith("calls:"):
+                    spans.update(call_spans(lines, needle.removeprefix("calls:")))
+                elif found := [s for s in selections if s.name.casefold() == needle]:
+                    for symbol in found:
+                        spans[symbol.start_line - 1] = symbol.end_line
+                elif (hit := passage_line(decoded, needle)) is not None:
+                    spans.setdefault(hit, None)
+            if not spans and selections:
+                symbol = selections[0]
+                spans[symbol.start_line - 1] = symbol.end_line if symbol.name.casefold() in terms else None
+            if not spans:
                 hit = next((i for i, line in enumerate(decoded.split("\n", 4000)[:4000])
                             if matches(line[:800], terms)), 0)
-                start = max(0, hit - 3)
-            lines = raw.split(b"\n")
-            excerpt = b"\n".join(lines[start:start + 80])[:2600].decode(errors="ignore")
-            if excerpt:
-                start_byte = sum(len(line) + 1 for line in lines[:start])
-                end_line = start + 1 + excerpt.count("\n") - excerpt.endswith("\n")
-                results[path] = {"start_line": start + 1, "end_line": end_line,
-                                 "start_byte": start_byte, "text": excerpt, "excerpt": True}
+                spans[max(0, hit - 3)] = None
+            for start, end in spans.items():
+                raw_excerpt = b"\n".join(lines[start:end]) if end is not None else b"\n".join(lines[start:start + 80])[:2600]
+                excerpt = raw_excerpt.decode(errors="ignore")
+                if excerpt:
+                    start_byte = sum(len(line) + 1 for line in lines[:start])
+                    end_line = start + 1 + excerpt.count("\n") - excerpt.endswith("\n")
+                    results.setdefault(path, []).append({"start_line": start + 1, "end_line": end_line,
+                        "start_byte": start_byte, "text": excerpt, "excerpt": True})
     return results
 
 
-def add_graph(db, evidence, chat, row, files, status, terms, stopped):
+def add_graph(db, evidence, chat, row, files, status, terms, stopped, *, cited=(), passages=None):
     summary = {"status": status, "capabilities": retrieval.CAPABILITIES, "limits": retrieval.GAPS}
     if not row:
         evidence.add("graph", "Code graph availability", summary, revision=chat.commit_sha)
         return
     paths, symbols = graph_matches(db, row, files, terms, evidence.redact, evidence.settings.max_files)
+    if passages:
+        file_names = {path.casefold() for path in paths} & passages.keys()
+        needles = {needle for name in file_names for needle in passages[name]}
+        for symbol in db.scalars(select(CodeGraphSymbol).where(CodeGraphSymbol.snapshot_id == row.id,
+                func.lower(CodeGraphSymbol.file_path).in_(file_names), func.lower(CodeGraphSymbol.name).in_(needles))
+                .order_by(CodeGraphSymbol.file_path, CodeGraphSymbol.start_byte)):
+            if (symbol.name.casefold() in passages[symbol.file_path.casefold()] and evidence.redact(symbol.name) == symbol.name
+                    and symbol not in symbols.get(symbol.file_path, ())):
+                symbols.setdefault(symbol.file_path, []).append(symbol)
+    cited_lines = defaultdict(list)
+    for source in cited:
+        path = source["path"]
+        if path in files and source.get("revision") == row.commit_sha and visible_path(path, evidence.redact, row.policy):
+            cited_lines[path].append(source.get("line"))
+    if cited_lines:
+        paths = list(dict.fromkeys([*cited_lines, *paths]))[:evidence.settings.max_files]
     result = {"items": [], "truncated": False}
     if paths:
         query = retrieval.GraphQuery(repository_id=chat.repository_id, commit_sha=chat.commit_sha,
@@ -243,10 +358,12 @@ def add_graph(db, evidence, chat, row, files, status, terms, stopped):
         # Use one excerpt for a verified neighbor of the strongest result when possible.
         neighbor = next((path for path in related if any(
             {link["from"], link["to"]} == {paths[0], path} for link in links)), None)
-        if neighbor and len(paths) == evidence.settings.max_files and not matches(paths[-1], terms) and not symbols.get(paths[-1]):
+        if (neighbor and len(paths) == evidence.settings.max_files and paths[-1] not in cited_lines
+                and not matches(paths[-1], terms) and not symbols.get(paths[-1])):
             paths[-1] = neighbor
     try:
-        excerpts = source_excerpts(row, files, paths, symbols, terms, evidence.redact, stopped, evidence.settings.max_file_bytes) if paths else {}
+        excerpts = source_excerpts(row, files, paths, symbols, terms, evidence.redact, stopped,
+                                   evidence.settings.max_file_bytes, cited_lines=cited_lines, passages=passages) if paths else {}
     except (ValueError, OSError):
         excerpts = {}  # The pinned metadata remains useful if retained objects are missing or busy.
     coverage = service.coverage(db, row)
@@ -259,11 +376,11 @@ def add_graph(db, evidence, chat, row, files, status, terms, stopped):
     for path in paths:
         definitions = [{"name": s.name, "kind": s.kind, "line": s.start_line}
                        for s in sorted(symbols.get(path, ()), key=lambda symbol: -matches(symbol.name, terms))[:5]]
-        excerpt = excerpts.get(path)
-        line = excerpt["start_line"] if excerpt else definitions[0]["line"] if definitions else None
-        evidence.add("code", path, {"language": files[path].language, "definitions": definitions,
-            "source": excerpt}, path=path, revision=chat.commit_sha, line=line,
-            start_byte=excerpt["start_byte"] if excerpt else None)
+        for excerpt in excerpts.get(path, [None]):
+            line = excerpt["start_line"] if excerpt else definitions[0]["line"] if definitions else None
+            evidence.add("code", path, {"language": files[path].language, "definitions": definitions,
+                "source": excerpt}, path=path, revision=chat.commit_sha, line=line,
+                start_byte=excerpt["start_byte"] if excerpt else None)
 
 
 def validated_coverage(manifest):
@@ -311,7 +428,7 @@ def sampled_rows(db, query, limit, byte_limit):
     return rows, False
 
 
-def recent_reviews(db, chat, terms, question, limit=None, byte_limit=MAX_REQUEST_BYTES):
+def recent_reviews(db, chat, terms, question, limit=None, byte_limit=MAX_REQUEST_BYTES, *, recent_first=False):
     pull_numbers = {int(number) for number in PULL_NUMBERS.findall(question)}
     important = or_(ReviewRun.id.in_(terms), PullRequest.number.in_(pull_numbers))
     match = term_match(terms, PullRequest.title, PullRequest.head_ref) if terms else False
@@ -321,17 +438,18 @@ def recent_reviews(db, chat, terms, question, limit=None, byte_limit=MAX_REQUEST
         PullRequest.id.label("pr_id"), PullRequest.number, PullRequest.title)
         .join(PullRequest, PullRequest.id == ReviewRun.pr_id)
         .where(PullRequest.repository_id == chat.repository_id)
-        .order_by(rank, ReviewRun.created_at.desc(), ReviewRun.id))
+        .order_by(case((important, 0), else_=1) if recent_first else rank, ReviewRun.created_at.desc(), ReviewRun.id))
     return sampled_rows(db, query, limit, byte_limit)[0]
 
 
-def recent_scans(db, chat, terms, limit=None, byte_limit=MAX_REQUEST_BYTES):
+def recent_scans(db, chat, terms, limit=None, byte_limit=MAX_REQUEST_BYTES, *, recent_first=False):
     match = term_match(terms, SecurityScan.branch) if terms else False
     rank = case((SecurityScan.id.in_(terms), 0), (match, 1), (SecurityScan.head_sha == chat.commit_sha, 2), else_=3)
     query = (select(SecurityScan.id, SecurityScan.head_sha, SecurityScan.status,
-        SecurityScan.finished_at, SecurityScan.branch, SecurityScan.stages)
+        SecurityScan.created_at, SecurityScan.finished_at, SecurityScan.branch, SecurityScan.stages)
         .where(SecurityScan.repository_id == chat.repository_id)
-        .order_by(rank, SecurityScan.created_at.desc(), SecurityScan.id))
+        .order_by(case((SecurityScan.id.in_(terms), 0), else_=1) if recent_first else rank,
+                  SecurityScan.created_at.desc(), SecurityScan.id))
     return sampled_rows(db, query, limit, byte_limit)[0]
 
 
@@ -345,14 +463,16 @@ def scan_progress(stages):
 def add_runs(evidence, chat, reviews, scans, scope):
     for run in reviews:
         data = {"pull_request": run.number, "title": clean(evidence.redact, run.title, 200),
-                "status": run.status, "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+                "status": run.status, "created_at": run.created_at.isoformat(),
+                "finished_at": run.finished_at.isoformat() if run.finished_at else None,
                 "same_revision_as_chat": run.head_sha == chat.commit_sha, "coverage": review_coverage(run.coverage, scope)}
         if data["coverage"]["status"] == "complete" and run.status != "completed":
             data["coverage"]["status"] = "incomplete"
         evidence.add("review", f"Review of PR #{run.number}", data, revision=run.head_sha, record_id=run.id)
     for scan in scans:
         evidence.add("scan", f"Security scan of {scan.branch}", {"branch": clean(evidence.redact, scan.branch, 150),
-            "status": scan.status, "finished_at": scan.finished_at.isoformat() if scan.finished_at else None,
+            "status": scan.status, "created_at": scan.created_at.isoformat(),
+            "finished_at": scan.finished_at.isoformat() if scan.finished_at else None,
             "same_revision_as_chat": scan.head_sha == chat.commit_sha, "stage_counts": scan_progress(scan.stages)},
             revision=scan.head_sha, record_id=scan.id)
 
@@ -488,7 +608,7 @@ def unique_findings(observations):
 
 def severity(snapshot):
     value = snapshot.get("severity")
-    return value if value in ("critical", "high", "medium", "low", "info") else "unknown"
+    return value if value in SEVERITY_LEVELS else "unknown"
 
 
 def count_severity(observations):
@@ -514,7 +634,8 @@ def current_findings(db, model, repository_id, scope, limit=None):
     return {"by_severity": dict(tallies), "total": sum(tallies.values()), "truncated": truncated}
 
 
-def collect(db, chat, actor, terms, question, *, stopped=lambda: False, settings=None):
+def collect(db, chat, actor, terms, question, *, stopped=lambda: False, settings=None, kinds=None,
+            recent_first=False, cited=()):
     repo = db.get(Repository, chat.repository_id)
     redact = source_redactor(db, actor, repo)
     graph_policy, scan_policy = store.policy(repo), file_policy.policy(repo.scan_settings)
@@ -544,20 +665,29 @@ def collect(db, chat, actor, terms, question, *, stopped=lambda: False, settings
             "scope": "saved repository settings; this description can predate the pinned code revision",
             **settings_context,
         })
-    evidence.add("context", "Current finding counts", {
-        "scope": "repository findings under the current file exclusions; counts with truncated=true are lower bounds",
-        "open_review_findings": current_findings(db, Finding, repo.id, allowed, settings.max_findings),
-        "open_or_accepted_risk_scan_findings": current_findings(db, SecurityFinding, repo.id, scan_allowed, settings.max_findings),
-    })
+    kinds = set(get_args(EvidenceKind)) if kinds is None else set(kinds)
+    if "finding_counts" in kinds:
+        evidence.add("context", "Current finding counts", {
+            "scope": "repository findings under the current file exclusions; counts with truncated=true are lower bounds. "
+                     "For a complete count, each omitted severity has zero findings.",
+            "severity_levels": SEVERITY_LEVELS,
+            "open_review_findings": current_findings(db, Finding, repo.id, allowed, settings.max_findings),
+            "open_or_accepted_risk_scan_findings": current_findings(db, SecurityFinding, repo.id, scan_allowed, settings.max_findings),
+        })
     engine_stopped(stopped)
     search = search_terms(question, terms)
-    add_graph(db, evidence, chat, *indexed(db, chat, actor), search, stopped)
+    if "code" in kinds:
+        graph_terms, passages = graph_lookup(question, terms, repo.full_name)
+        add_graph(db, evidence, chat, *indexed(db, chat, actor), graph_terms, stopped, cited=cited, passages=passages)
     engine_stopped(stopped)
     capacity = evidence_capacity(settings)
-    reviews = recent_reviews(db, chat, search, question, settings.max_runs, capacity)
-    scans = recent_scans(db, chat, search, settings.max_runs, capacity)
+    reviews = (recent_reviews(db, chat, search, question, settings.max_runs, capacity, recent_first=recent_first)
+               if kinds.intersection({"review_runs", "finding_observations"}) else [])
+    scans = (recent_scans(db, chat, search, settings.max_runs, capacity, recent_first=recent_first)
+             if kinds.intersection({"scan_runs", "finding_observations"}) else [])
     add_runs(evidence, chat, reviews, scans, scope)
-    add_observations(db, evidence, chat, reviews, scans, review_observations(db, chat, reviews, search, settings.max_findings, capacity),
-                     scan_observations(db, chat, scans, search, settings.max_findings, capacity), scope, scan_scope)
+    if "finding_observations" in kinds:
+        add_observations(db, evidence, chat, reviews, scans, review_observations(db, chat, reviews, search, settings.max_findings, capacity),
+                         scan_observations(db, chat, scans, search, settings.max_findings, capacity), scope, scan_scope)
     engine_stopped(stopped)
     return evidence.items, evidence.sources

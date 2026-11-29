@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from code_mortis.repository_chat import planning
+from code_mortis.repository_chat.worker import validate_answer
 from code_mortis.reviews.verification import ResultValidationError
 from code_mortis.schemas.repository_chat import ChatAnswer, ChatQuestion, ChatSource
 
@@ -84,6 +85,14 @@ def test_clarification_supports_free_form_and_preserves_old_chat_answers():
         ChatQuestion(prompt="How long?", options=[], recommended_index=0)
 
 
+def test_known_inline_citation_is_linked_even_when_the_model_omits_its_list_entry():
+    reply = {"message": "See the definition [source-2].", "citations": ["source-1"], "artifacts": []}
+    result = validate_answer(reply, {"evidence": {"source-1": {}, "source-2": {}}})
+    assert result["citations"] == ["source-1", "source-2"]
+    with pytest.raises(ResultValidationError):
+        validate_answer(reply, {"evidence": {"source-1": {}}})
+
+
 def test_clarification_uses_original_search_intent():
     history = [{"questions": [{}], "planning": True, "question": "Plan retention changes for web/cache.py"}]
     assert planning.wants_plan("auto", "Keep it for 30 days", history)
@@ -92,3 +101,17 @@ def test_clarification_uses_original_search_intent():
     assert planning.wants_plan("auto", "Revise consistent-search-12ab34cd.md", [])
     assert planning.wants_plan("plan", "Add favorites for search results", [])
     assert not planning.wants_plan("auto", "Explain the pricing plan", [])
+
+
+@pytest.mark.parametrize(("question", "expected"), [
+    ("Create a downloadable Markdown quickstart for a contributor.", "file"),
+    ("Draw a Mermaid diagram of the workflow.", "diagram"),
+    ("¿Cómo funciona el gráfico?", "auto"),
+    ("Crea un gráfico de los hallazgos.", "chart"),
+    ("Create a Markdown parser for the frontend.", "auto"),
+    ("Create a file watcher for this service.", "auto"),
+    ("Write a Markdown implementation plan.", "plan"),
+])
+def test_requested_artifact_format_is_distinct_from_its_subject(question, expected):
+    assert planning.requested_output("auto", question) == expected
+    assert planning.requested_output("file", question) == "file"

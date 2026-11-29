@@ -1,4 +1,5 @@
 import json
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -6,7 +7,7 @@ from test_code_graph_workflow import fixture_git, run
 from test_code_graph_workflow import graph as graph
 
 from code_mortis.code_graph import service as graphs
-from code_mortis.core.db import transaction
+from code_mortis.core.db import now, transaction
 from code_mortis.models import (
     Finding,
     Occurrence,
@@ -25,6 +26,7 @@ def test_evidence_uses_the_pinned_graph_and_matches_a_definition_far_into_a_file
     prefix = "# Préfixe stays above the requested symbol.\n" * 1800
     (source / "a.py").write_text(prefix + "def locate_dispatch():\n    return 'pin checked'\n")
     (source / "redact_me.py").write_text("token = 'github-user-token'\n")
+    (source / "README.md").write_text("See Develop locally later.\n" * 100 + "## Develop locally\n\nrun-dev --example\n")
     fixture_git(source, "add", ".")
     fixture_git(source, "commit", "-qm", "chat source")
     pinned = fixture_git(source, "rev-parse", "HEAD")
@@ -36,6 +38,11 @@ def test_evidence_uses_the_pinned_graph_and_matches_a_definition_far_into_a_file
         user = db.get(User, 7)
         catalog = evidence.catalog(db, chat, user, "Explain locate_dispatch and redact_me.py")
         items, sources = evidence.collect(db, chat, user, [], "Explain locate_dispatch and redact_me.py")
+        anchor = {"path": "a.py", "revision": pinned, "line": 1800}
+        followup, _ = evidence.collect(db, chat, user, ["unrelated"], "What happens on the next line?",
+            settings=evidence.ChatSettings(max_files=1), kinds={"code"}, cited=[anchor, {**anchor, "line": 1}])
+        section, _ = evidence.collect(db, chat, user, ["README.md::develop-locally"], "How do I start it?",
+            settings=evidence.ChatSettings(max_files=1), kinds={"code"})
 
     assert catalog["revision"] == pinned
     assert any(result["symbols"] == ["locate_dispatch"] for result in catalog["candidate_files"])
@@ -46,6 +53,64 @@ def test_evidence_uses_the_pinned_graph_and_matches_a_definition_far_into_a_file
     assert "github-user-token" not in json.dumps(items)
     assert "skip.py" not in json.dumps(items)
     assert all(source.revision == pinned for source in sources if source.kind == "code")
+    file, earlier = [r for r in followup.values() if r["kind"] == "code"]
+    assert file["path"] == "a.py" and file["source"]["start_line"] == 1800
+    assert earlier["path"] == "a.py" and earlier["source"]["start_line"] == 1
+    assert "return 'pin checked'" in file["source"]["text"]
+    doc, = [r for r in section.values() if r["kind"] == "code"]
+    assert doc["path"] == "README.md" and doc["source"]["start_line"] == 101
+    assert "run-dev --example" in doc["source"]["text"]
+
+
+def test_count_only_question_skips_graph_and_historical_records(seed, monkeypatch):
+    for name in ("indexed", "recent_reviews", "recent_scans", "add_observations"):
+        monkeypatch.setattr(evidence, name, lambda *a, **kw: pytest.fail("Loaded unrelated evidence"))
+    with transaction() as db:
+        chat = SimpleNamespace(repository_id=22, graph_enabled=True, commit_sha="a" * 40)
+        items, _ = evidence.collect(db, chat, db.get(User, 7), [], "Graph current findings", kinds={"finding_counts"})
+    counts = next(r for r in items.values() if r["label"] == "Current finding counts")
+    assert counts["open_review_findings"] == {"total": 0, "by_severity": {}, "truncated": False}
+
+
+def test_followup_reads_the_end_of_a_named_function_and_requested_line_ranges(graph):
+    lines = ["def process_event():", *["    # Some context for the event." for _ in range(100)],
+             "    return persist_result()", "", "def unrelated():", "    pass", "", "def dispatch(kind):",
+             "    if kind == 'event':", "        return process_event()"]
+    (graph["source"] / "events.py").write_text("\n".join(lines) + "\n")
+    fixture_git(graph["source"], "add", "events.py")
+    fixture_git(graph["source"], "commit", "-qm", "event dispatch")
+    sha = fixture_git(graph["source"], "rev-parse", "HEAD")
+    run(graphs.enqueue_snapshot(22, sha))
+    with transaction() as db:
+        chat = SimpleNamespace(repository_id=22, graph_enabled=True, commit_sha=sha)
+        for term, start in (("events.py::process_event", 1), ("events.py:99-102", 99), ("events.py#L101-L102", 101)):
+            items, _ = evidence.collect(db, chat, db.get(User, 7), [term], "Verify the last call",
+                kinds={"code"}, settings=evidence.ChatSettings(max_files=1))
+            record, = [r["source"] for r in items.values() if r["kind"] == "code"]
+            assert (record["start_line"], record["end_line"]) == (start, 102)
+            assert record["text"].splitlines() == lines[start - 1:102]
+        items, _ = evidence.collect(db, chat, db.get(User, 7), ["events.py::calls:process_event"],
+            "Which job calls the event handler?", kinds={"code"}, settings=evidence.ChatSettings(max_files=1))
+        record, = [r["source"] for r in items.values() if r["kind"] == "code"]
+        assert "def dispatch(kind):" in record["text"] and "return process_event()" in record["text"]
+        assert lines[record["start_line"] - 1:record["end_line"]] == record["text"].splitlines()
+
+
+def test_latest_run_orders_by_creation_even_when_older_run_matches_chat_sha(seed):
+    with transaction() as db:
+        pinned = "a" * 40
+        current = now()
+        for identity, sha, created in (("old", pinned, current - timedelta(days=1)), ("new", "b" * 40, current)):
+            db.add(ReviewRun(id=identity, pr_id="pr", trigger="manual", dedup_key=identity, base_sha="c" * 40,
+                             head_sha=sha, config={}, created_at=created))
+            db.add(SecurityScan(id=identity, repository_id=22, actor_id=7, request_key=identity, branch="main",
+                                head_sha=sha, config={}, created_at=created, status="completed"))
+        db.flush()
+        chat = SimpleNamespace(repository_id=22, graph_enabled=False, commit_sha=pinned)
+        records, _ = evidence.collect(db, chat, db.get(User, 7), [], "Most recent runs",
+            kinds={"review_runs", "scan_runs"}, recent_first=True, settings=evidence.ChatSettings(max_runs=1))
+    runs = [r for r in records.values() if r["kind"] in {"review", "scan"}]
+    assert len(runs) == 2 and all(r["record_id"] == "new" and r["created_at"] == current.isoformat() for r in runs)
 
 
 @pytest.mark.parametrize(("run_status", "file_result", "observation"), [
@@ -159,3 +224,10 @@ def test_search_keeps_planner_terms_and_explicit_identifiers_in_a_long_question(
     filler = " ".join(f"background{index}" for index in range(35))
     terms = evidence.search_terms(f"{filler}. Could you check `locateDispatch`?", ["backend/worker.py", "shared_admission"])
     assert terms[:3] == ("backend/worker.py", "shared_admission", "locatedispatch")
+
+
+def test_overview_does_not_search_every_path_containing_the_repository_name():
+    terms, passages = evidence.graph_lookup("Introduce Code Mortis", ["Code Mortis", ".github/workflows/ci.yml::build"],
+                                           "code-mortis/code-mortis")
+    assert "mortis" not in terms and ".github/workflows/ci.yml" in terms
+    assert passages == {".github/workflows/ci.yml": ["build"]}

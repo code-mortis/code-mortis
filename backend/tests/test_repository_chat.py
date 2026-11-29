@@ -69,6 +69,7 @@ def chat_api(seed, github_stub, client, monkeypatch):
     second = ChatSource(id="source-1", kind="code", label="tests/test_app.py", path="tests/test_app.py", revision=SHA)
 
     def collect(db, chat, actor, terms, question, **kwargs):
+        state.setdefault("lookups", []).append((terms, kwargs))
         ref = second if terms == ["tests/test_app.py"] else source
         return {"source-1": {**ref.model_dump(), "source": {"text": "app starts here"}}}, [ref]
 
@@ -86,6 +87,8 @@ def chat_api(seed, github_stub, client, monkeypatch):
             mode = state.get("route", "plan" if state.get("auto_plan") else "repository")
             output = {"mode": mode, "language": state.get("language", "en"), "terms": [] if mode == "conversation" else ["app.py"], "questions": [],
                       "finding_intent": state.get("finding_intent", "none"), "finding_followup": state.get("finding_followup", False),
+                      "trace_code": state.get("trace_code", False), "evidence_kinds": state.get("evidence_kinds", []),
+                      "recent_runs_first": state.get("recent_runs_first", False),
                       "message": state.get("conversation_answer", "A queue is a way to hold work until it can run.")
                       if mode == "conversation" else ""}
         elif "first_pass" in context:
@@ -171,6 +174,46 @@ def test_router_output_fits_the_saved_turn_budget(chat_api, client):
         assert db.scalar(select(AnalysisBudget.charged_tokens)) == 12
 
 
+def test_cited_code_is_retrieved_again_even_when_router_suggests_conversation(chat_api, client):
+    path, body, state, _ = chat_api
+    body = {**body, "output": "auto", "question": "Explain app.py"}
+    jobs.execute_job(submit(client, path, body))
+    state.update(route="conversation")
+    jobs.execute_job(submit(client, path, {**body, "request_id": str(uuid4()), "question": "Check source-1 again"}))
+    _, lookup = state["lookups"][-1]
+    assert lookup["kinds"] == {"code"}
+    assert [(s["path"], s["revision"]) for s in lookup["cited"]] == [("app.py", SHA)]
+    turn = client.get(path).json()["turns"][-1]
+    assert turn["status"] == "done" and turn["sources"][0]["path"] == "app.py"
+
+
+def test_cited_review_run_does_not_enter_single_finding_flow(chat_api, client):
+    path, body, state, _ = chat_api
+    body = {**body, "output": "auto", "question": "Summarize recent reviews"}
+    first = submit(client, path, body)
+    jobs.execute_job(first)
+    with transaction() as db:
+        db.get(RepositoryChatTurn, first).sources = [
+            {"id": "source-1", "kind": "review", "record_id": "run-1", "label": "PR review", "revision": SHA}]
+    state["route"] = "conversation"
+    jobs.execute_job(submit(client, path, {**body, "request_id": str(uuid4()), "question": "Explain source-1"}))
+    terms, lookup = state["lookups"][-1]
+    assert lookup["kinds"] == {"review_runs"} and terms[0] == "run-1"
+    assert client.get(path).json()["turns"][-1]["status"] == "done"
+
+
+def test_trace_follows_up_on_missing_code_in_a_regular_answer(chat_api, client):
+    path, body, state, calls = chat_api
+    with transaction() as db:
+        db.add(CodeGraphRepository(repository_id=22, enabled=True, default_sha=SHA))
+    state.update(trace_code=True, evidence_kinds=["code"])
+    jobs.execute_job(submit(client, path, {**body, "output": "auto", "question": "Trace startup across the application"}))
+    data = provider_context(calls)
+    assert not data["planning"]
+    assert {s["path"] for s in data["evidence"].values()} == {"app.py", "tests/test_app.py"}
+    assert [lookup["kinds"] for _, lookup in state["lookups"]] == [{"code"}, {"code"}]
+
+
 def test_chat_uses_selected_model_and_hides_credentials(chat_api, client):
     path, body, _, calls = chat_api
     with transaction() as db:
@@ -249,6 +292,28 @@ def test_empty_artifact_reply_requires_repair(chat_api, client, artifact):
     turn = client.get(path).json()["turns"][0]
     assert turn["status"] == "done" and turn["answer"]["artifacts"] == [artifact]
     assert len(calls) == 3
+
+
+def test_explicit_markdown_quickstart_overrides_incorrect_plan_route(chat_api, client):
+    path, body, state, calls = chat_api
+    artifact = {"kind": "file", "filename": "quickstart.md", "content": "Start the app."}
+    state.update(route="plan", repair_artifact=artifact)
+    jobs.execute_job(submit(client, path, {**body, "output": "auto", "question": "Create a downloadable Markdown quickstart."}))
+    assert client.get(path).json()["turns"][0]["answer"]["artifacts"] == [artifact]
+    data = provider_context(calls)
+    assert data["output"] == "file" and not data["planning"]
+
+
+def test_file_followup_receives_the_saved_text_only_when_referenced(chat_api, client):
+    path, body, state, calls = chat_api
+    artifact = {"kind": "file", "filename": "guide.md", "content": "## Check\n\nRun the saved example."}
+    state.update(repair_artifact=artifact)
+    jobs.execute_job(submit(client, path, {**body, "output": "file", "question": "Create a Markdown guide."}))
+    state.update(route="conversation")
+    for question, expected in (("What did the file you just created say?", artifact), ("Thanks for the walkthrough.", None)):
+        jobs.execute_job(submit(client, path, {**body, "output": "auto", "request_id": str(uuid4()), "question": question}))
+        history = provider_context(calls)["recent_history"]
+        assert history[0].get("saved_artifact") == expected
 
 
 @pytest.mark.parametrize("outcome", ["ask", "blocker"])

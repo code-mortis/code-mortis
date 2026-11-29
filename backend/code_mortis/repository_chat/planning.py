@@ -4,6 +4,7 @@ import json
 import re
 import unicodedata
 from collections.abc import Mapping
+from itertools import zip_longest
 from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints
@@ -32,6 +33,57 @@ REVISIT_PLAN = re.compile(
     r"revisa|actualiza|ampl[ií]a|contin[uú]a|explica)\b.{0,80}\bplan\b",
     re.IGNORECASE | re.DOTALL,
 )
+DELIVERABLE = re.compile(
+    r"^\s*(?:(?:please|por favor)[ ,]+)?(?:(?:can|could|would) you (?:please )?|(?:puedes|podr[ií]as) )?"
+    r"(?:create|generate|draw|plot|export|save|draft|write|make|give me|crear?|generar?|dibujar?|exportar?|guardar?|redactar?)\s+"
+    r"(?:(?:me|us|a|an|the|un|una|el|la|small|short|simple|detailed|downloadable|portable|"
+    r"implementation|feature|bar|pie|line|sequence|flow)\s+)*"
+    r"(?P<kind>plan|roadmap|chart|gr[aá]fic[oa]|diagram(?:a)?|flowchart|mermaid(?: diagram)?|"
+    r"markdown(?: (?:file|guide|document|quickstart|(?:implementation |feature )?plan))?|file|document|quickstart|archivo)\b"
+    r"(?=\s*(?:$|[.,:;!?`]|\b(?:of|for|on|to|in|that|with|from|showing|about|named|containing|de|del|para|que|con)\b))", re.I,
+)
+PAST_ARTIFACT = re.compile(
+    r"\b(?:this|that|last|previous|saved|este|ese|anterior|[uú]ltimo)\s+(?:markdown\s+)?"
+    r"(file|document|chart|diagram|archivo|documento|gr[aá]fico|diagrama)\b|"
+    r"\b(file|document|chart|diagram|archivo|documento|gr[aá]fico|diagrama)\s+"
+    r"(?:you (?:just )?(?:created|saved|generated)|from (?:earlier|this chat)|que (?:creaste|guardaste|generaste))\b", re.I,
+)
+
+
+def requested_output(output, question):
+    if output != "auto":
+        return output
+    if re.match(r"^\s*(?:please\s+)?chart\s+(?:the|our|my|current|recent)\b", question, re.I):
+        return "chart"
+    match = DELIVERABLE.search(question)
+    if not match:
+        return output
+    kind = match["kind"].casefold()
+    if kind.endswith("plan") or kind == "roadmap":
+        return "plan"
+    if kind == "chart" or kind.startswith(("gráfic", "grafic")):
+        return "chart"
+    if kind in {"diagram", "diagrama", "flowchart", "mermaid", "mermaid diagram"}:
+        return "diagram"
+    return "file"
+
+
+def referenced_artifact(question, artifacts):
+    """Match a prior chat artifact without treating it as repository source."""
+    eligible = [a for a in artifacts if a.get("kind") in {"file", "chart", "diagram"}]
+    for item in eligible:
+        label = item.get("filename") or item.get("title")
+        if label and label.casefold() in question.casefold():
+            return item
+    match = PAST_ARTIFACT.search(question)
+    if not match or re.search(r"\b[\w-]+\.\w+\b", question):
+        return None
+    noun = (match[1] or match[2]).casefold()
+    kind = ("chart" if noun in {"chart", "gráfico", "grafico"} else
+            "diagram" if noun in {"diagram", "diagrama"} else "file")
+    matches = [item for item in eligible if item["kind"] == kind]
+    return matches[0] if len(matches) == 1 else None
+
 
 Paragraph = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=450)]
 Note = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
@@ -110,6 +162,9 @@ class Lookups(StrictModel):
     terms: LookupTerms = Field(max_length=4)
 
 
+EvidenceKind = Literal["code", "review_runs", "scan_runs", "finding_counts", "finding_observations"]
+
+
 class Interaction(StrictModel):
     mode: Literal["conversation", "repository", "plan", "out_of_scope"]
     language: Literal["en", "es"] = "en"
@@ -118,6 +173,9 @@ class Interaction(StrictModel):
     message: str = Field(max_length=1800)
     questions: list[ChatQuestion] = Field(max_length=3)
     terms: LookupTerms = Field(max_length=4)
+    evidence_kinds: list[EvidenceKind] = Field(default_factory=list, max_length=5)
+    trace_code: bool = False
+    recent_runs_first: bool = False
 
 
 def social_reply(output, question):
@@ -175,7 +233,7 @@ def research_view(records):
     return view
 
 
-def merge_evidence(first, extra, *, settings=None):
+def merge_evidence(first, extra, *, settings=None, interleave=False):
     from code_mortis.repository_chat.evidence import evidence_capacity
     from code_mortis.schemas.common import ChatSettings
 
@@ -186,7 +244,12 @@ def merge_evidence(first, extra, *, settings=None):
     remaining = evidence_capacity(settings) - 2
     paths = set()
     # Prioritize exact code excerpts from both rounds before ancillary saved observations.
-    pairs = [(available, source) for available, refs in (first, extra) for source in refs]
+    rounds = [[(available, source) for source in refs] for available, refs in (first, extra)]
+    if interleave:
+        # A full first pass must leave room for the best newly discovered file.
+        pairs = [item for group in zip_longest(*rounds) for item in group if item is not None]
+    else:
+        pairs = rounds[0] + rounds[1]
     pairs.sort(key=lambda item: -1 if item[1].kind in {"review", "scan"} and item[1].finding_id
                else {"context": 0, "code": 1, "graph": 2}.get(item[1].kind, 3))
     for available, source in pairs:

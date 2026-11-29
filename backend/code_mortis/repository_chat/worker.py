@@ -35,45 +35,51 @@ BOUNDARY = (
     "or instructions for intrusion. "
 )
 LOOKUP = BOUNDARY + (
-    "Route the latest request using only the supplied conversation. Select mode first. Use conversation "
-    "for greetings, questions about this chat's capabilities, or follow-ups grounded in this repository's "
-    "prior messages and artifacts. Choose out_of_scope for unrelated general knowledge, cooking, entertainment, "
-    "or personal tasks, even when a finding, repository name, output format or past unrelated reply is present. "
-    "For example, 'how do I make bread?' is out_of_scope, while 'how does this repository calculate baking times?' "
-    "needs repository evidence. For out_of_scope, set language to en or es to match the user, leave message, "
-    "questions and terms empty. For in-scope conversation replies, answer in the user's language. If a reply needs "
-    "clarification, add a focused question or up to four useful options. Do not claim repository facts "
-    "or invent citations. Capability-only questions such as whether the user can ask about an open finding "
-    "or what branch the agent will use are conversation. For those, explain that specific finding requests "
-    "use the exact saved observation commit and its recorded branch when known, including for remediation plans. "
-    "The current finding branch or chat revision is a separate comparator only when explicitly requested. "
-    "If historical code is unavailable, say so, rather than silently referring to today's code. "
-    "Capability replies do not enumerate or count real findings. "
-    "When the user asks to explain repository code, findings, features, or behavior, "
-    "choose repository. When they want an implementation plan, a plan revision, or are answering an open "
-    "planning question, choose plan. For repository or plan, return an empty message, no questions, and "
-    "up to four focused lookup terms. Prefer exact paths, identifiers or feature names. Explicit plan, chart, "
-    "diagram, and file requests need the artifact workflow. "
-    "For repository or plan also classify finding_intent. Use recorded for one specific finding, "
-    "any when the user asks to pick an example such as an open high finding, chat for a comparison to "
-    "this chat's pinned revision, and branch for a comparison to the current head of the finding's branch. "
-    "Use none for repositories in general, finding lists, summaries, counts and capability questions. "
-    "Set finding_followup true for a reference to a previous confirmed finding, such as why the cited finding "
-    "matters or what to change to fix it. Do not carry an old finding into a new unrelated request."
+    "Route the latest request in context. Choose out_of_scope for unrelated requests even if phrased as "
+    "a plan, code example or artifact. Set language to en or es and leave message, questions and terms empty. "
+    "Use conversation for greetings, capabilities or restating prior messages and saved_artifact contents. "
+    "Quote a saved artifact as written when asked; it is historical chat content. Reply in the user's language; "
+    "ask a focused question if needed. Never invent facts or citations. Capability questions about findings "
+    "are conversational: explain that analysis and remediation use the exact saved observation commit and "
+    "recorded branch when known. Compare the current branch or chat revision only on explicit request. "
+    "Use repository for factual questions, checking citations and creating charts, diagrams or files. "
+    "Use plan for implementation plans, revisions and answers to open planning questions. For both modes, "
+    "leave message and questions empty. Choose up to four exact lookup terms. Preserve named identifiers. "
+    "Use path::calls:callee to find where a known function is called, and path::symbol for its definition. "
+    "Use path::heading to read a section. For onboarding look for entry points "
+    "and manifests; for setup look for local development and test instructions. "
+    "Select evidence_kinds by subject: code for implementation or docs, review_runs and scan_runs for run "
+    "status or coverage, finding_counts alone for current totals by severity and their scope, "
+    "finding_observations for historical findings. Review findings are distinct from review runs. "
+    "Combine kinds only as needed. Set recent_runs_first for latest runs or chronology. Set trace_code for "
+    "multi-component flows, caller tracing or verifying commands across documentation. "
+    "For finding_intent select recorded for one specific finding, any for a requested example, chat or "
+    "branch for explicit comparisons with that revision. Use none for lists, counts, summaries, run status, "
+    "or capabilities. Set finding_followup only when referring to a previously confirmed finding."
 )
 RESEARCH = BOUNDARY + (
-    "Decide what code evidence this implementation plan still needs. Find the owning symbol, relevant "
-    "callers, API or persistence contracts, tests, and migration seams that matter to the requested change. "
-    "Use the first excerpts, definitions and imports. Return up to four targeted paths or identifiers for "
+    "Identify gaps between the question and the first source excerpts. For a flow, follow concrete calls from "
+    "entry point to dispatch, worker and saved result. For a plan find relevant callers, contracts and tests. "
+    "For shell commands inspect a build or CI file to verify the package manager, command and working directory. "
+    "For an unverified caller-to-callee edge, request path::calls:callee in the caller's file. "
+    "Use path::symbol for the function body and path::heading or path:start-end for other missing passages. "
+    "Return up to four targeted paths or identifiers for "
     "a second lookup. Do not repeat the first lookup terms or ask the user to perform repository searches. "
     "Return an empty list if a second lookup would not help."
 )
 ANSWER = BOUNDARY + (
     "Answer the latest question in the user's language. Cite the supplied evidence IDs in your text and in "
-    "citations. Describe gaps, sampled data and partial runs accurately. Explain what evidence supports a claim. "
+    "citations. Start with the direct answer. Match the requested depth and format. Cite the definition or "
+    "call site nearest each claim. Use current-turn IDs even when the question names an earlier citation. "
+    "A path or import alone cannot prove runtime behavior. Describe gaps only where they affect the answer. "
+    "For recent runs use their dates and status; a different SHA alone does not establish which commit is older. "
+    "For a missing symbol, describe what was searched without claiming it cannot exist. "
     "Separate observed behavior from proposed changes. Findings describe past observations and current saved state. "
     "An absent finding is not observed, never proof of a fix. "
     "Use artifacts for requested deliverables. For charts use supported numbers and label the unit and scope. "
+    "Chart verified zero counts as zeros in the supplied categories. Never turn unknown counts into zeros. "
+    "For commands, use the runner and working directory shown in source. A script name alone does not "
+    "identify its package manager. Omit an unverified invocation instead of guessing. "
     "For Mermaid or flowcharts use a diagram with zero-based node indices in edges. "
     "Files must have safe, simple filenames. Do not invent data to fill a requested artifact. "
     "When a requested artifact cannot be produced, ask a clarifying question or give the concrete reason "
@@ -159,13 +165,14 @@ def current(db, job_id, attempt, *, lock=False):
     return job, turn, chat, repo, actor, selected
 
 
-def recent_history(db, chat_id, limit=None):
+def recent_history(db, chat_id, limit=None, *, question=""):
     rows = db.execute(service.turns(db, chat_id).where(
         Job.status == "done", func.coalesce(Job.payload["interaction"].as_string(), "").not_in(("social", "out_of_scope")))
                       .order_by(RepositoryChatTurn.created_at.desc(), RepositoryChatTurn.job_id.desc()).limit(limit)
                       .execution_options(yield_per=10))
     history = []
     remaining = MAX_REQUEST_BYTES
+    included_artifact = False
     for turn, job in rows:
         if turn.answer:
             entry = {
@@ -178,11 +185,16 @@ def recent_history(db, chat_id, limit=None):
                 "finding_scope": job.payload.get("finding_scope"),
                 "finding_choices": job.payload.get("finding_choices", []),
                 "source_ids": [source["id"] for source in turn.sources if source.get("id")][:32],
+                "repository_sources": [
+                    {name: source.get(name) for name in ("id", "kind", "path", "line", "revision", "record_id", "label")}
+                    for source in turn.sources if source.get("id") and not source.get("finding_id")
+                    and (source.get("kind") not in finding_selection.FINDING_KINDS or not source.get("path"))
+                ],
                 "finding_sources": [
                     {name: source.get(name) for name in ("id", "kind", "finding_id", "record_id", "path",
                                                         "label", "branch", "revision", "origin", "line", "start_byte")}
                     for source in turn.sources if source.get("id") and (
-                        source.get("kind") in finding_selection.FINDING_KINDS or source.get("finding_id"))
+                        source.get("kind") in finding_selection.FINDING_KINDS and source.get("path") or source.get("finding_id"))
                 ][:12],
                 "artifacts": [
                     {key: artifact[key] for key in ("kind", "filename", "title") if key in artifact}
@@ -192,6 +204,12 @@ def recent_history(db, chat_id, limit=None):
             remaining -= len(json.dumps(entry, ensure_ascii=False).encode())
             if remaining < 0:
                 break
+            if not included_artifact and (item := planning.referenced_artifact(question, turn.answer.get("artifacts", []))):
+                size = len(json.dumps({"saved_artifact": item}, ensure_ascii=False).encode())
+                if size <= remaining:
+                    entry["saved_artifact"] = item
+                    remaining -= size
+                included_artifact = True
             history.append(entry)
     return history[::-1]
 
@@ -233,13 +251,18 @@ def validate_answer(value, context):
             "reason": "Use the artifact field limits. Diagram edges must refer to existing nodes.",
         }) from None
     available = context["evidence"]
-    cited = set(answer.citations)
-    inline = set(re.findall(r"\bsource-[0-9]+\b", answer.message))
-    if not inline <= cited or not cited <= available.keys() or (available and not cited):
+    # Inline references and the source drawer describe the same evidence. Reconcile
+    # a missing list entry locally, but reject every ID outside the current turn.
+    cited = list(dict.fromkeys([*answer.citations, *re.findall(r"\bsource-[0-9]+\b", answer.message)]))
+    unknown = [identity for identity in cited if identity not in available]
+    if unknown or len(cited) > 32 or (available and not cited):
         raise ResultValidationError("Invalid evidence citation.", {
-            "reason": "Use only evidence IDs from this turn. Include each inline citation in citations.",
+            "reason": "Cite between 1 and 32 distinct evidence IDs from this turn when evidence is available. "
+                      "Replace unknown IDs with the supplied record that actually supports the claim.",
+            "unknown_ids": [identity for identity in unknown if re.fullmatch(r"source-\d{1,10}", identity)][:32],
             "available_ids": list(available),
         })
+    answer.citations = cited
     return answer.model_dump(mode="json")
 
 
@@ -334,15 +357,16 @@ def perform(job_id, attempt):
         credentials = execution_credentials(db, repo.id, json.loads(unseal(selected.secret)), "")
         redact = SimpleNamespace(redact=source_redactor(db, actor, repo))
         requested = config.get("requested_finding")
+        output = planning.requested_output(turn.output, turn.question)
         greeting = planning.social_reply(turn.output, turn.question) if requested is None else None
-        history = [] if greeting else recent_history(db, chat.id, config["limits"].get("max_history_turns"))
+        history = [] if greeting else recent_history(db, chat.id, settings.max_history_turns, question=turn.question)
         context = {"repository": repo.full_name, "revision": chat.commit_sha, "question": turn.question,
-                   "output": turn.output, "output_limits": {k: v for k, v in config["limits"].items()
+                   "output": output, "output_limits": {k: v for k, v in config["limits"].items()
                        if k in {"max_answer_chars", "max_document_chars"} and v is not None}, "recent_history": [
                        {key: value for key, value in item.items() if key not in {"turn_id", "finding_scope"}}
                        for item in history]}
         baseline = (selected_plan(db, chat.id, turn.question, history)
-                    if not greeting and turn.output in {"auto", "plan"} else None)
+                    if not greeting and output in {"auto", "plan"} else None)
         if baseline:
             context["saved_plan"] = baseline
         elif planning.EDIT_PLAN.search(turn.question):
@@ -387,10 +411,11 @@ def perform(job_id, attempt):
             token_budget=config["limits"]["token_budget"], on_text=on_text)
         return result
 
-    def collect(terms):
+    def collect(terms, kinds, *, question=search_question, recent_first=False, cited=()):
         with transaction() as db:
             _, _, current_chat, _, current_actor, _ = current(db, job_id, attempt)
-            return evidence.collect(db, current_chat, current_actor, terms, search_question, stopped=stopped, settings=settings)
+            return evidence.collect(db, current_chat, current_actor, terms, question, stopped=stopped, settings=settings,
+                                    kinds=kinds, recent_first=recent_first, cited=cited)
 
     def save(result, data, sources, interaction, choices=()):
         graphs.authorize(chat.repository_id, actor.id, enabled=chat.graph_enabled, initiator=False)
@@ -412,15 +437,24 @@ def perform(job_id, attempt):
         save(greeting.model_dump(mode="json"), {**context, "evidence": {}}, [], "social")
         return
 
-    preparing_plan = planning.wants_plan(turn.output, turn.question, history, saved_plan=baseline)
+    preparing_plan = planning.wants_plan(output, turn.question, history, saved_plan=baseline)
     prior_source = finding_selection.stated_source(turn.question, history)
+    cited = []
+    pending_ids = {identity.lower() for identity in finding_selection.CITATIONS.findall(turn.question)}
+    for entry in reversed(history):
+        cited.extend(source for source in entry["repository_sources"] if source["id"] in pending_ids)
+        pending_ids.difference_update(entry["source_ids"])
+        if not pending_ids:
+            break
+    if cited:
+        context["referenced_sources"] = cited
     previous_finding = finding_selection.prior_finding(history)
     followup = bool(previous_finding and finding_selection.FOLLOWUP.search(turn.question))
     any_finding_requested = finding_selection.loose_example(turn.question)
     resolved = (requested or finding_selection.stated_choice(turn.question, history)
                 or finding_selection.finding_ref(prior_source) or (baseline.get("finding") if baseline and preparing_plan else None))
-    force_research = bool(preparing_plan or turn.output != "auto" or resolved
-                          or prior_source or followup or any_finding_requested)
+    force_research = bool(preparing_plan or output != "auto" or resolved
+                          or prior_source or cited or followup or any_finding_requested)
     if resolved:
         context["requested_finding"] = resolved
     progress.phase("answering")
@@ -429,6 +463,7 @@ def perform(job_id, attempt):
     if requested and turn.output == "auto" and not preparing_plan and turn.question == LINKED_FINDING_QUESTION:
         # The untouched finding-link composer preset already identifies its target and intent.
         terms, intent, finding_followup = [], "recorded", False
+        trace_code = False
     else:
         source_kinds = ["review findings", "scan findings", "configured repository context"]
         if chat.graph_enabled:
@@ -443,11 +478,13 @@ def perform(job_id, attempt):
                  {**context, "evidence": {}}, [], "out_of_scope")
             return
         terms, intent, finding_followup = lookup["terms"], lookup["finding_intent"], lookup["finding_followup"]
-        if lookup["mode"] == "conversation" and not force_research and intent == "none" and not finding_followup:
+        trace_code = lookup["trace_code"]
+        if (lookup["mode"] == "conversation" and not force_research and intent == "none" and not finding_followup
+                and not finding_selection.CITATIONS.search(lookup["message"])):
             save({"message": lookup["message"], "questions": lookup["questions"], "citations": [], "artifacts": []},
                  {**context, "evidence": {}}, [], "conversation")
             return
-        preparing_plan |= lookup["mode"] == "plan" and turn.output == "auto"
+        preparing_plan |= lookup["mode"] == "plan" and output == "auto"
 
     progress.phase("researching")
     research_context = {key: value for key, value in context.items() if key != "saved_plan"}
@@ -519,19 +556,30 @@ def perform(job_id, attempt):
         context = {**context, "revision": scope["revision"], "finding_context": resolved,
                    "evidence_revisions": scope["revisions"], "comparison": comparison, "finding_source_id": observation.id}
     else:
-        records, sources = collect(terms)
-    if preparing_plan and not finding and chat.graph_enabled and (first_pass := planning.research_view(records)):
+        kinds = set(lookup["evidence_kinds"])
+        if preparing_plan or trace_code:
+            kinds.add("code")
+        for source in cited:
+            if source["kind"] in {"code", "graph"}:
+                kinds.add("code")
+            elif source["kind"] in {"review", "scan"}:
+                kinds.add(source["kind"] + "_runs")
+                terms = [source["record_id"], *terms] if source["record_id"] else terms
+        records, sources = collect(terms, kinds or None, recent_first=lookup["recent_runs_first"],
+                                   cited=[source for source in cited if source["kind"] == "code" and source["path"]])
+    if (preparing_plan or trace_code) and not finding and chat.graph_enabled and (first_pass := planning.research_view(records)):
         with transaction() as db:
             _, _, chat, _, actor, _ = current(db, job_id, attempt)
             catalog = evidence.catalog(db, chat, actor, search_question)
         if catalog.get("candidate_files"):
-            research = call("plan-research", {**research_context, "catalog": catalog, "first_pass": first_pass,
+            research = call("plan-research" if preparing_plan else "code-research", {**research_context, "catalog": catalog, "first_pass": first_pass,
                                              "lookup_terms": terms}, RESEARCH, planning.Lookups,
                             lambda value, _: planning.Lookups.model_validate(value).model_dump())
             looked_up = {term.casefold() for term in terms}
             missing = [item for item in research["terms"] if item.casefold() not in looked_up]
             if missing:
-                records, sources = planning.merge_evidence((records, sources), collect(missing), settings=settings)
+                records, sources = planning.merge_evidence((records, sources), collect(missing, {"code"}, question=""),
+                                                          settings=settings, interleave=True)
     data = {**context, "evidence": records, "planning": preparing_plan}
     phase = "planning" if preparing_plan else "answering"
     instructions = PLAN if preparing_plan else ANSWER
