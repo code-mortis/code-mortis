@@ -1,0 +1,523 @@
+"""Build a bounded evidence set from one repository's authorized saved data."""
+
+import json
+import re
+from collections import Counter
+from pathlib import PurePosixPath
+
+from mortis_engine.security_scans.engine import dependency_target_type
+from sqlalchemy import case, func, or_, select
+
+from code_mortis.code_graph import retrieval, service, store
+from code_mortis.code_graph.explorer import source_redactor
+from code_mortis.core import file_policy
+from code_mortis.core.errors import engine_stopped
+from code_mortis.models import (
+    CodeGraphSymbol,
+    Finding,
+    Occurrence,
+    PullRequest,
+    Repository,
+    ReviewRun,
+    SecurityFinding,
+    SecurityOccurrence,
+    SecurityScan,
+)
+from code_mortis.schemas.code_graph import CodeGraphLimits
+from code_mortis.schemas.repository_chat import ChatSource
+
+MAX_EVIDENCE_BYTES = 48_000
+MAX_FILES = 6
+MAX_BLOB_BYTES = 8 * 1024 * 1024
+MAX_RUNS = 4
+MAX_OBSERVATIONS = 100
+MAX_CURRENT_FINDINGS = 2000
+TERMS = re.compile(r"[\w./-]+")
+PULL_NUMBERS = re.compile(r"(?:#|\b(?:pr|pull(?: request)?)\s+)([1-9][0-9]{0,8})\b", re.I)
+STOP_WORDS = frozenset("""
+    about after all and are based can chart charts code could create describe diagram diagrams does explain
+    feature features file files findings flow for from give have how into make most new plan please repo
+    repository review reviews scan scans should show tell than that the their them then there these this
+    through use using want what when where which who why will with would you your como con del donde
+    esta este estos los para por puedes que una uno
+""".split())
+
+
+def search_terms(question, requested=()):
+    asked = TERMS.findall(question)
+    asked.sort(key=lambda term: not any(mark in term for mark in "/._-") and term.islower())
+    quoted = re.findall(r"`([^\r\n`]+)`", question)
+    requested = requested[:4]
+    expanded = [part for term in requested for part in TERMS.findall(term)[:3]]
+    candidates = [*requested, *quoted, *asked, *expanded]
+    ordered = (term.strip(" ./-").casefold() for term in candidates if "\x00" not in term)
+    return tuple(dict.fromkeys(term for term in ordered if 2 <= len(term) <= 240 and term not in STOP_WORDS))[:16]
+
+
+def matches(text, terms):
+    lower = text.casefold()
+    if not lower:
+        return 0
+    name = lower.rsplit("/", 1)[-1]
+    stem = PurePosixPath(name).stem
+    parts = set(re.split(r"[\W_]+", lower))
+    return sum(12 if term == lower else 8 if term in (name, stem) else 4 if term in parts
+               else 1 if term in lower else 0 for term in terms)
+
+
+def term_match(terms, *columns):
+    return or_(*(column.icontains(term, autoescape=True) for column in columns for term in terms[:6]))
+
+
+def clean(redact, value, limit):
+    if not isinstance(value, str):
+        return ""
+    return redact(value).replace("\x00", "").encode()[:limit].decode(errors="ignore")
+
+
+def visible_path(path, redact, *policies):
+    return allowed_path(path, policies) and redact(path) == path
+
+
+def allowed_path(path, rules, *, dependency=False):
+    if not isinstance(path, str) or not 1 <= len(path) <= 2000:
+        return False
+    if not any(file_policy.excluded(path, policy) for policy in rules):
+        return True
+    if not dependency:
+        return False
+    # A deterministic scanner can report metadata for a lockfile, whose source stays excluded.
+    file = PurePosixPath(path)
+    return (file.as_posix() == path and dependency_target_type(file.name)
+            and not file_policy.excluded(str(file.with_name("dependency-manifest")))
+            and not any(file_policy.additionally_excluded(path, policy) for policy in rules))
+
+
+class Evidence:
+    def __init__(self, redact):
+        self.redact = redact
+        self.items = {}
+        self.sources = []
+        self.remaining = MAX_EVIDENCE_BYTES
+
+    def add(self, kind, label, data, **reference):
+        source = ChatSource(id=f"source-{len(self.sources) + 1}", kind=kind,
+                            label=clean(self.redact, label, 320), **reference)
+        payload = {**source.model_dump(exclude_none=True), **data}
+        size = len(json.dumps(payload, ensure_ascii=False).encode()) + len(source.id) + 6
+        if len(self.sources) == 32 or size > self.remaining:
+            return
+        self.remaining -= size
+        self.items[source.id] = payload
+        self.sources.append(source)
+
+
+def indexed(db, chat, actor):
+    if not chat.graph_enabled:
+        return None, {}, "disabled"
+    request = retrieval.GraphQuery(repository_id=chat.repository_id, commit_sha=chat.commit_sha, operation="status")
+    row = retrieval.snapshot(db, request, actor.id)
+    if not row or row.status not in service.USABLE:
+        return None, {}, row.status if row else "unavailable"
+    return row, retrieval.visible_files(db, row), row.status
+
+
+def priority(path):
+    name = PurePosixPath(path).name.lower()
+    if name.startswith("readme"):
+        return 0
+    if name in {"main.py", "main.ts", "main.tsx", "index.ts", "app.py", "app.ts", "app.tsx",
+                "pyproject.toml", "package.json", "go.mod", "cargo.toml", "architecture.md"}:
+        return 1
+    if any(part in {"test", "tests", "__tests__", "fixtures"} for part in PurePosixPath(path).parts[:-1]):
+        return 3
+    return 2
+
+
+def graph_matches(db, row, files, terms, redact, limit):
+    symbols = {}
+    if terms and files:
+        name = CodeGraphSymbol.name
+        exact_match = func.lower(name).in_(terms)
+        symbol_query = select(CodeGraphSymbol).where(
+            CodeGraphSymbol.snapshot_id == row.id, or_(exact_match, term_match(terms, name)))
+        exact = case((exact_match, 0), else_=1)
+        candidates = db.scalars(symbol_query.order_by(exact, CodeGraphSymbol.file_path, CodeGraphSymbol.start_byte)
+                                .limit(80))
+        for symbol in candidates:
+            if symbol.file_path in files and redact(symbol.name) == symbol.name:
+                symbols.setdefault(symbol.file_path, []).append(symbol)
+    path_scores = {}
+    for path in files:
+        strongest = max((matches(symbol.name, terms) for symbol in symbols.get(path, ())), default=0)
+        path_scores[path] = matches(path, terms) * 2 + strongest
+    ordered = sorted(files, key=lambda path: (-path_scores[path], priority(path), path.count("/"), path))
+    chosen = []
+    for path in ordered:
+        if visible_path(path, redact, row.policy):
+            chosen.append(path)
+            if len(chosen) == limit:
+                break
+    return chosen, symbols
+
+
+def catalog(db, chat, actor, question):
+    repo = db.get(Repository, chat.repository_id)
+    redact = source_redactor(db, actor, repo)
+    row, files, status = indexed(db, chat, actor)
+    data = {"repository": clean(redact, repo.full_name, 250), "revision": chat.commit_sha, "graph_status": status}
+    if row:
+        paths, symbols = graph_matches(db, row, files, search_terms(question), redact, 18)
+        data["indexed_file_count"] = len(files)
+        data["candidate_files"] = [{"path": path, "symbols": [s.name for s in symbols.get(path, ())][:3]}
+                                   for path in paths if len(path.encode()) <= 400]
+    return data
+
+
+def source_excerpts(row, files, paths, symbols, terms, redact, stopped):
+    root = store.directory(row.repository_id)
+    limits = CodeGraphLimits.model_validate(row.policy.get("limits", {}))
+    bytes_left = min(limits.max_source_bytes, MAX_BLOB_BYTES)
+    results = {}
+    with store.locked(shared=True):
+        if store.git(root, "rev-parse", store.reference(row.id), stopped=stopped).strip().decode() != row.commit_sha:
+            return results
+        tree = store.tree(root, row.commit_sha, stopped=stopped)
+        for path in paths:
+            file, entry = files[path], tree.get(path)
+            if (not entry or entry[:2] not in {("100644", "blob"), ("100755", "blob")}
+                    or entry[2:] != (file.blob_sha, file.size_bytes)
+                    or file.size_bytes > min(limits.max_file_bytes, bytes_left)):
+                continue
+            bytes_left -= file.size_bytes
+            try:
+                raw = store.read_blob(root, file.blob_sha, file.size_bytes, stopped=stopped,
+                                      max_bytes=limits.max_file_bytes)
+                decoded = raw.decode()
+            except (ValueError, OSError):
+                continue
+            # Check the complete file before slicing. A byte or line limit can split a credential.
+            if "\x00" in decoded or redact(decoded) != decoded.replace("\r\n", "\n"):
+                continue
+            selections = sorted(symbols.get(path, ()), key=lambda symbol: -matches(symbol.name, terms))
+            if selections:
+                start = selections[0].start_line - 1
+            else:
+                hit = next((i for i, line in enumerate(decoded.split("\n", 4000)[:4000])
+                            if matches(line[:800], terms)), 0)
+                start = max(0, hit - 3)
+            lines = raw.split(b"\n")
+            excerpt = b"\n".join(lines[start:start + 80])[:2600].decode(errors="ignore")
+            if excerpt:
+                start_byte = sum(len(line) + 1 for line in lines[:start])
+                end_line = start + 1 + excerpt.count("\n") - excerpt.endswith("\n")
+                results[path] = {"start_line": start + 1, "end_line": end_line,
+                                 "start_byte": start_byte, "text": excerpt, "excerpt": True}
+    return results
+
+
+def add_graph(db, evidence, chat, row, files, status, terms, stopped):
+    summary = {"status": status, "capabilities": retrieval.CAPABILITIES, "limits": retrieval.GAPS}
+    if not row:
+        evidence.add("graph", "Code graph availability", summary, revision=chat.commit_sha)
+        return
+    paths, symbols = graph_matches(db, row, files, terms, evidence.redact, MAX_FILES)
+    result = {"items": [], "truncated": False}
+    if paths:
+        query = retrieval.GraphQuery(repository_id=chat.repository_id, commit_sha=chat.commit_sha,
+                                     operation="dependencies", paths=paths, direction="both", depth=1, limit=24)
+        retrieval.dependencies(db, row, query, files, result)
+    links = [{"from": item["path"], "to": item["target_path"], "line": item["start_line"],
+              "provenance": item["provenance"]}
+             for item in result["items"] if all(visible_path(item[key], evidence.redact, row.policy)
+                 and len(item[key].encode()) <= 400 for key in ("path", "target_path"))]
+    if paths and terms:
+        related = [link["to"] if link["from"] in paths else link["from"] for link in links
+                   if (link["from"] in paths) != (link["to"] in paths)]
+        # Use one excerpt for a verified neighbor of the strongest result when possible.
+        neighbor = next((path for path in related if any(
+            {link["from"], link["to"]} == {paths[0], path} for link in links)), None)
+        if neighbor and len(paths) == MAX_FILES and not matches(paths[-1], terms) and not symbols.get(paths[-1]):
+            paths[-1] = neighbor
+    try:
+        excerpts = source_excerpts(row, files, paths, symbols, terms, evidence.redact, stopped) if paths else {}
+    except (ValueError, OSError):
+        excerpts = {}  # The pinned metadata remains useful if retained objects are missing or busy.
+    coverage = service.coverage(db, row)
+    languages = Counter(file.language for file in files.values() if file.language)
+    evidence.add("graph", "Code graph", {**summary, "indexed_files": len(files),
+        "parse_coverage": coverage.model_dump(include={"complete", "parsed", "partial", "unsupported", "failed", "too_large"}),
+        "language_counts": dict(languages.most_common(16)), "imports": links, "imports_sampled": True,
+        "source_files_requested": len(paths), "source_files_read": len(excerpts)},
+        revision=chat.commit_sha, record_id=row.id)
+    for path in paths:
+        definitions = [{"name": s.name, "kind": s.kind, "line": s.start_line}
+                       for s in sorted(symbols.get(path, ()), key=lambda symbol: -matches(symbol.name, terms))[:5]]
+        excerpt = excerpts.get(path)
+        line = excerpt["start_line"] if excerpt else definitions[0]["line"] if definitions else None
+        evidence.add("code", path, {"language": files[path].language, "definitions": definitions,
+            "source": excerpt}, path=path, revision=chat.commit_sha, line=line,
+            start_byte=excerpt["start_byte"] if excerpt else None)
+
+
+def validated_coverage(manifest):
+    keys = ("selected", "completed", "reused", "failed", "waived")
+    if not isinstance(manifest, dict) or any(not isinstance(manifest.get(key), list) for key in keys):
+        return None
+    ids = {}
+    for key in keys:
+        rows = manifest[key]
+        if any(not isinstance(row, dict) or not isinstance(row.get("item_id"), str)
+               or not isinstance(row.get("path"), str) for row in rows):
+            return None
+        indexed = {row["item_id"]: row["path"] for row in rows}
+        if len(indexed) != len(rows):
+            return None
+        ids[key] = indexed
+    reported = {identity: path for key in keys[1:] for identity, path in ids[key].items()}
+    if len(reported) != sum(len(ids[key]) for key in keys[1:]) or reported != ids["selected"]:
+        return None
+    return ids
+
+
+def review_coverage(manifest, scope):
+    ids = validated_coverage(manifest)
+    if ids is None:
+        return {"status": "unavailable"}
+    totals = {key: sum(scope(path) for path in items.values()) for key, items in ids.items()}
+    return {"status": "complete" if not totals["failed"] and not totals["waived"] else "incomplete",
+            **totals, "scope": "visible items from the saved review coverage manifest"}
+
+
+def recent_reviews(db, chat, terms, question):
+    pull_numbers = {int(number) for number in PULL_NUMBERS.findall(question)}
+    important = or_(ReviewRun.id.in_(terms), PullRequest.number.in_(pull_numbers))
+    match = term_match(terms, PullRequest.title, PullRequest.head_ref) if terms else False
+    rank = case((important, 0), (match, 1), (ReviewRun.head_sha == chat.commit_sha, 2), else_=3)
+    return db.execute(select(ReviewRun.id, ReviewRun.head_sha, ReviewRun.status,
+        ReviewRun.created_at, ReviewRun.finished_at, ReviewRun.report["manifest"]["coverage"].label("coverage"),
+        PullRequest.id.label("pr_id"), PullRequest.number, PullRequest.title)
+        .join(PullRequest, PullRequest.id == ReviewRun.pr_id)
+        .where(PullRequest.repository_id == chat.repository_id)
+        .order_by(rank, ReviewRun.created_at.desc(), ReviewRun.id).limit(MAX_RUNS)).all()
+
+
+def recent_scans(db, chat, terms):
+    match = term_match(terms, SecurityScan.branch) if terms else False
+    rank = case((SecurityScan.id.in_(terms), 0), (match, 1), (SecurityScan.head_sha == chat.commit_sha, 2), else_=3)
+    return db.execute(select(SecurityScan.id, SecurityScan.head_sha, SecurityScan.status,
+        SecurityScan.finished_at, SecurityScan.branch, SecurityScan.stages)
+        .where(SecurityScan.repository_id == chat.repository_id)
+        .order_by(rank, SecurityScan.created_at.desc(), SecurityScan.id).limit(MAX_RUNS)).all()
+
+
+def scan_progress(stages):
+    counters = ("total", "completed", "failed")
+    return {stage: {key: value[key] for key in counters if type(value.get(key)) is int and value[key] >= 0}
+            for stage in ("analysis", "assessment", "verification")
+            if isinstance(value := (stages or {}).get(stage), dict)}
+
+
+def add_runs(evidence, chat, reviews, scans, scope):
+    for run in reviews:
+        data = {"pull_request": run.number, "title": clean(evidence.redact, run.title, 200),
+                "status": run.status, "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+                "same_revision_as_chat": run.head_sha == chat.commit_sha, "coverage": review_coverage(run.coverage, scope)}
+        if data["coverage"]["status"] == "complete" and run.status != "completed":
+            data["coverage"]["status"] = "incomplete"
+        evidence.add("review", f"Review of PR #{run.number}", data, revision=run.head_sha, record_id=run.id)
+    for scan in scans:
+        evidence.add("scan", f"Security scan of {scan.branch}", {"branch": clean(evidence.redact, scan.branch, 150),
+            "status": scan.status, "finished_at": scan.finished_at.isoformat() if scan.finished_at else None,
+            "same_revision_as_chat": scan.head_sha == chat.commit_sha, "stage_counts": scan_progress(scan.stages)},
+            revision=scan.head_sha, record_id=scan.id)
+
+
+def review_observations(db, chat, reviews, terms):
+    path = func.coalesce(Occurrence.snapshot["path"].as_string(), Finding.path)
+    content = func.coalesce(Occurrence.snapshot["content"].as_string(), Finding.content)
+    category = func.coalesce(Occurrence.snapshot["category"].as_string(), Finding.category)
+    latest = ReviewRun.id.in_([run.id for run in reviews])
+    match = term_match(terms, path, category, content, Finding.id) if terms else False
+    rows = db.execute(select(Occurrence.snapshot, Occurrence.inline_line, Finding.id, Finding.status, Finding.path, Finding.content,
+        Finding.last_seen_run_id, ReviewRun.id.label("run_id"), ReviewRun.head_sha, ReviewRun.status.label("run_status"),
+        ReviewRun.created_at.label("review_created_at"), PullRequest.id.label("pr_id"), PullRequest.number)
+        .select_from(Occurrence)
+        .join(Finding, Finding.id == Occurrence.finding_id)
+        .join(ReviewRun, (ReviewRun.id == Occurrence.run_id) & (ReviewRun.pr_id == Finding.pr_id))
+        .join(PullRequest, PullRequest.id == ReviewRun.pr_id)
+        .where(PullRequest.repository_id == chat.repository_id, or_(latest, match))
+        .order_by(case((match, 0), (latest, 1), else_=2), ReviewRun.created_at.desc(), Occurrence.id)
+        .limit(MAX_OBSERVATIONS + 1)).all()
+    return rows[:MAX_OBSERVATIONS], len(rows) > MAX_OBSERVATIONS
+
+
+def scan_observations(db, chat, scans, terms):
+    path = func.coalesce(SecurityOccurrence.snapshot["path"].as_string(), SecurityFinding.path)
+    title = func.coalesce(SecurityOccurrence.snapshot["title"].as_string(), SecurityFinding.title)
+    latest = SecurityScan.id.in_([scan.id for scan in scans])
+    match = term_match(terms, path, title, SecurityFinding.kind, SecurityFinding.id) if terms else False
+    rows = db.execute(select(SecurityOccurrence.snapshot, SecurityOccurrence.outcome, SecurityFinding.id,
+        SecurityFinding.state, SecurityFinding.path, SecurityFinding.kind, SecurityFinding.first_scan_id,
+        SecurityFinding.last_scan_id, SecurityScan.id.label("scan_id"), SecurityScan.head_sha, SecurityScan.status)
+        .select_from(SecurityOccurrence)
+        .join(SecurityFinding, SecurityFinding.id == SecurityOccurrence.finding_id)
+        .join(SecurityScan, (SecurityScan.id == SecurityOccurrence.scan_id)
+            & (SecurityScan.repository_id == SecurityFinding.repository_id))
+        .where(SecurityFinding.repository_id == chat.repository_id, or_(latest, match))
+        .order_by(case((match, 0), (latest, 1), else_=2), SecurityScan.created_at.desc(), SecurityOccurrence.id)
+        .limit(MAX_OBSERVATIONS + 1)).all()
+    return rows[:MAX_OBSERVATIONS], len(rows) > MAX_OBSERVATIONS
+
+
+def covered_paths(run):
+    if run.status not in {"completed", "partial"} or (items := validated_coverage(run.coverage)) is None:
+        return set()
+    return set(items["selected"].values()).difference(items["failed"].values(), items["waived"].values())
+
+
+def add_observations(db, evidence, chat, reviews, scan_runs, review_rows, scan_rows, review_scope, scan_scope):
+    review_sample, reviews_truncated = review_rows
+    scan_sample, scans_truncated = scan_rows
+    reference_reviews = {run.pr_id: run for run in sorted(reviews, key=lambda run: run.created_at)}
+    coverage_by_pr = {pr_id: covered_paths(run) for pr_id, run in reference_reviews.items()}
+    reviewed = [(row, row.snapshot.get("path", row.path)) for row in review_sample
+                if isinstance(row.snapshot, dict) and review_scope(row.path)
+                and review_scope(row.snapshot.get("path", row.path))]
+    scanned = [(row, row.snapshot.get("path", row.path)) for row in scan_sample
+               if isinstance(row.snapshot, dict) and scan_scope(row.path, row.kind)
+               and scan_scope(row.snapshot.get("path", row.path), row.snapshot.get("kind", row.kind))]
+    evidence.add("context", "Saved finding counts", {
+        "scope": "visible saved observations from the sampled runs or search results; one finding can appear in multiple runs",
+        "review_observations": len(reviewed), "review_sample_truncated": reviews_truncated,
+        "review_by_severity": count_severity(reviewed),
+        "scan_observations": len(scanned), "scan_sample_truncated": scans_truncated,
+        "scan_by_severity": count_severity(scanned),
+        "sampled_review_runs": len(reviews), "sampled_scans": len(scan_runs),
+        "finding_lifecycle": "An earlier finding absent from a later review of its file was not observed. "
+                             "An unfinished review or missing file coverage leaves the observation unknown. "
+                             "Use the explicit current status separately from the recorded observation.",
+    }, revision=chat.commit_sha)
+    # Avoid repeating a finding in the evidence window. Historical observations remain in their saved runs.
+    representatives = list(unique_findings(reviewed))
+    references = set(db.execute(select(Occurrence.finding_id, Occurrence.run_id).where(
+        Occurrence.finding_id.in_([row.id for row, _ in representatives]),
+        Occurrence.run_id.in_([run.id for run in reference_reviews.values()]))))
+    for row, path in representatives:
+        snapshot = row.snapshot
+        reference = reference_reviews.get(row.pr_id)
+        observation = "unknown"
+        if reference and (row.id, reference.id) in references:
+            observation = "observed"
+        elif reference and reference.created_at > row.review_created_at and path in coverage_by_pr[row.pr_id]:
+            observation = "not_observed"
+        line = snapshot.get("start_line")
+        line = line if type(line) is int and line > 0 else row.inline_line
+        description = clean(evidence.redact, snapshot.get("content"), 1100)
+        original = clean(evidence.redact, row.content, 550) if row.content != snapshot.get("content") else None
+        evidence.add("review", f"Finding in PR #{row.number} · {path}", {
+            "finding_id": row.id, "current_status": row.status,
+            "observation_status": "observed",
+            "reference_review_id": reference.id if reference else None,
+            "reference_review_status": reference.status if reference else None,
+            "reference_review_observation": observation,
+            "last_seen_review_id": row.last_seen_run_id, "run_status": row.run_status,
+            "severity": severity(snapshot), "category": clean(evidence.redact, snapshot.get("category"), 100),
+            "description": description, "original_description": original,
+        }, path=path, revision=row.head_sha, record_id=row.run_id, line=line)
+    for row, path in unique_findings(scanned):
+        snapshot = row.snapshot
+        scan_evidence = snapshot.get("evidence")
+        scan_evidence = scan_evidence if isinstance(scan_evidence, dict) else {}
+        is_secret = row.kind == "secret" or snapshot.get("kind") == "secret"
+        title = "Exposed credential finding" if is_secret else clean(evidence.redact, snapshot.get("title"), 200)
+        package = {key: clean(evidence.redact, scan_evidence[key], 150)
+                   for key in ("package", "installed_version", "fixed_version", "rule_id")
+                   if isinstance(scan_evidence.get(key), str)} if row.kind == "dependency" else {}
+        evidence.add("scan", title or "Security finding", {
+            "finding_id": row.id, "finding_kind": clean(evidence.redact, row.kind, 40),
+            "recorded_state": clean(evidence.redact, snapshot.get("state"), 40),
+            "current_state": row.state, "outcome": row.outcome, "scan_status": row.status,
+            "first_scan_id": row.first_scan_id, "last_scan_id": row.last_scan_id,
+            "severity": severity(snapshot), "remediation": "Revoke or rotate the exposed credential and remove it from the repository."
+            if is_secret else clean(evidence.redact, scan_evidence.get("remediation"), 700),
+            **package,
+        }, path=path, revision=row.head_sha, record_id=row.scan_id)
+
+
+def unique_findings(observations):
+    seen = set()
+    for row, path in observations:
+        if row.id not in seen:
+            yield row, path
+            seen.add(row.id)
+            if len(seen) == 6:
+                return
+
+
+def severity(snapshot):
+    value = snapshot.get("severity")
+    return value if value in ("critical", "high", "medium", "low", "info") else "unknown"
+
+
+def count_severity(observations):
+    return dict(Counter(severity(row.snapshot) for row, _ in observations))
+
+
+def current_findings(db, model, repository_id, scope):
+    if model is Finding:
+        query = select(Finding.path, Finding.severity).join(PullRequest).where(
+            PullRequest.repository_id == repository_id, Finding.status == "open")
+    else:
+        query = select(SecurityFinding.path, SecurityFinding.severity, SecurityFinding.kind).where(
+            SecurityFinding.repository_id == repository_id, SecurityFinding.state.in_(("open", "accepted_risk")))
+    rows = db.execute(query.order_by(model.id).limit(MAX_CURRENT_FINDINGS + 1)).all()
+    tallies = Counter(severity({"severity": level}) for path, level, *kind in rows[:MAX_CURRENT_FINDINGS]
+                      if scope(path, *kind))
+    return {"by_severity": dict(tallies), "total": sum(tallies.values()), "truncated": len(rows) > MAX_CURRENT_FINDINGS}
+
+
+def collect(db, chat, actor, terms, question, *, stopped=lambda: False):
+    repo = db.get(Repository, chat.repository_id)
+    redact = source_redactor(db, actor, repo)
+    graph_policy, scan_policy = store.policy(repo), file_policy.policy(repo.scan_settings)
+
+    def allowed(path):
+        return allowed_path(path, (graph_policy, scan_policy))
+
+    def scope(path):
+        return allowed(path) and redact(path) == path
+
+    def scan_allowed(path, kind):
+        return allowed_path(path, (graph_policy, scan_policy), dependency=kind == "dependency")
+
+    def scan_scope(path, kind):
+        return scan_allowed(path, kind) and redact(path) == path
+
+    evidence = Evidence(redact)
+    evidence.add("context", "Repository and chat revision", {
+        "repository": clean(redact, repo.full_name, 250),
+        "scope": "code and graph evidence use the pinned revision; saved findings include their own revisions",
+    }, revision=chat.commit_sha)
+    settings_context = {key: value for key, limit in (("project_summary", 900), ("background", 2800))
+                        if (value := clean(redact, repo.settings.get(key), limit).strip())}
+    if settings_context:
+        evidence.add("context", "Configured project context", {
+            "scope": "saved repository settings; this description can predate the pinned code revision",
+            **settings_context,
+        })
+    evidence.add("context", "Current finding counts", {
+        "scope": "repository findings under the current file exclusions; counts with truncated=true are lower bounds",
+        "open_review_findings": current_findings(db, Finding, repo.id, allowed),
+        "open_or_accepted_risk_scan_findings": current_findings(db, SecurityFinding, repo.id, scan_allowed),
+    })
+    engine_stopped(stopped)
+    search = search_terms(question, terms)
+    add_graph(db, evidence, chat, *indexed(db, chat, actor), search, stopped)
+    engine_stopped(stopped)
+    reviews, scans = recent_reviews(db, chat, search, question), recent_scans(db, chat, search)
+    add_runs(evidence, chat, reviews, scans, scope)
+    add_observations(db, evidence, chat, reviews, scans, review_observations(db, chat, reviews, search),
+                     scan_observations(db, chat, scans, search), scope, scan_scope)
+    engine_stopped(stopped)
+    return evidence.items, evidence.sources

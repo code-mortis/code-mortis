@@ -1,0 +1,146 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+from test_code_graph_workflow import fixture_git, run
+from test_code_graph_workflow import graph as graph
+
+from code_mortis.code_graph import service as graphs
+from code_mortis.core.db import transaction
+from code_mortis.models import (
+    Finding,
+    Occurrence,
+    Repository,
+    ReviewRun,
+    SecurityFinding,
+    SecurityOccurrence,
+    SecurityScan,
+    User,
+)
+from code_mortis.repository_chat import evidence
+
+
+def test_evidence_uses_the_pinned_graph_and_matches_a_definition_far_into_a_file(graph):
+    source = graph["source"]
+    prefix = "# Préfixe stays above the requested symbol.\n" * 1800
+    (source / "a.py").write_text(prefix + "def locate_dispatch():\n    return 'pin checked'\n")
+    (source / "redact_me.py").write_text("token = 'github-user-token'\n")
+    fixture_git(source, "add", ".")
+    fixture_git(source, "commit", "-qm", "chat source")
+    pinned = fixture_git(source, "rev-parse", "HEAD")
+    run(graphs.enqueue_snapshot(22, pinned))
+    run(graphs.enqueue_snapshot(22, graph["first"]))
+
+    with transaction() as db:
+        chat = SimpleNamespace(repository_id=22, graph_enabled=True, commit_sha=pinned)
+        user = db.get(User, 7)
+        catalog = evidence.catalog(db, chat, user, "Explain locate_dispatch and redact_me.py")
+        items, sources = evidence.collect(db, chat, user, [], "Explain locate_dispatch and redact_me.py")
+
+    assert catalog["revision"] == pinned
+    assert any(result["symbols"] == ["locate_dispatch"] for result in catalog["candidate_files"])
+    excerpt = next(item["source"] for item in items.values() if item.get("path") == "a.py")
+    assert excerpt["start_line"] == 1801 and "return 'pin checked'" in excerpt["text"]
+    assert next(source for source in sources if source.path == "a.py").start_byte == len(prefix.encode())
+    assert next(item for item in items.values() if item.get("path") == "redact_me.py")["source"] is None
+    assert "github-user-token" not in json.dumps(items)
+    assert "skip.py" not in json.dumps(items)
+    assert all(source.revision == pinned for source in sources if source.kind == "code")
+
+
+@pytest.mark.parametrize(("run_status", "file_result", "observation"), [
+    ("partial", "failed", "unknown"),
+    ("running", "completed", "unknown"),
+    ("partial", "completed", "not_observed"),
+])
+def test_evidence_keeps_saved_revisions_outcomes_and_current_status_separate(seed, run_status, file_result, observation):
+    selected = {"item_id": "a", "path": "api.py"}
+    coverage = {"selected": [selected], "completed": [], "failed": [], "reused": [], "waived": []}
+    coverage[file_result].append(selected)
+    with transaction() as db:
+        repo = db.get(Repository, 22)
+        repo.settings = {**repo.settings, "exclusions": "excluded.py", "project_summary": "Repository description.",
+                         "background": "Configure the dispatcher. Never repeat provider-secret."}
+        repo.scan_settings = {"exclusions": "scan_skip.yaml"}
+        db.add_all([
+            ReviewRun(id="old-run", pr_id="pr", trigger="manual", dedup_key="old",
+                      base_sha="b" * 40, head_sha="a" * 40, config={}, status="completed"),
+            ReviewRun(id="new-run", pr_id="pr", trigger="manual", dedup_key="new",
+                      base_sha="b" * 40, head_sha="c" * 40, config={}, status=run_status,
+                      report={"manifest": {"coverage": coverage}}),
+            SecurityScan(id="scan", repository_id=22, actor_id=7, request_key="scan", branch="main",
+                         head_sha="b" * 40, config={}, status="partial", stages={"analysis": {"completed": 2, "failed": 1}}),
+        ])
+        db.flush()
+        db.add_all([
+            Finding(id="review-item", pr_id="pr", fingerprint="finding", status="open", path="api.py",
+                    content="Original retry finding", severity="high", start_line=2, end_line=2, last_seen_run_id="old-run"),
+            Finding(id="review-hidden", pr_id="pr", fingerprint="hidden", path="excluded.py",
+                    content="review-hidden-text", severity="critical", start_line=2, end_line=2, last_seen_run_id="old-run"),
+            SecurityFinding(id="scan-item", repository_id=22, fingerprint="scan-item", kind="code", state="open",
+                            title="Current title", path="api.py", severity="medium", first_scan_id="scan",
+                            last_scan_id="scan", evidence={}),
+            SecurityFinding(id="dependency-item", repository_id=22, fingerprint="dependency", kind="dependency", state="open",
+                            title="Old package", path="web/package-lock.json", severity="low", first_scan_id="scan",
+                            last_scan_id="scan", evidence={}),
+            SecurityFinding(id="scan-hidden", repository_id=22, fingerprint="scan-hidden", kind="configuration",
+                            title="scan-hidden-text", path="scan_skip.yaml", severity="critical", first_scan_id="scan",
+                            last_scan_id="scan", evidence={}),
+        ])
+        db.flush()
+        db.add_all([
+            Occurrence(run_id="old-run", finding_id="review-item", inline_line=2,
+                       snapshot={"path": "api.py", "content": "Retry finding provider-secret", "severity": "high"}),
+            Occurrence(run_id="old-run", finding_id="review-hidden",
+                       snapshot={"path": "excluded.py", "content": "review-hidden-text", "severity": "critical"}),
+            SecurityOccurrence(scan_id="scan", finding_id="scan-item", outcome="not_observed",
+                               snapshot={"path": "api.py", "title": "Recorded title", "state": "accepted_risk",
+                                         "severity": "medium", "evidence": {"remediation": "Check inputs.",
+                                                                            "raw": "raw scanner payload"}}),
+            SecurityOccurrence(scan_id="scan", finding_id="scan-hidden", outcome="present",
+                               snapshot={"path": "scan_skip.yaml", "title": "scan-hidden-text", "severity": "critical"}),
+            SecurityOccurrence(scan_id="scan", finding_id="dependency-item", outcome="present",
+                               snapshot={"path": "web/package-lock.json", "title": "Old package", "severity": "low",
+                                         "kind": "dependency", "evidence": {"package": "useful", "fixed_version": "2.0.1"}}),
+        ])
+        db.flush()
+        chat = SimpleNamespace(repository_id=22, graph_enabled=False, commit_sha="c" * 40)
+        items, sources = evidence.collect(db, chat, db.get(User, 7), [], "Compare findings from old-run")
+
+    assert list(items) == [source.id for source in sources]
+    graph_status = next(item for item in items.values() if item["kind"] == "graph")
+    assert graph_status["status"] == "disabled"
+    review = next(item for item in items.values() if item.get("finding_id") == "review-item")
+    assert review["revision"] == "a" * 40 and review["record_id"] == "old-run"
+    assert review["current_status"] == "open" and review["reference_review_observation"] == observation
+    assert review["original_description"] == "Original retry finding"
+    scan = next(item for item in items.values() if item.get("finding_id") == "scan-item")
+    assert scan["revision"] == "b" * 40 and scan["record_id"] == "scan"
+    assert (scan["recorded_state"], scan["current_state"], scan["outcome"]) == ("accepted_risk", "open", "not_observed")
+    dependency = next(item for item in items.values() if item.get("finding_id") == "dependency-item")
+    assert dependency["package"] == "useful" and dependency["fixed_version"] == "2.0.1"
+    count = next(item for item in items.values() if item["label"] == "Current finding counts")
+    assert count["open_review_findings"]["by_severity"] == {"high": 1}
+    assert count["open_or_accepted_risk_scan_findings"]["by_severity"] == {"medium": 1, "low": 1}
+    context = next(item for item in items.values() if item["label"] == "Configured project context")
+    assert context["project_summary"] == "Repository description." and "revision" not in context
+    review_coverage = next(item["coverage"] for item in items.values() if item.get("record_id") == "new-run")
+    assert (review_coverage["status"], review_coverage["selected"]) == ("incomplete", 1)
+    assert review_coverage[file_result] == 1
+    serialized = json.dumps(items)
+    for secret in ("provider-secret", "review-hidden-text", "scan-hidden-text", "raw scanner payload"):
+        assert secret not in serialized
+
+
+def test_evidence_bounds_include_serialized_output():
+    book = evidence.Evidence(lambda text: text)
+    for _ in range(48):
+        book.add("context", "Large payload", {"text": '"😀' * 2400})
+    assert 0 < len(book.items) < 32
+    assert len(json.dumps(book.items, ensure_ascii=False).encode()) <= evidence.MAX_EVIDENCE_BYTES
+
+
+def test_search_keeps_planner_terms_and_explicit_identifiers_in_a_long_question():
+    filler = " ".join(f"background{index}" for index in range(35))
+    terms = evidence.search_terms(f"{filler}. Could you check `locateDispatch`?", ["backend/worker.py", "shared_admission"])
+    assert terms[:3] == ("backend/worker.py", "shared_admission", "locatedispatch")

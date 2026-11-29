@@ -70,16 +70,20 @@ def local_access(db, repository_id, actor_id, *, enabled=True, initiator=True):
 
 def authorize(repository_id, actor_id, *, enabled=True, initiator=True):
     with transaction() as db:
-        repo, actor, _ = local_access(db, repository_id, actor_id, enabled=enabled, initiator=initiator)
-        try:
-            remote = github.authorize_repo(db, actor, repo.full_name, fresh=True)
-        except github.GitHubError as exc:
-            if exc.status in {401, 403, 404} and not exc.rate_limited:
-                raise AccessLost("Graph repository access was revoked.") from exc
-            raise
-        if type(remote.get("id")) is not int or remote["id"] != repo.id:
-            raise AccessLost("GitHub repository identity changed.")
-        return repo, remote
+        return authorize_in_session(db, repository_id, actor_id, enabled=enabled, initiator=initiator)
+
+
+def authorize_in_session(db, repository_id, actor_id, *, enabled=True, initiator=True):
+    repo, actor, _ = local_access(db, repository_id, actor_id, enabled=enabled, initiator=initiator)
+    try:
+        remote = github.authorize_repo(db, actor, repo.full_name, fresh=True)
+    except github.GitHubError as exc:
+        if exc.status in {401, 403, 404} and not exc.rate_limited:
+            raise AccessLost("Graph repository access was revoked.") from exc
+        raise
+    if type(remote.get("id")) is not int or remote["id"] != repo.id:
+        raise AccessLost("GitHub repository identity changed.")
+    return repo, remote
 
 
 def configure_record(db, repo, actor_id, *, enabled):
@@ -116,12 +120,15 @@ def configure(repository_id, actor_id, *, enabled):
         configure_record(db, repo, actor_id, enabled=enabled)
 
 
-def default_head(repo, remote):
+def default_head(repo, remote, *, db=None):
     branch = remote.get("default_branch")
     if not isinstance(branch, str) or not branch or len(branch) > 255:
         raise ValueError("GitHub did not return a valid default branch.")
-    with transaction() as db:
+    if db is not None:
         token = github.repository_read_token(db, repo.installation_id, repo.id)
+    else:
+        with transaction() as session:
+            token = github.repository_read_token(session, repo.installation_id, repo.id)
     head = github.request("GET", f"/repos/{repo.full_name}/commits/{quote(branch, safe='')}", token)
     return TypeAdapter(GitSha).validate_python(head.get("sha"))
 

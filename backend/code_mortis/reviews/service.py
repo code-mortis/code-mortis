@@ -195,7 +195,8 @@ def create_run(
     ).with_for_update().execution_options(populate_existing=True)).all()
     for run in active:
         # Reuse active reviews when an upgrade only adds a default or changes the planner or scheduler.
-        config_matches = {**run.config, "planner_version": config["planner_version"],
+        run_options = {key: value for key, value in run.config.items() if key != "head_ref"}
+        config_matches = {**run_options, "planner_version": config["planner_version"],
                           "settings": {"incremental_reviews": False, **run.config.get("settings", {})},
                           "budget_schedule": config["budget_schedule"]} == config
         if run.head_sha == pr.head_sha and run.base_sha == pr.base_sha and config_matches:
@@ -218,7 +219,9 @@ def create_run(
         dedup_key=request_key or (key if trigger == "automatic" else uid()),
         base_sha=pr.base_sha,
         head_sha=pr.head_sha,
-        config=config,
+        # Preserve the observed branch name when a PR advances or its branch is renamed.
+        # The branch label is not an execution option or a reason to enqueue another review.
+        config={**config, "head_ref": pr.head_ref} if pr.head_ref else config,
         rule_tracking=rule_tracking,
         connection_id=connection.id,
         owner_id=connection.owner_id,
