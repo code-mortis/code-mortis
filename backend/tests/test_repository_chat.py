@@ -140,7 +140,7 @@ def test_chat_inference_history_artifacts_and_replay(chat_api, client):
     assert "## Acceptance criteria" in chat["turns"][0]["answer"]["artifacts"][0]["content"]
     assert client.get(ROOT).json()[0]["id"] == chat["id"]
     assert len(calls) == 3
-    assert [call["max_tokens"] for call in calls] == [512, 1024, 8192]
+    assert [call["max_tokens"] for call in calls] == [8192, 8192, 8192]
     assert "tests/test_app.py" in json.dumps(calls[-1]["messages"])
     with transaction() as db:
         assert db.scalar(select(AnalysisBudget.charged_tokens)) == 36
@@ -148,6 +148,21 @@ def test_chat_inference_history_artifacts_and_replay(chat_api, client):
     jobs.execute_job(follow)
     assert filename in json.dumps(calls[-1]["messages"])
     assert len(client.get(path).json()["turns"]) == 2
+
+
+def test_router_output_fits_the_saved_turn_budget(chat_api, client):
+    path, body, state, calls = chat_api
+    with transaction() as db:
+        repo = db.get(Repository, 22)
+        repo.settings = {**repo.settings, "summary_token_budget": 8000}
+    state["route"] = "conversation"
+    turn = submit(client, path, {**body, "output": "auto", "question": "What is a queue?"})
+    jobs.execute_job(turn)
+    assert client.get(path).json()["turns"][0]["status"] == "done"
+    request, = calls
+    assert 512 < request["max_tokens"] < 8000
+    with transaction() as db:
+        assert db.scalar(select(AnalysisBudget.charged_tokens)) == 12
 
 
 def test_chat_uses_selected_model_and_hides_credentials(chat_api, client):

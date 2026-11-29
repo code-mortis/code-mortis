@@ -7,6 +7,7 @@ import { active, Empty, ErrorNotice, ListDate, Markdown } from "./components/com
 import { ChatArtifact, chatArtifactName } from "./components/repository-chat-artifact";
 import { ChatQuestions } from "./components/repository-chat-questions";
 import { Button } from "./components/ui/button";
+import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger } from "./components/ui/combobox";
 import { Popover, PopoverContent, PopoverTrigger } from "./components/ui/popover";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./components/ui/sheet";
 import { Skeleton } from "./components/ui/skeleton";
@@ -26,6 +27,13 @@ type ArtifactEntry = { id: string; artifact: Artifact };
 
 const pageSize = 25;
 const questionLimit = 3000;
+const outputModes: { value: Output; label: string }[] = [
+  { value: "auto", label: "Ask" },
+  { value: "plan", label: "Plan" },
+  { value: "chart", label: "Chart" },
+  { value: "diagram", label: "Diagram" },
+  { value: "file", label: "Text file" },
+];
 const prompts = [
   { label: "Explain the architecture", question: "Explain this repository's architecture and main entry points.", output: "auto", icon: Braces },
   { label: "Summarize recent findings", question: "Summarize recent review and scan findings. Explain their current status and the scope of the results.", output: "auto", icon: ShieldCheck },
@@ -38,6 +46,27 @@ const pendingLabel = (status: string, phase?: keyof typeof chatPhases) => phase
   ? chatPhases[phase] : status === "queued" ? chatPhases.queued : "Thinking…";
 const artifactId = (turnId: string, index: number) => turnId + "-" + index;
 const artifactType = { plan: "Plan", file: "File", chart: "Chart", diagram: "Diagram" } as const;
+
+function OutputPicker({ value, disabled, onChange }: { value: Output; disabled: boolean; onChange: (value: Output) => void }) {
+  const selected = outputModes.find((mode) => mode.value === value) ?? outputModes[0];
+  return <Combobox items={outputModes} value={selected} itemToStringLabel={(mode) => mode.label} autoHighlight
+    disabled={disabled} onValueChange={(mode) => { if (mode) onChange(mode.value); }}>
+    <ComboboxTrigger render={<Button type="button" variant="outline" size="sm" />}
+      aria-label={`Create: ${selected.label}`}
+      className="h-8 gap-2 rounded-full bg-muted/35 text-xs hover:bg-muted aria-expanded:bg-muted pointer-coarse:h-11">
+      {selected.label}
+    </ComboboxTrigger>
+    <ComboboxContent side="top" aria-label="Create" className="w-40 min-w-0">
+      <ComboboxInput aria-label="Find a mode" placeholder="Find a mode…" showTrigger={false} />
+      <ComboboxEmpty>No modes found.</ComboboxEmpty>
+      <ComboboxList>
+        {(mode: (typeof outputModes)[number]) => <ComboboxItem key={mode.value} value={mode} className="min-h-8 pointer-coarse:min-h-11">
+          {mode.label}
+        </ComboboxItem>}
+      </ComboboxList>
+    </ComboboxContent>
+  </Combobox>;
+}
 
 function chatUuid(value: string | null) {
   return value && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value) ? value.toLowerCase() : null;
@@ -509,20 +538,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
             }
           }} />
         <div className="flex min-h-9 items-center justify-between gap-2 px-1">
-          <label className="sr-only" htmlFor={scope + "-output"}>Create</label>
-          <div className="relative min-w-0">
-            <select id={scope + "-output"} className="min-h-8 max-w-full appearance-none rounded-full border bg-muted/35 pr-8 pl-3 text-xs font-medium
-              hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60 pointer-coarse:min-h-11"
-              value={draft.output} disabled={cannotEdit}
-              onChange={(event) => editDraft(draft.question, event.currentTarget.value as Output)}>
-              <option value="auto">Ask</option>
-              <option value="plan">Plan</option>
-              <option value="chart">Chart</option>
-              <option value="diagram">Diagram</option>
-              <option value="file">Text file</option>
-            </select>
-            <ChevronDown className="pointer-events-none absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-          </div>
+          <OutputPicker value={draft.output} disabled={cannotEdit} onChange={(output) => editDraft(draft.question, output)} />
           <div className="ml-auto flex items-center gap-2">
             {activeTurn && <Button type="button" size="icon" variant="outline" className="rounded-full pointer-coarse:size-11"
               aria-label="Cancel answer" title="Cancel answer" disabled={cancel.isPending} onClick={cancelTurn}>

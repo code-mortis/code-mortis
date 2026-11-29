@@ -260,17 +260,36 @@ test("open repository chat from Code graph and reopen its saved answer and files
   await expect(page.getByRole("heading", { name: "Code graph", exact: true })).toBeVisible();
 });
 
-test("retry a lost send response with the same request and cancel the one queued answer", async ({ page }) => {
+test("retry a lost send response with the same request and cancel the one queued answer", async ({ page }, info) => {
   const server = await mockRepository(page);
   server.loseNextSend = true;
   await page.goto(chatPage);
   await composer(page).fill("Draw a review flowchart.");
-  const mode = page.getByRole("combobox", { name: "Create", exact: true });
-  await expect(mode).toHaveValue("auto");
-  await expect(mode.getByRole("option")).toHaveText(["Ask", "Plan", "Chart", "Diagram", "Text file"]);
-  await mode.selectOption({ label: "Diagram" });
-  await expect(mode).toHaveValue("diagram");
-  await mode.press("Tab");
+  const trigger = page.getByRole("combobox", { name: /^Create:/ });
+  const search = page.getByRole("combobox", { name: "Find a mode" });
+  const options = page.getByRole("listbox");
+  await expect(trigger).toHaveAccessibleName("Create: Ask");
+  await trigger.press("Enter");
+  await expect(search).toBeFocused();
+  await expect(options.getByRole("option")).toHaveText(["Ask", "Plan", "Chart", "Diagram", "Text file"]);
+  if (process.env.REPOSITORY_CHAT_SCREENSHOTS) {
+    await page.screenshot({ path: process.env.REPOSITORY_CHAT_SCREENSHOTS + "/code-mortis-chat-combobox-" + info.project.name + ".png" });
+  }
+  await search.fill("unknown");
+  await expect(page.getByText("No modes found.")).toBeVisible();
+  await search.press("Escape");
+  await expect(options).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toHaveAccessibleName("Create: Ask");
+
+  await trigger.press("Enter");
+  await search.fill("dia");
+  await expect(options.getByRole("option")).toHaveText(["Diagram"]);
+  await search.press("Enter");
+  await expect(trigger).toHaveAccessibleName("Create: Diagram");
+  await expect(trigger).toBeFocused();
+  expect(server.submissions).toHaveLength(0);
+  await trigger.press("Tab");
   await expect(send(page)).toBeFocused();
   await send(page).click();
   await expect(page.getByText(/Could not reach Code Mortis/)).toBeVisible();
@@ -341,7 +360,7 @@ test("reuse a failed message with its requested artifact type", async ({ page })
   await page.getByRole("button", { name: "Use message" }).click();
   await expect(composer(page)).toBeFocused();
   await expect(composer(page)).toHaveValue("Plan a smaller review queue.");
-  await expect(page.getByLabel("Create", { exact: true })).toHaveValue("plan");
+  await expect(page.getByRole("combobox", { name: "Create: Plan", exact: true })).toBeVisible();
   expect(server.submissions).toHaveLength(0);
 });
 
@@ -388,7 +407,9 @@ test("stream a plan, answer its questions, and reopen and revise a saved plan", 
     await page.goto(chatPage);
     if (clip) await page.screenshot({ path: clip + "/code-mortis-chat-empty-" + info.project.name + ".png" });
     await composer(page).fill("Plan a retry option for the review queue.");
-    await page.getByLabel("Create", { exact: true }).selectOption("plan");
+    await page.getByRole("combobox", { name: "Create: Ask", exact: true }).click();
+    await page.getByRole("option", { name: "Plan", exact: true }).click();
+    await expect(page.getByRole("combobox", { name: "Create: Plan", exact: true })).toBeVisible();
     await send(page).click();
     await expect.poll(() => events.clients.has(turnId)).toBe(true);
     events.emit(turnId, "progress", { phase: "planning", text: "I found the worker and queue entry points." });
@@ -451,7 +472,7 @@ test("stream a plan, answer its questions, and reopen and revise a saved plan", 
     await planDialog.getByRole("button", { name: "Revise plan" }).click();
     await expect(composer(page)).toBeFocused();
     await expect(composer(page)).toHaveValue("Revise " + plan.filename + "\n\n");
-    await expect(page.getByLabel("Create", { exact: true })).toHaveValue("plan");
+    await expect(page.getByRole("combobox", { name: "Create: Plan", exact: true })).toBeVisible();
     await composer(page).fill("Revise " + plan.filename + "\n\nMake the retry limit configurable.");
     await send(page).click();
     await expect.poll(() => server.submissions.length).toBe(3);

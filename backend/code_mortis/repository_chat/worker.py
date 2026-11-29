@@ -104,6 +104,7 @@ FINDING_ANSWER = (
     "If comparison was explicitly requested and available, label the second commit separately and cite both "
     "revisions when discussing code differences. Do not interpret a missing result as fixed."
 )
+LINKED_FINDING_QUESTION = "Explain this finding and where it was detected."
 
 
 def provider_schema(model):
@@ -398,32 +399,32 @@ def perform(job_id, attempt):
                 and value.get("finding_intent") == "none" and value.get("finding_followup") is False):
             progress.on_text(raw)
 
-    source_kinds = ["review findings", "scan findings", "configured repository context"]
-    if chat.graph_enabled:
-        source_kinds.append("pinned code graph and source")
-    lookup = call("lookup", {**context, "source_kinds": source_kinds}, LOOKUP, planning.Interaction,
-                  validate_interaction, on_text=None if force_research else conversation_preview)
-    if (lookup["mode"] == "conversation" and not force_research
-            and lookup["finding_intent"] == "none" and not lookup["finding_followup"]):
-        save({"message": lookup["message"], "questions": lookup["questions"], "citations": [], "artifacts": []},
-             {**context, "evidence": {}}, [], "conversation")
-        return
+    if requested and turn.output == "auto" and not preparing_plan and turn.question == LINKED_FINDING_QUESTION:
+        # The untouched finding-link composer preset already identifies its target and intent.
+        terms, intent, finding_followup = [], "recorded", False
+    else:
+        source_kinds = ["review findings", "scan findings", "configured repository context"]
+        if chat.graph_enabled:
+            source_kinds.append("pinned code graph and source")
+        lookup = call("lookup", {**context, "source_kinds": source_kinds}, LOOKUP, planning.Interaction,
+                      validate_interaction, on_text=None if force_research else conversation_preview)
+        terms, intent, finding_followup = lookup["terms"], lookup["finding_intent"], lookup["finding_followup"]
+        if lookup["mode"] == "conversation" and not force_research and intent == "none" and not finding_followup:
+            save({"message": lookup["message"], "questions": lookup["questions"], "citations": [], "artifacts": []},
+                 {**context, "evidence": {}}, [], "conversation")
+            return
+        preparing_plan |= lookup["mode"] == "plan" and turn.output == "auto"
 
-    preparing_plan |= lookup["mode"] == "plan" and turn.output == "auto"
     progress.phase("researching")
     research_context = {key: value for key, value in context.items() if key != "saved_plan"}
     if baseline:
         research_context["saved_plan"] = {**baseline, "content": baseline["content"][:2000]}
-    terms = lookup["terms"]
-    intent = lookup["finding_intent"]
-    finding = bool(resolved or prior_source or intent != "none" or lookup["finding_followup"]
-                   or followup or any_finding_requested)
+    finding = bool(resolved or prior_source or intent != "none" or finding_followup or followup or any_finding_requested)
     if finding:
         from code_mortis.repository_chat import finding_context
 
         if not resolved:
-            previous = (previous_finding if (lookup["finding_followup"] or followup)
-                        and not any_finding_requested else None)
+            previous = previous_finding if (finding_followup or followup) and not any_finding_requested else None
             legacy = prior_source or previous
             resolved = finding_selection.finding_ref(legacy)
             if not resolved:

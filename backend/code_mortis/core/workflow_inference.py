@@ -275,9 +275,6 @@ def execute(connection, credentials, context, *, instructions, schema, validator
                     if key not in {"workflow_contract", "max_evidence_rounds"}} != config.get("settings", config.get("limits", {}))):
             raise ValueError("The existing workflow plan has a different owner or immutable source")
         output_cap = options.get("max_output_tokens") if scan or job.kind == "repository_chat" else None
-        if job.kind == "repository_chat" and task_key in {"lookup", "plan-research"}:
-            research_cap = 1024 if task_key == "plan-research" else 512
-            output_cap = min(output_cap or research_cap, research_cap)
         request = request.model_copy(update={"max_output_tokens": output_cap or analysis.output_token_limit(token_policy)})
         spec = TaskSpec(key=key, stage=stage, input_hash=llm.input_fingerprint(request),
                         scope=[{"identity": analysis.fingerprint(task_key), "context": analysis.fingerprint(supplied),

@@ -85,13 +85,19 @@ def test_historical_citation_uses_only_a_saved_commit_from_the_same_chat(chat_ap
             cited_comparison(db, RepositoryChat(id=str(uuid4())), item, citation)
 
 
-def test_finding_link_resolves_the_observed_commit_through_the_worker(chat_api, client, monkeypatch):
-    path, body, _, calls = chat_api
+@pytest.mark.parametrize(("question", "compare"), [
+    ("Explain this finding and where it was detected.", False),
+    ("Compare the saved finding with the current finding branch.", True),
+])
+def test_finding_link_resolves_the_observed_commit_through_the_worker(chat_api, client, monkeypatch, question, compare):
+    path, body, state, calls = chat_api
     scan_id, finding_id = str(uuid4()), str(uuid4())
-    commit, tree = "c" * 40, "d" * 40
+    commit, tree, branch_head = "c" * 40, "d" * 40, "e" * 40
     content = b"def process_queue():\n    return 'recorded implementation'\n"
     blob = blob_sha(content)
     ref = {"kind": "scan", "record_id": scan_id, "finding_id": finding_id}
+    if compare:
+        state["finding_intent"] = "branch"
     with transaction() as db:
         db.add(SecurityScan(id=scan_id, repository_id=22, actor_id=7, request_key=scan_id,
                             branch="fix/queue", head_sha=commit, config={}, status="completed"))
@@ -110,6 +116,8 @@ def test_finding_link_resolves_the_observed_commit_through_the_worker(chat_api, 
         loaded.append(url)
         objects = {
             "commits/" + commit: {"sha": commit, "tree": {"sha": tree}},
+            "commits/" + branch_head: {"sha": branch_head, "tree": {"sha": tree}},
+            "ref/heads/fix%2Fqueue": {"ref": "refs/heads/fix/queue", "object": {"type": "commit", "sha": branch_head}},
             "trees/" + tree: {"sha": tree, "truncated": False, "tree": [
                 {"path": "app.py", "mode": "100644", "type": "blob", "sha": blob, "size": len(content)}]},
             "blobs/" + blob: {"sha": blob, "size": len(content), "encoding": "base64",
@@ -119,7 +127,7 @@ def test_finding_link_resolves_the_observed_commit_through_the_worker(chat_api, 
 
     monkeypatch.setattr(github, "repository_read_token", lambda *args, **kwargs: "fixture-read")
     monkeypatch.setattr(github, "request", read)
-    sent = client.post(path + "/turns", json={**body, "output": "auto", "question": "Explain this finding.", "finding": ref})
+    sent = client.post(path + "/turns", json={**body, "output": "auto", "question": question, "finding": ref})
     assert sent.status_code == 202
     job_id = sent.json()["id"]
     jobs.execute_job(job_id)
@@ -127,12 +135,18 @@ def test_finding_link_resolves_the_observed_commit_through_the_worker(chat_api, 
     turn = detail["turns"][0]
     assert turn["status"] == "done", turn["error"]
     assert turn["finding"] == ref and detail["commit_sha"] != commit
-    data = json.loads(next(msg["content"] for msg in calls[-1]["messages"] if msg["role"] == "user"))
+    dispatched = [json.loads(next(msg["content"] for msg in call["messages"] if msg["role"] == "user")) for call in calls]
+    assert ["source_kinds" in turn for turn in dispatched] == ([True, False] if compare else [False])
+    data = dispatched[-1]
     assert data["revision"] == commit and data["finding_context"] == ref
-    code, = [item for item in data["evidence"].values() if item["kind"] == "code"]
+    assert data["comparison"] == ("branch" if compare else "recorded")
+    assert data["evidence_revisions"] == ([commit, branch_head] if compare else [commit])
+    code, = [item for item in data["evidence"].values() if item.get("role") == "finding_revision"]
     assert code["source"]["text"] == content.decode() and code["revision"] == commit
     assert code["branch"] == "fix/queue" and code["origin"] == "github"
-    assert len(loaded) == 3
+    assert any("/git/ref/heads/" in url for url in loaded) == compare
     with transaction() as db:
         scopes = db.scalars(select(AnalysisTask.scope).join(AnalysisPlan).where(AnalysisPlan.job_id == job_id)).all()
-    assert any(scope[0].get("finding_revision") == commit and scope[0].get("finding") == ref for scope in scopes)
+    assert len(scopes) == (2 if compare else 1)
+    finding_scope, = [scope[0] for scope in scopes if scope[0].get("finding")]
+    assert finding_scope["finding_revision"] == commit and finding_scope["finding"] == ref
