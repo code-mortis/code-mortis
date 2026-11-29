@@ -1,0 +1,552 @@
+"""Exercise the browser, durable worker and Mortis HTTP transport with synthetic evidence."""
+
+import json
+from uuid import uuid4
+
+import httpx
+import pytest
+from sqlalchemy import select
+from test_llm_http import result as wire_result
+
+from code_mortis import jobs
+from code_mortis.code_graph import service as graphs
+from code_mortis.core.db import transaction
+from code_mortis.integrations import github, llm
+from code_mortis.models import (
+    AnalysisBudget,
+    CodeGraphRepository,
+    Job,
+    Repository,
+    RepositoryChat,
+    RepositoryChatTurn,
+    User,
+)
+from code_mortis.schemas.repository_chat import ChatDiagram, ChatSource
+
+ROOT = "/api/v1/repositories/22/chats"
+SHA = "a" * 40
+FINDING_SHA = "b" * 40
+BRANCH_SHA = "c" * 40
+
+
+def plan(title="Add search"):
+    return {
+        "title": title,
+        "goal": "Add a search endpoint.",
+        "out_of_scope": ["Hosting a search cluster."],
+        "current_behavior": [{"summary": "The application registers routes in app.py.", "citations": ["source-1"]}],
+        "decisions": ["Reuse the application router."],
+        "interfaces": ["GET /search accepts q and returns matching rows."],
+        "steps": [{"title": "Register search", "action": "Validate q and return a bounded response.",
+                   "files": [{"path": "app.py", "change": "existing", "symbol": None, "source_id": "source-1"}]}],
+        "rollout": [],
+        "verification": [{"check": "Call GET /search with a known query", "expected": "Matching rows are returned."}],
+        "acceptance": ["A search result never includes another repository."],
+        "assumptions": [],
+    }
+
+
+@pytest.fixture
+def chat_api(seed, github_stub, client, monkeypatch):
+    from code_mortis.repository_chat import evidence
+
+    calls = []
+    state = {"bad_citation": False, "status": 200, "revoke": False, "id": 22}
+
+    def authorize(db, actor, name, *args, **kwargs):
+        if state["revoke"]:
+            raise github.GitHubError(403, "Repository access denied.")
+        return {"id": state["id"], "default_branch": "main", "permissions": {"pull": True}}
+
+    monkeypatch.setattr(github, "authorize_repo", authorize)
+    monkeypatch.setattr(graphs, "default_head", lambda repo, remote, **kwargs: SHA)
+    monkeypatch.setattr(evidence, "catalog", lambda *args: {"candidate_files": [{"path": "app.py"}]})
+    source = ChatSource(id="source-1", kind="code", label="app.py", path="app.py", revision=SHA)
+    second = ChatSource(id="source-1", kind="code", label="tests/test_app.py", path="tests/test_app.py", revision=SHA)
+
+    def collect(db, chat, actor, terms, question, **kwargs):
+        ref = second if terms == ["tests/test_app.py"] else source
+        return {"source-1": {**ref.model_dump(), "source": {"text": "app starts here"}}}, [ref]
+
+    monkeypatch.setattr(evidence, "collect", collect)
+
+    def transport(request):
+        assert request.url.host == "example.com"
+        payload = json.loads(request.content)
+        calls.append(payload)
+        context = json.loads(next(m["content"] for m in payload["messages"] if m["role"] == "user"))
+        bad_citation = state["bad_citation"] or (state.get("correct_once") and "validation_feedback" not in context)
+        output = {"message": "Start with app.py [source-1].", "citations": ["unknown" if bad_citation else "source-1"],
+                  "artifacts": [], "questions": [], "plan": None, "plan_blocker": None}
+        if "source_kinds" in context:
+            mode = state.get("route", "plan" if state.get("auto_plan") else "repository")
+            output = {"mode": mode, "terms": [] if mode == "conversation" else ["app.py"], "questions": [],
+                      "finding_intent": state.get("finding_intent", "none"), "finding_followup": state.get("finding_followup", False),
+                      "message": state.get("conversation_answer", "A queue is a way to hold work until it can run.")
+                      if mode == "conversation" else ""}
+        elif "first_pass" in context:
+            output = {"terms": ["tests/test_app.py"]}
+        elif state.get("ask"):
+            output["questions"] = [{"prompt": "Who should be able to search?",
+                "options": [{"label": "Members", "description": "Only signed-in repository members can search."},
+                            {"label": "Public", "description": "Anyone can search public repositories."}],
+                "recommended_index": 0}]
+        elif state.get("blocker"):
+            output["plan_blocker"] = {"kind": "missing_repository_evidence",
+                                      "detail": "Index the repository before I can verify where to add the search route."}
+        elif context["planning"] and not state.get("vague_plan"):
+            output["plan"] = plan(state.get("plan_title", "Add search"))
+            if "finding_context" in context:
+                output["plan"]["steps"][0]["files"][0]["source_id"] = "source-2"
+        if state.get("answer_only_code") and "finding_context" in context:
+            output["message"] = "Start with app.py [source-2]."
+            output["citations"] = ["source-2"]
+        if state.get("cite_comparison") and "finding_context" in context:
+            output["message"] = "Compare the saved code with [source-3]."
+            output["citations"] = ["source-2", "source-3"]
+        if state.get("revoke_after_call"):
+            state["revoke"] = True
+        return httpx.Response(state["status"], json=wire_result("openai", content=json.dumps(output)))
+
+    monkeypatch.setattr(llm, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(transport), trust_env=False))
+    path = f"{ROOT}/{uuid4()}"
+    body = {"request_id": str(uuid4()), "question": "Plan a feature", "output": "plan"}
+    return path, body, state, calls
+
+
+def submit(client, path, body):
+    response = client.post(path + "/turns", json=body)
+    assert response.status_code == 202, response.text
+    return response.json()["id"]
+
+
+def test_chat_inference_history_artifacts_and_replay(chat_api, client):
+    path, body, _, calls = chat_api
+    with transaction() as db:
+        db.add(CodeGraphRepository(repository_id=22, enabled=True, default_sha=SHA))
+    turn = submit(client, path, body)
+    assert submit(client, path, body) == turn
+    assert client.post(path + "/turns", json={**body, "request_id": str(uuid4())}).status_code == 409
+    assert client.post(path + "/turns", json={**body, "question": "Different"}).status_code == 409
+    assert jobs.job_queue("repository_chat") == "summaries"
+    jobs.execute_job(turn)
+    jobs.execute_job(turn)
+    chat = client.get(path).json()
+    assert chat["turns"][0]["status"] == "done", chat
+    assert chat["commit_sha"] == SHA
+    assert chat["turns"][0]["sources"][0]["revision"] == SHA
+    filename = chat["turns"][0]["answer"]["artifacts"][0]["filename"]
+    assert filename == f"add-search-{turn.split('-')[0]}.md"
+    assert "## Acceptance criteria" in chat["turns"][0]["answer"]["artifacts"][0]["content"]
+    assert client.get(ROOT).json()[0]["id"] == chat["id"]
+    assert len(calls) == 3
+    assert [call["max_tokens"] for call in calls] == [512, 1024, 8192]
+    assert "tests/test_app.py" in json.dumps(calls[-1]["messages"])
+    with transaction() as db:
+        assert db.scalar(select(AnalysisBudget.charged_tokens)) == 36
+    follow = submit(client, path, {**body, "request_id": str(uuid4()), "question": "Explain the plan"})
+    jobs.execute_job(follow)
+    assert filename in json.dumps(calls[-1]["messages"])
+    assert len(client.get(path).json()["turns"]) == 2
+
+
+def test_chat_uses_selected_model_and_hides_credentials(chat_api, client):
+    path, body, _, calls = chat_api
+    with transaction() as db:
+        repo = db.get(Repository, 22)
+        repo.settings = {**repo.settings, "model": "chosen-model", "summary_token_budget": None}
+    turn = submit(client, path, {**body, "question": "Read this provider-secret and github-user-token"})
+    with transaction() as db:
+        assert db.get(Job, turn).payload["limits"]["token_budget"] == 60000
+    jobs.execute_job(turn)
+    assert calls[0]["model"] == "chosen-model"
+    transcript = client.get(path)
+    assert transcript.json()["turns"][0]["status"] == "done", transcript.text
+    for secret in ("provider-secret", "github-user-token"):
+        assert secret not in transcript.text and secret not in json.dumps(calls)
+
+
+@pytest.mark.parametrize("problem", ["policy", "revoke", "connection", "changed_identity", "private_chat"])
+def test_chat_loses_authority_before_dispatch(chat_api, client, problem):
+    path, body, state, calls = chat_api
+    turn = submit(client, path, body)
+    with transaction() as db:
+        repo = db.get(Repository, 22)
+        if problem == "policy":
+            repo.settings = {**repo.settings, "exclusions": "app.py"}
+        elif problem == "connection":
+            repo.connection_id = None
+        elif problem == "private_chat":
+            db.add(User(id=9, login="another-person"))
+            db.flush()
+            db.get(RepositoryChat, path.rsplit("/", 1)[-1]).actor_id = 9
+        elif problem == "changed_identity":
+            state["id"] = 123
+        else:
+            state["revoke"] = True
+    jobs.execute_job(turn)
+    assert not calls
+    with transaction() as db:
+        assert db.get(Job, turn).status == "failed"
+    if problem != "connection":
+        assert client.get(path).status_code in {403, 404}
+
+
+@pytest.mark.parametrize("problem", ["bad_citation", "provider_failure", "permission_after_response"])
+def test_chat_rejects_unverified_answers(chat_api, client, problem):
+    path, body, state, calls = chat_api
+    state.update(bad_citation=problem == "bad_citation", revoke_after_call=problem == "permission_after_response",
+                 status=401 if problem == "provider_failure" else 200)
+    turn = submit(client, path, body)
+    jobs.execute_job(turn)
+    state["revoke"] = False
+    row = client.get(path).json()["turns"][0]
+    assert row["status"] == "failed", row
+    assert row["answer"] is None and row["sources"] == []
+    assert len(calls) == (3 if problem == "bad_citation" else 1)
+
+
+def test_chat_repairs_a_bad_citation_once(chat_api, client):
+    path, body, state, calls = chat_api
+    state["correct_once"] = True
+    jobs.execute_job(submit(client, path, body))
+    assert client.get(path).json()["turns"][0]["status"] == "done"
+    assert len(calls) == 3
+    with transaction() as db:
+        assert db.scalar(select(AnalysisBudget.charged_tokens)) == 36
+
+
+@pytest.mark.parametrize(("question", "greeting"), [
+    ("Hi!", "Hi!"), ("¡Hola! ¿Qué tal?", "¡Hola!"), ("Thank you.", "You're welcome!"),
+    ("¿Qué puedes hacer?", "Puedo explicar el código"),
+])
+def test_social_chat_does_not_search_or_call_the_provider(chat_api, client, monkeypatch, question, greeting):
+    from code_mortis.repository_chat import evidence, worker
+
+    path, body, _, calls = chat_api
+    phases = []
+    monkeypatch.setattr(evidence, "collect", lambda *a, **k: pytest.fail("Social reply searched the repository"))
+    monkeypatch.setattr(evidence, "catalog", lambda *a, **k: pytest.fail("Social reply read the catalog"))
+    monkeypatch.setattr(worker.ChatProgress, "phase", lambda _, phase: phases.append(phase))
+    body = {**body, "question": question, "output": "auto"}
+    submitted = client.post(path + "/turns", json=body)
+    assert submitted.status_code == 202
+    reply = submitted.json()
+    assert reply["status"] == "done" and greeting in reply["answer"]["message"]
+    assert client.post(path + "/turns", json=body).json() == reply
+    jobs.execute_job(reply["id"])
+    response = client.get(path).json()["turns"][0]
+    assert greeting in response["answer"]["message"]
+    assert response["sources"] == [] and not calls and "researching" not in phases
+    with transaction() as db:
+        assert db.scalar(select(AnalysisBudget)) is None
+        assert db.get(Job, reply["id"]).attempts == 0
+
+
+def test_semantic_conversation_answers_without_reading_repository_evidence(chat_api, client, monkeypatch):
+    from code_mortis.repository_chat import evidence, worker
+
+    path, body, state, calls = chat_api
+    state["route"] = "conversation"
+    phases = []
+    monkeypatch.setattr(evidence, "collect", lambda *a, **k: pytest.fail("Conversation searched the repository"))
+    monkeypatch.setattr(evidence, "catalog", lambda *a, **k: pytest.fail("Conversation read the catalog"))
+    monkeypatch.setattr(worker.ChatProgress, "phase", lambda _, phase: phases.append(phase))
+    jobs.execute_job(submit(client, path, {**body, "question": "What is a work queue?", "output": "auto"}))
+    response = client.get(path).json()["turns"][0]
+    assert response["answer"]["message"].startswith("A queue is")
+    assert response["sources"] == [] and len(calls) == 1
+    assert "researching" not in phases
+
+
+def test_plan_mode_repairs_empty_plan_result_and_can_report_a_concrete_blocker(chat_api, client):
+    path, body, state, calls = chat_api
+    state["vague_plan"] = True
+    jobs.execute_job(submit(client, path, body))
+    assert client.get(path).json()["turns"][0]["status"] == "failed"
+    assert len(calls) == 3
+    state["blocker"] = True
+    jobs.execute_job(submit(client, path, {**body, "request_id": str(uuid4())}))
+    blocked = client.get(path).json()["turns"][1]["answer"]
+    assert "Index the repository" in blocked["message"]
+    assert blocked["artifacts"] == [] and blocked["questions"] == []
+
+
+def test_chat_clarifies_then_completes_auto_detected_plan(chat_api, client):
+    path, body, state, calls = chat_api
+    with transaction() as db:
+        db.add(CodeGraphRepository(repository_id=22, enabled=True, default_sha=SHA))
+    state.update(auto_plan=True, ask=True)
+    job_id = submit(client, path, {**body, "question": "How should we add search?", "output": "auto"})
+    jobs.execute_job(job_id)
+    first = client.get(path).json()["turns"][0]["answer"]
+    assert first["questions"][0]["recommended_index"] == 0
+    assert first["artifacts"] == []
+    jobs.execute_job(submit(client, path, {**body, "request_id": str(uuid4()), "question": "Thanks!", "output": "auto"}))
+    state.update(auto_plan=False, ask=False)
+    follow = submit(client, path, {**body, "request_id": str(uuid4()), "question": "Members", "output": "auto"})
+    jobs.execute_job(follow)
+    second = client.get(path).json()["turns"][2]["answer"]
+    assert second["questions"] == []
+    assert second["artifacts"][0]["kind"] == "plan"
+    final = json.loads(next(item["content"] for item in calls[-1]["messages"] if item["role"] == "user"))
+    assert final["recent_history"][-1]["questions"][0]["prompt"] == "Who should be able to search?"
+    assert "tests/test_app.py" in json.dumps(final["evidence"])
+
+
+def test_chat_reopens_exact_older_plan_and_preserves_selection_for_clarification(chat_api, client):
+    path, body, state, calls = chat_api
+    jobs.execute_job(submit(client, path, body))
+    old = client.get(path).json()["turns"][0]["answer"]["artifacts"][0]
+    for _ in range(4):
+        state["plan_title"] = "Another feature"
+        jobs.execute_job(submit(client, path, {**body, "request_id": str(uuid4())}))
+    state["ask"] = True
+    jobs.execute_job(submit(client, path, {**body, "request_id": str(uuid4()), "output": "auto",
+                                           "question": f"Revise {old['filename']}\nAdd an API example."}))
+    first = json.loads(next(item["content"] for item in calls[-1]["messages"] if item["role"] == "user"))
+    assert first["saved_plan"]["filename"] == old["filename"]
+    assert "## Acceptance criteria" in first["saved_plan"]["content"]
+    state["ask"] = False
+    jobs.execute_job(submit(client, path, {**body, "request_id": str(uuid4()), "output": "auto", "question": "Members"}))
+    second = json.loads(next(item["content"] for item in calls[-1]["messages"] if item["role"] == "user"))
+    assert second["saved_plan"] == first["saved_plan"]
+
+
+@pytest.fixture
+def finding_chat(chat_api, monkeypatch):
+    from code_mortis.repository_chat import evidence, finding_context
+
+    path, body, state, calls = chat_api
+    ref = {"kind": "review", "finding_id": "finding-1", "record_id": "run-1"}
+    first = {**ref, "label": "Missing repository scope", "path": "app.py", "branch": "feature/search",
+             "status": "open", "severity": "high", "revision": FINDING_SHA, "match": "search"}
+    second = {**first, "finding_id": "finding-2", "record_id": "run-2", "label": "Missing query bounds"}
+    state.update(loads=[], candidate_calls=[], candidates=[first, second], checks=[], cited_loads=[])
+
+    def candidates(db, chat, actor, terms, question, *, prior_sources=(), any_finding=False):
+        state["candidate_calls"].append((question, any_finding, prior_sources))
+        return state["candidates"]
+
+    def load(db, chat, actor, selected, *, compare_branch, compare_chat, stopped, cited_source=None):
+        result = {**selected, "record_id": selected.get("record_id") or ref["record_id"]}
+        state["loads"].append((result, compare_branch, compare_chat))
+        if cited_source:
+            state["cited_loads"].append(cited_source)
+        observation = ChatSource(id="source-1", kind=result["kind"], path="app.py", label="Saved finding",
+            finding_id=result["finding_id"], record_id=result["record_id"], revision=FINDING_SHA, branch="feature/search")
+        code = ChatSource(id="source-2", kind="code", path=observation.path, label="app.py at saved commit",
+            finding_id=result["finding_id"], record_id=result["record_id"], revision=FINDING_SHA, origin="github")
+        records = {observation.id: {**observation.model_dump(), "role": "observed_finding",
+                                    "observed": True, "source_status": "available"},
+                   code.id: {**code.model_dump(), "role": "finding_revision", "source": {"text": "old code"}}}
+        sources = [observation, code]
+        if compare_branch or compare_chat or (cited_source and not state.get("cited_unavailable")):
+            role = "current_finding_branch" if compare_branch else "chat_revision" if compare_chat else "cited_revision"
+            revision = state.get("branch_sha", BRANCH_SHA) if compare_branch else SHA if compare_chat else cited_source["revision"]
+            head = code.model_copy(update={"id": "source-3", "revision": revision})
+            records[observation.id]["comparison"] = {"role": role, "revision": head.revision, "source_status": "available"}
+            records[head.id] = {**head.model_dump(), "role": role, "source": {"text": "new code"}}
+            sources.append(head)
+        if state.get("missing"):
+            raise LookupError("Unavailable")
+        return records, sources
+
+    def check(db, chat, actor, selected, revision):
+        state["checks"].append((selected, revision))
+        assert revision == FINDING_SHA
+
+    monkeypatch.setattr(finding_context, "candidates", candidates)
+    monkeypatch.setattr(finding_context, "load", load)
+    monkeypatch.setattr(finding_context, "check", check)
+    monkeypatch.setattr(evidence, "collect", lambda *a, **k: pytest.fail("Searched chat revision for a finding"))
+    return path, {**body, "output": "auto"}, state, calls, ref
+
+
+def provider_context(calls):
+    return json.loads(next(item["content"] for item in calls[-1]["messages"] if item["role"] == "user"))
+
+
+def test_open_high_example_and_followup_stay_on_recorded_commit(finding_chat, client):
+    path, body, state, calls, ref = finding_chat
+    state.update(finding_intent="any", answer_only_code=True)
+    turn = submit(client, path, {**body, "question": "Show me an open high finding"})
+    jobs.execute_job(turn)
+    assert state["candidate_calls"][0][1] and state["loads"] == [(ref, False, False)]
+    answer = client.get(path).json()["turns"][0]
+    assert answer["finding"] == ref and {source["revision"] for source in answer["sources"]} == {FINDING_SHA}
+    assert set(answer["answer"]["citations"]) == {"source-1", "source-2"}
+    assert provider_context(calls)["revision"] == FINDING_SHA
+    assert provider_context(calls)["finding_context"] == ref
+    with transaction() as db:
+        assert db.get(Job, turn).payload["finding_scope"] == {"revision": FINDING_SHA, "revisions": [FINDING_SHA]}
+    assert state["checks"] and all(item == (ref, FINDING_SHA) for item in state["checks"])
+
+    state.update(finding_intent="none", route="conversation")
+    jobs.execute_job(submit(client, path, {**body, "request_id": str(uuid4()), "question": "How should I fix it?"}))
+    assert len(state["candidate_calls"]) == 1 and state["loads"][-1] == (ref, False, False)
+    assert provider_context(calls)["revision"] == FINDING_SHA
+
+
+@pytest.mark.parametrize(("intent", "question", "extra"), [
+    ("recorded", "Plan the remediation", None),
+    ("branch", "Show me the current code on that branch", BRANCH_SHA),
+    ("chat", "Use the chat revision", SHA),
+    ("branch", "Plan the remediation", None),
+])
+def test_linked_finding_plan_uses_explicit_revision_scope_only(finding_chat, client, intent, question, extra):
+    path, body, state, calls, ref = finding_chat
+    state["finding_intent"] = intent
+    jobs.execute_job(submit(client, path, {**body, "finding": ref, "question": question, "output": "plan"}))
+    answer = client.get(path).json()["turns"][0]
+    assert answer["status"] == "done", answer
+    assert FINDING_SHA in answer["answer"]["artifacts"][0]["content"]
+    assert state["loads"] == [(ref, extra == BRANCH_SHA, extra == SHA)]
+    data = provider_context(calls)
+    assert data["evidence_revisions"] == sorted({FINDING_SHA, extra} if extra else {FINDING_SHA})
+    assert not state["candidate_calls"]
+
+
+def test_finding_ambiguity_uses_real_choices_and_remembers_selected_run(finding_chat, client):
+    path, body, state, _, _ = finding_chat
+    state["finding_intent"] = "recorded"
+    jobs.execute_job(submit(client, path, {**body, "question": "Explain the finding about search"}))
+    chat = client.get(path).json()
+    clarification = chat["turns"][0]["answer"]["questions"][0]
+    assert len(clarification["options"]) == 2 and state["loads"] == []
+    answer = f"{clarification['prompt']}\n{clarification['options'][1]['label']}"
+    jobs.execute_job(submit(client, path, {**body, "request_id": str(uuid4()), "question": answer}))
+    assert state["loads"] == [({"kind": "review", "finding_id": "finding-2", "record_id": "run-2"}, False, False)]
+    assert len(state["candidate_calls"]) == 1
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_comparison_citation_resolves_its_saved_sha_after_branch_moves(finding_chat, client, unavailable):
+    path, body, state, calls, ref = finding_chat
+    state.update(finding_intent="branch", cite_comparison=True)
+    old = submit(client, path, {**body, "finding": ref, "question": "Compare with the current finding branch"})
+    jobs.execute_job(old)
+    assert provider_context(calls)["evidence_revisions"] == [FINDING_SHA, BRANCH_SHA]
+    state.update(finding_intent="recorded", branch_sha="d" * 40, cited_unavailable=unavailable)
+    job = submit(client, path, {**body, "request_id": str(uuid4()), "question": "Explain source-3"})
+    jobs.execute_job(job)
+    assert state["cited_loads"][0]["revision"] == BRANCH_SHA
+    assert state["cited_loads"][0]["turn_id"] == old and state["cited_loads"][0]["kind"] == "code"
+    reply = client.get(path).json()["turns"][1]
+    if unavailable:
+        assert BRANCH_SHA in reply["answer"]["message"] and FINDING_SHA in reply["answer"]["message"]
+        assert not reply["sources"] and reply["answer"]["questions"]
+    else:
+        data = provider_context(calls)
+        assert data["comparison"] == "cited" and data["evidence_revisions"] == [FINDING_SHA, BRANCH_SHA]
+        assert any(source["revision"] == BRANCH_SHA for source in reply["sources"])
+
+
+def test_model_cannot_choose_any_for_an_ambiguous_specific_finding(finding_chat, client):
+    path, body, state, _, _ = finding_chat
+    state["finding_intent"] = "any"
+    jobs.execute_job(submit(client, path, {**body, "question": "Explain the access check finding"}))
+    answer = client.get(path).json()["turns"][0]["answer"]
+    assert state["candidate_calls"][0][1] is False and not state["loads"]
+    assert len(answer["questions"][0]["options"]) == 2
+
+
+def test_legacy_finding_citation_resolves_by_record_and_path(finding_chat, client):
+    path, body, state, _, ref = finding_chat
+    state["route"] = "conversation"
+    old = submit(client, path, {**body, "question": "What is a work queue?"})
+    jobs.execute_job(old)
+    with transaction() as db:
+        db.get(RepositoryChatTurn, old).sources = [{"id": "source-2", "kind": "review", "label": "Old finding",
+            "path": "app.py", "record_id": "run-1", "revision": FINDING_SHA}]
+    jobs.execute_job(submit(client, path, {**body, "request_id": str(uuid4()), "question": "Explain source-2"}))
+    assert state["loads"] == [(ref, False, False)]
+    assert state["candidate_calls"][0][2][0]["record_id"] == "run-1"
+
+
+def test_missing_saved_finding_requests_clarification_without_other_revision(finding_chat, client):
+    path, body, state, calls, ref = finding_chat
+    state["missing"] = True
+    jobs.execute_job(submit(client, path, {**body, "finding": ref, "question": "Explain this finding"}))
+    answer = client.get(path).json()["turns"][0]
+    assert answer["status"] == "done"
+    assert "saved run" in answer["answer"]["message"]
+    assert not answer["sources"] and len(calls) == 1
+
+
+def test_finding_capability_question_explains_scope_without_fetching_findings(finding_chat, client):
+    path, body, state, calls, _ = finding_chat
+    state.update(route="conversation", conversation_answer="Yes. I use the saved finding commit and recorded branch.")
+    question = "Can I ask you for an open finding? Which branch will you use?"
+    jobs.execute_job(submit(client, path, {**body, "question": question}))
+    answer = client.get(path).json()["turns"][0]["answer"]
+    assert "recorded branch" in answer["message"] and not answer["citations"]
+    assert not state["loads"] and not state["candidate_calls"] and len(calls) == 1
+    assert "exact saved observation commit" in json.dumps(calls[0]["messages"])
+
+
+def test_chat_cancel_and_session_boundaries(chat_api, client):
+    path, body, _, calls = chat_api
+    assert client.post(path + "/turns", json=body, headers={"x-csrf-token": "wrong"}).status_code == 403
+    assert client.get(ROOT, headers={"Authorization": "Bearer other"}).status_code == 401
+    turn = submit(client, path, body)
+    assert client.post(f"{path}/turns/{turn}/cancel").json()["status"] == "cancelled"
+    jobs.execute_job(turn)
+    assert not calls
+    with transaction() as db:
+        db.get(Repository, 22).connection_id = None
+    assert client.post(path + "/turns", json={**body, "request_id": str(uuid4())}).status_code == 422
+
+
+def test_expired_chat_queue_releases_next_turn(chat_api, client, monkeypatch):
+    path, body, _, _ = chat_api
+    turn = submit(client, path, body)
+    with transaction() as db:
+        job = db.get(Job, turn)
+        job.payload = {**job.payload, "expires_at": 1}
+    monkeypatch.setattr(jobs.execute_job, "apply_async", lambda *args, **kwargs: pytest.fail("Expired job dispatched"))
+    jobs.dispatch()
+    assert client.get(path).json()["turns"][0]["status"] == "failed"
+    assert submit(client, path, {**body, "request_id": str(uuid4())}) != turn
+
+
+def test_diagram_references_existing_nodes():
+    with pytest.raises(ValueError, match="existing nodes"):
+        ChatDiagram(kind="diagram", title="Flow", nodes=["Read"], edges=[{"source": 0, "target": 1}])
+
+
+def test_graph_disable_while_github_is_checking_hides_saved_chat(chat_api, client, monkeypatch):
+    path, body, _, _ = chat_api
+    with transaction() as db:
+        db.add(CodeGraphRepository(repository_id=22, enabled=True, default_sha=SHA))
+    submit(client, path, body)
+
+    def changed(*args, **kwargs):
+        with transaction() as db:
+            db.get(CodeGraphRepository, 22).enabled = False
+        return {"id": 22}
+
+    monkeypatch.setattr(github, "authorize_repo", changed)
+    assert client.get(path).status_code == 404
+    assert client.get(ROOT).json() == []
+
+
+def test_file_policy_change_during_predispatch_check_withholds_evidence(chat_api, client, monkeypatch):
+    path, body, _, calls = chat_api
+    turn = submit(client, path, body)
+    checks = 0
+
+    def changed(*args, **kwargs):
+        nonlocal checks
+        checks += 1
+        if checks == 2:  # first worker read, then the permission check just before HTTP dispatch
+            with transaction() as db:
+                repo = db.get(Repository, 22)
+                repo.settings = {**repo.settings, "exclusions": "app.py"}
+        return {"id": 22}
+
+    monkeypatch.setattr(github, "authorize_repo", changed)
+    jobs.execute_job(turn)
+    assert checks == 2 and not calls
+    with transaction() as db:
+        assert db.get(Job, turn).status == "failed"

@@ -5,7 +5,7 @@ from sqlalchemy import select
 from code_mortis.core.db import now
 
 RETIRED_MESSAGE = "Subscription execution is retired. Ask an administrator to select a shared API connection in repository settings, then explicitly start new work."
-INFERENCE_JOBS = {"review", "assess_candidates", "verify_fixes", "summarize_review", "generate_summary", "generate_background", "security_scan", "test_connection"}
+INFERENCE_JOBS = {"review", "assess_candidates", "verify_fixes", "summarize_review", "generate_summary", "generate_background", "repository_chat", "security_scan", "test_connection"}
 
 
 def is_shared(connection) -> bool:
@@ -52,7 +52,7 @@ def retired_job(db, job) -> bool:
         snapshot = scan.config.get("connection", {}) if scan else None
     elif job.kind == "generate_summary":
         snapshot = payload.get("config", {}).get("connection", {})
-    elif job.kind == "generate_background":
+    elif job.kind in {"generate_background", "repository_chat"}:
         snapshot = payload.get("connection", {})
     else:
         return not is_shared(db.get(Connection, payload.get("connection_id")))

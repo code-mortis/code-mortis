@@ -23,7 +23,7 @@ def is_retired(config):
 def retired_job(db, job):
     if job.kind not in ENGINE_JOBS:
         return False
-    if job.kind == "generate_background":
+    if job.kind in {"generate_background", "repository_chat"}:
         return is_retired(job.payload)
     if job.kind == "generate_summary":
         return is_retired(job.payload.get("config", {}))

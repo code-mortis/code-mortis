@@ -131,4 +131,30 @@ def saved_credential_redactor(db, repository_ids=None):
     if repository_ids is not None:
         query = query.where(SecurityFinding.repository_id.in_(repository_ids))
     evidence = list(db.scalars(query))
-    return lambda text: clean_text(security_engine.redact_secrets(text, credentials, evidence))
+    # The engine validates the complete metadata before redacting any text.
+    longest_match = max((rule["match_bytes"] for rule in evidence
+                         if isinstance(rule, dict) and type(rule.get("match_bytes")) is int), default=0)
+
+    def redact(text):
+        return clean_text(security_engine.redact_secrets(text, credentials, evidence))
+
+    def preview_end(text):
+        # Historical scan matches are fingerprinted and can span whitespace. Keep enough
+        # lookahead to recognize the entire value before exposing its first character.
+        return min(max(0, len(text) - longest_match), credential_prefix_end(text, credentials))
+
+    redact.preview_end = preview_end
+    return redact
+
+
+def credential_prefix_end(text, credentials):
+    """End of text that cannot be the start of an incomplete known credential."""
+    end = len(text)
+    for value in filter(None, credentials):
+        start = text.find(value[0], max(0, len(text) - len(value) + 1))
+        while start >= 0:
+            if value.startswith(text[start:]):
+                end = min(end, start)
+                break
+            start = text.find(value[0], start + 1)
+    return end

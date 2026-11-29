@@ -324,6 +324,10 @@ def execute(kind: str, payload: dict):
         (security_issues.publish if kind == "security_issue_publish" else security_issues.sync)(payload["finding_id"])
     elif kind == "review":
         perform_review(payload["run_id"], payload["_claim"])
+    elif kind == "repository_chat":
+        from code_mortis.repository_chat.worker import perform
+
+        perform(payload["_job_id"], payload["_attempt"])
     elif kind == "generate_background":
         background.perform(payload["_job_id"], payload["_attempt"])
     elif kind == "publish":
@@ -465,7 +469,7 @@ def execute_job(job_id: str):
                 job.available_at, job.dispatched_at = now() + timedelta(seconds=10), None
                 return
         lease_seconds = ((job.payload.get("limits", {}).get("timeout_seconds", 900) or 300) + 60
-                         if job.kind == "generate_background" else 7200)
+                         if job.kind in {"generate_background", "repository_chat"} else 7200)
         if job.kind == "security_scan":
             lease_seconds = 360
         if job.kind in CODE_GRAPH_KINDS:
@@ -485,7 +489,7 @@ def execute_job(job_id: str):
         with transaction() as fresh:
             _pat_token = _pat.execution_context.set(_pat.job_provenance(fresh, job))
         execution = {**payload, "_claim": f"{job_id}:{attempt}", "_job_id": job_id, "_attempt": attempt}
-        execute(kind, execution if kind in {"review", "security_scan", "code_graph", "code_graph_refresh", "generate_background", "generate_summary", "test_connection", "uninstall_installation", *pipeline.KINDS} else payload)
+        execute(kind, execution if kind in {"review", "security_scan", "code_graph", "code_graph_refresh", "generate_background", "repository_chat", "generate_summary", "test_connection", "uninstall_installation", *pipeline.KINDS} else payload)
     except _pat.TransientAuthorizationError:
         # Temporary authorization outage, not revocation: requeue for retry
         # instead of failing the work as revoked.
@@ -502,6 +506,8 @@ def execute_job(job_id: str):
             if job.attempts != attempt or job.status != "running":
                 return
             waiting = exc.reason in {"busy", "unavailable"}
+            if kind == "repository_chat":
+                waiting = False
             if kind == "generate_background":
                 waiting = exc.reason == "busy" and now().timestamp() < payload["expires_at"]
             if kind == "generate_summary":
@@ -542,7 +548,7 @@ def execute_job(job_id: str):
             else "The server could not finish this operation. Ask the administrator to check the worker logs, then retry."
         )
         retryable = isinstance(exc, github.GitHubError) and exc.status in {403, 429, 500, 502, 503, 504}
-        retry = retry_summary or (retryable and attempt < 3 and kind not in {"code_graph", "generate_summary", *pipeline.KINDS})
+        retry = retry_summary or (retryable and attempt < 3 and kind not in {"code_graph", "generate_summary", "repository_chat", *pipeline.KINDS})
         with transaction() as db:
             job = db.scalar(select(Job).where(Job.id == job_id).with_for_update())
             if job.attempts != attempt or job.status != "running":
@@ -629,7 +635,7 @@ def job_queue(kind, payload=None):
         return "sync"
     if kind == "verify_fixes":
         return "verification"
-    if kind in {"summarize_review", "generate_summary"}:
+    if kind in {"summarize_review", "generate_summary", "repository_chat"}:
         return "summaries"
     if kind in {"review", "assess_candidates", "test_connection", "generate_background"}:
         return "reviews"
@@ -682,6 +688,13 @@ def dispatch():
             if job.kind == "generate_summary":
                 job.status, job.error, job.lease_until = "failed", "Summary generation was interrupted. Retry generation to start a new attempt.", None
                 pr_summary.fail_retry(db, job, job.error)
+                continue
+            if job.kind == "repository_chat":
+                from code_mortis.core.analysis import cancel_tasks_in_transaction
+
+                cancel_tasks_in_transaction(db, job.id)
+                job.status, job.lease_until = "failed", None
+                job.error = "The chat worker stopped. Usage may have been consumed. Send a new message to retry."
                 continue
             if job.kind == "generate_background" and (background.background_result_saved(job.payload) or job.payload.get("inference_started")):
                 job.status = "done" if background.background_result_saved(job.payload) else "failed"
@@ -750,6 +763,9 @@ def dispatch():
                 sync_capacity -= 1
             if job.kind == "generate_background" and now().timestamp() >= job.payload["expires_at"]:
                 job.status, job.error = "failed", "Background generation expired. Generate again to retry."
+                continue
+            if job.kind == "repository_chat" and now().timestamp() >= job.payload["expires_at"]:
+                job.status, job.error = "failed", "The queued chat request expired. Send the message again."
                 continue
             execute_job.apply_async(
                 args=[job.id], queue=queue

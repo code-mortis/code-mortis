@@ -7,7 +7,7 @@ from pydantic import Field, field_validator, model_validator
 
 from code_mortis.schemas.common import StrictModel
 
-Stage = Literal["analysis", "assessment", "verification", "summary", "security"]
+Stage = Literal["analysis", "assessment", "verification", "summary", "security", "chat"]
 
 
 class TaskSpec(StrictModel):
