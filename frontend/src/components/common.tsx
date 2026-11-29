@@ -1,6 +1,7 @@
 import { isValidElement, useId, useState, type ComponentProps, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { Link } from "react-router-dom";
 import { AlertCircle, ArrowUpRight, ChevronDown, Copy, LoaderCircle, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { Badge, badgeRadius } from "./ui/badge";
@@ -186,9 +187,15 @@ export function Field({
     </div>
   );
 }
-export function Markdown({ children, gfm = false }: { children: string; gfm?: boolean }) {
+export function Markdown({ children, gfm = false, links = true, citations, className }: {
+  children: string;
+  gfm?: boolean;
+  links?: boolean;
+  citations?: ReadonlyMap<string, string>;
+  className?: string;
+}) {
   return (
-    <div className="markdown text-sm">
+    <div className={cn("markdown text-sm", className)}>
       <ReactMarkdown
         skipHtml
         remarkPlugins={gfm ? [remarkGfm] : []}
@@ -200,11 +207,15 @@ export function Markdown({ children, gfm = false }: { children: string; gfm?: bo
             const language = children.props.className?.match(/\blanguage-([\w+-]+)/)?.[1];
             return <Code language={language}>{String(children.props.children ?? "")}</Code>;
           },
-          a: ({ href, children }) => (
-            href ? <a href={href} target="_blank" rel="noreferrer">
-              {children}
-            </a> : <>{children}</>
-          ),
+          a: ({ href, children }) => {
+            const citation = href ? citations?.get(href) : undefined;
+            if (citation) {
+              const className = "inline-flex rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[0.7rem] text-primary no-underline! hover:bg-accent";
+              return citation.startsWith("https://github.com/") ? <a href={citation} target="_blank" rel="noreferrer" className={className}>{children}</a>
+                : <Link to={citation} className={className}>{children}</Link>;
+            }
+            return links && href ? <a href={href} target="_blank" rel="noreferrer">{children}</a> : <>{children}</>;
+          },
         }}
       >
         {children}

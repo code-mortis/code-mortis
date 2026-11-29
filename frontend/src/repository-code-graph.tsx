@@ -48,11 +48,15 @@ function CodeGraphHeader({ actions }: { actions: ReactNode }) {
 
 export default function RepositoryCodeGraph({ admin }: { admin: boolean }) {
   const { repositoryId } = useParams<{ repositoryId: string }>();
+  const [params] = useSearchParams();
+  const revision = params.get("commit_sha");
+  const validRevision = revision === null || /^[a-f0-9]{40}$/.test(revision);
   const base = `/repositories/${repositoryId}/code-graph`;
   const scope = useId();
-  const overview = useGraphRead<GraphView>(scope, `${base}/view`);
+  const overview = useGraphRead<GraphView>(scope, !validRevision ? null
+    : revision ? `${base}/view?${new URLSearchParams({ commit_sha: revision })}` : `${base}/view`);
   const [attempt, setAttempt] = useState(0);
-  const snapshot = overview.error ? undefined : overview.data;
+  const snapshot = !overview.error && (!revision || overview.data?.commit_sha === revision) ? overview.data : undefined;
   const settings = admin && repositoryId ? <RepositorySettingsShortcut repositoryId={repositoryId} section="code-graph" /> : null;
   function refresh() {
     setAttempt((previous) => previous + 1);
@@ -63,10 +67,13 @@ export default function RepositoryCodeGraph({ admin }: { admin: boolean }) {
       ? <GraphWorkspace key={`${repositoryId}:${snapshot.snapshot_id}:${attempt}`} base={base} scope={scope} snapshot={snapshot} commit={snapshot.commit_sha} refresh={refresh} settings={settings} />
       : <>
         <CodeGraphHeader actions={settings} />
-        {overview.error ? <div className="mt-6 space-y-3"><ErrorNotice error={overview.error} /><Button onClick={refresh} variant="outline">Refresh graph</Button></div>
+        {!validRevision ? <Empty title="Graph link has an invalid revision" className="mt-6">
+          <Button asChild variant="outline"><Link to={base}>Open current graph</Link></Button>
+        </Empty> : overview.error ? <div className="mt-6 space-y-3"><ErrorNotice error={overview.error} /><Button onClick={refresh} variant="outline">Refresh graph</Button></div>
           : overview.isPending ? <Loading />
             : <div className="mt-6"><Empty title={snapshot?.status === "disabled" ? "Code graph is off" : "Code graph index unavailable"}>
-              <p>{snapshot?.status === "disabled" ? "Enable code graph to explore imports." : "Wait for a usable default branch index, then refresh."}</p>
+              <p>{snapshot?.status === "disabled" ? "Enable code graph to explore imports."
+                : revision ? "The selected revision is unavailable in the code graph." : "Wait for a usable default branch index, then refresh."}</p>
               {admin && snapshot?.status === "disabled"
                 ? <Button asChild variant="outline" className="mt-3"><Link to={`/repositories/${repositoryId}/settings?tab=code-graph`}>Repository settings</Link></Button>
                 : <Button variant="outline" className="mt-3" onClick={refresh} disabled={overview.isFetching}>Refresh graph</Button>}
@@ -80,8 +87,11 @@ export function RepositoryGraphFile() {
   const [params] = useSearchParams();
   const path = params.get("path");
   const commit = params.get("commit_sha");
+  const offset = params.get("start_byte") ?? "0";
+  const startByte = Number(offset);
   const validRepository = !!repositoryId && /^[1-9][0-9]*$/.test(repositoryId);
-  const valid = !!(validRepository && path && commit && /^[a-f0-9]{40}$/.test(commit));
+  const validOffset = /^[0-9]{1,7}$/.test(offset) && startByte <= 4 * 1024 * 1024;
+  const valid = !!(validRepository && path && commit && /^[a-f0-9]{40}$/.test(commit) && validOffset);
   return <>
     <PageTitle title={valid ? filename(path) : "Indexed file"}
       titleMeta={valid && <code className="text-xs text-muted-foreground" title={commit}>{commit.slice(0, 7)}</code>}
@@ -93,14 +103,19 @@ export function RepositoryGraphFile() {
       {valid && <p className="wrap-anywhere">{path}</p>}
     </PageTitle>
     {valid
-      ? <RepositoryGraphSource key={JSON.stringify([repositoryId, commit, path])} repositoryId={repositoryId} commit={commit} path={path} />
-      : <Empty title="File link is incomplete">Choose an indexed file from the repository graph.</Empty>}
+      ? <RepositoryGraphSource key={JSON.stringify([repositoryId, commit, path, startByte])} repositoryId={repositoryId} commit={commit} path={path} initialStart={startByte} />
+      : <Empty title={validOffset ? "File link is incomplete" : "File link has an invalid offset"}>Choose an indexed file from the repository graph.</Empty>}
   </>;
 }
 
-function RepositoryGraphSource({ repositoryId, commit, path }: { repositoryId: string; commit: string; path: string }) {
+function RepositoryGraphSource({ repositoryId, commit, path, initialStart }: {
+  repositoryId: string;
+  commit: string;
+  path: string;
+  initialStart: number;
+}) {
   const scope = useId();
-  const [page, setPage] = useState({ starts: [0], index: 0 });
+  const [page, setPage] = useState({ starts: [initialStart], index: 0 });
   const start = page.starts[page.index];
   const params = new URLSearchParams({ commit_sha: commit, path, start_byte: String(start) });
   const query = useGraphRead<Schema["GraphRead"]>(scope, "/repositories/" + repositoryId + "/code-graph/source?" + params);
@@ -123,7 +138,9 @@ function RepositoryGraphSource({ repositoryId, commit, path }: { repositoryId: s
         : source?.kind !== "source" ? <Empty title="Source unavailable">This file could not be read from the requested index.</Empty>
           : source.text ? <Code path={path} startLine={source.start_line} label="Indexed source">{source.text}</Code>
             : <Empty title="Empty file">This file has no content.</Empty>}
-    {(page.starts.length > 1 || next !== null) && <nav aria-label="Source pages" className="mt-4 flex flex-wrap gap-2">
+    {(page.starts[0] !== 0 || page.starts.length > 1 || next !== null) && <nav aria-label="Source pages" className="mt-4 flex flex-wrap gap-2">
+      {page.starts[0] !== 0 && <Button size="sm" variant="outline"
+        onClick={() => setPage({ starts: [0], index: 0 })}>First page</Button>}
       <Button size="sm" variant="outline" aria-disabled={page.index === 0} className="aria-disabled:opacity-50"
         onClick={() => { if (page.index > 0) setPage({ ...page, index: page.index - 1 }); }}>Previous page</Button>
       <Button size="sm" variant="outline" aria-disabled={next === null} className="aria-disabled:opacity-50"
