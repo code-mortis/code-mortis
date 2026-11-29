@@ -148,6 +148,32 @@ class Repository(Base):
     code_graph_limits: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'::json"))
 
 
+class RepositoryChat(Base):
+    __tablename__ = "repository_chats"
+    __table_args__ = (Index("ix_repository_chats_owner", "repository_id", "actor_id", "created_at"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    repository_id: Mapped[int] = mapped_column(ForeignKey("repositories.id", ondelete="CASCADE"))
+    actor_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    title: Mapped[str] = mapped_column(Text)
+    commit_sha: Mapped[str] = mapped_column(String(40))
+    graph_enabled: Mapped[bool] = mapped_column(Boolean)
+    policy_digest: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class RepositoryChatTurn(Base):
+    __tablename__ = "repository_chat_turns"
+    __table_args__ = (UniqueConstraint("chat_id", "request_id"),)
+    job_id: Mapped[str] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True)
+    chat_id: Mapped[str] = mapped_column(ForeignKey("repository_chats.id", ondelete="CASCADE"))
+    request_id: Mapped[str] = mapped_column(String(36))
+    question: Mapped[str] = mapped_column(Text)
+    output: Mapped[str] = mapped_column(String(10))
+    answer: Mapped[dict | None] = mapped_column(JSON)
+    sources: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
 class CustomReviewRule(Base):
     __tablename__ = "review_rules"
     __table_args__ = (

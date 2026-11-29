@@ -1,0 +1,123 @@
+"""Repository chat request, answer and artifact contracts."""
+
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import Field, StringConstraints, model_validator
+
+from code_mortis.schemas.common import StrictModel
+
+OutputKind = Literal["auto", "chart", "diagram", "plan", "file"]
+Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
+class ChatFindingRef(StrictModel):
+    kind: Literal["review", "scan"]
+    finding_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,36}$")
+    record_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,36}$")
+
+
+class ChatInput(StrictModel):
+    request_id: UUID
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=3000)]
+    output: OutputKind = "auto"
+    finding: ChatFindingRef | None = None
+
+
+class ChatDocument(StrictModel):
+    kind: Literal["plan", "file"]
+    filename: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,72}\.[A-Za-z0-9]{1,10}$")
+    content: str = Field(min_length=1, max_length=16000)
+
+
+class ChartPoint(StrictModel):
+    label: Label
+    value: float = Field(ge=-1e15, le=1e15, allow_inf_nan=False)
+
+
+class ChatChart(StrictModel):
+    kind: Literal["chart"]
+    title: Label
+    unit: Label
+    points: list[ChartPoint] = Field(min_length=1, max_length=24)
+
+
+class FlowEdge(StrictModel):
+    source: int = Field(ge=0, le=15)
+    target: int = Field(ge=0, le=15)
+
+
+class ChatDiagram(StrictModel):
+    kind: Literal["diagram"]
+    title: Label
+    nodes: list[Label] = Field(min_length=1, max_length=16)
+    edges: list[FlowEdge] = Field(max_length=32)
+
+    @model_validator(mode="after")
+    def valid_edges(self):
+        if any(max(edge.source, edge.target) >= len(self.nodes) for edge in self.edges):
+            raise ValueError("Diagram edges must refer to existing nodes.")
+        return self
+
+
+class ChatChoice(StrictModel):
+    label: Label
+    description: str = Field(min_length=1, max_length=400)
+
+
+class ChatQuestion(StrictModel):
+    prompt: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    options: list[ChatChoice] = Field(max_length=4)
+    recommended_index: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def valid_options(self):
+        if self.recommended_index is not None and self.recommended_index >= len(self.options):
+            raise ValueError("A recommendation must refer to an available choice.")
+        if len({option.label.casefold() for option in self.options}) != len(self.options):
+            raise ValueError("Each choice must have a distinct label.")
+        return self
+
+
+class ChatAnswer(StrictModel):
+    message: str = Field(min_length=1, max_length=12000)
+    citations: list[str] = Field(max_length=32)
+    artifacts: list[ChatDocument | ChatChart | ChatDiagram] = Field(max_length=4)
+    questions: list[ChatQuestion] = Field(default_factory=list, max_length=3)
+
+
+class ChatSource(StrictModel):
+    id: str
+    label: str
+    kind: Literal["code", "graph", "scan", "review", "context"]
+    path: str | None = None
+    revision: str | None = None
+    record_id: str | None = None
+    finding_id: str | None = None
+    branch: str | None = None
+    origin: Literal["graph", "github"] | None = None
+    line: int | None = None
+    start_byte: int | None = Field(default=None, ge=0)
+
+
+class ChatSummary(StrictModel):
+    id: str
+    title: str
+    commit_sha: str
+    created_at: datetime
+
+
+class ChatTurnOut(StrictModel):
+    id: str
+    question: str
+    output: OutputKind = "auto"
+    status: str
+    finding: ChatFindingRef | None = None
+    error: str | None
+    answer: ChatAnswer | None
+    sources: list[ChatSource]
+
+
+class ChatDetail(ChatSummary):
+    turns: list[ChatTurnOut]
