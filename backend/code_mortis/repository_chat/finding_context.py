@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 from urllib.parse import quote
 
 from sqlalchemy import Text, and_, case, cast, func, or_, select
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 
 from code_mortis.code_graph import retrieval, service, store
 from code_mortis.code_graph.explorer import source_redactor
@@ -32,6 +33,7 @@ from code_mortis.repository_chat.evidence import (
     allowed_path,
     clean,
     matches,
+    observation_revision,
     search_terms,
     severity,
     term_match,
@@ -87,14 +89,23 @@ def review_query(repository_id):
 def scan_query(repository_id):
     snapshot = SecurityOccurrence.snapshot
     data = snapshot["evidence"]
+    path = func.coalesce(snapshot["path"].as_string(), SecurityFinding.path)
+    line = data["start_line"].as_string()
+    # A Mortis finding can cite supporting files before its primary file. Fetch only the line.
+    primary_line = ('$[*] ? (@.revision == "current" && @.path == $path'
+                    ' && @.start_line.type() == "number" && @.start_line >= 1).start_line')
+    citation_line = func.jsonb_path_query_first(
+        cast(data["evidence"], JSONB), cast(primary_line, JSONPATH), func.jsonb_build_object("path", path),
+    )
     return (select(
         SecurityFinding.id.label("finding_id"), SecurityScan.id.label("record_id"), SecurityFinding.kind,
         SecurityFinding.state.label("current_status"), SecurityFinding.path.label("original_path"),
-        func.coalesce(snapshot["path"].as_string(), SecurityFinding.path).label("path"),
+        path.label("path"),
         func.coalesce(snapshot["title"].as_string(), SecurityFinding.title).label("title"),
         func.coalesce(snapshot["severity"].as_string(), SecurityFinding.severity).label("severity"),
         bounded(data["remediation"].as_string(), 12000).label("remediation"),
-        data["source_sha"].as_string().label("source_sha"), data["start_line"].as_string().label("line"),
+        data["source_sha"].as_string().label("source_sha"),
+        case((line.op("~")(r"^[1-9][0-9]{0,8}$"), line), else_=cast(citation_line, Text)).label("line"),
         snapshot["state"].as_string().label("recorded_state"), SecurityOccurrence.outcome,
         SecurityScan.head_sha, SecurityScan.branch, SecurityScan.status.label("run_status"), SecurityScan.created_at,
     ).select_from(SecurityOccurrence).join(SecurityFinding, SecurityFinding.id == SecurityOccurrence.finding_id)
@@ -105,8 +116,7 @@ def scan_query(repository_id):
 
 def metadata(kind, row, redact):
     observed = kind == "review" or row.outcome == "present"
-    revision = row.source_sha if row.source_sha is not None else row.head_sha
-    revision = revision if isinstance(revision, str) and SHA.fullmatch(revision) else None
+    revision = observation_revision(row.source_sha, row.head_sha)
     if kind == "review":
         branch = row.saved_branch
         branch_origin = "saved_review" if branch else None

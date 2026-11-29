@@ -68,6 +68,8 @@ ANSWER = BOUNDARY + (
     "Use artifacts for requested deliverables. For charts use supported numbers and label the unit and scope. "
     "For Mermaid or flowcharts use a diagram with zero-based node indices in edges. "
     "Files must have safe, simple filenames. Do not invent data to fill a requested artifact. "
+    "When a requested artifact cannot be produced, ask a clarifying question or give the concrete reason "
+    "in output_blocker. Otherwise set output_blocker to null. "
     "If there is a meaningful ambiguity that prevents a useful answer, return up to three direct questions "
     "in questions. Use 2–4 distinct options when that helps the user decide, describe the consequences, "
     "and give a zero-based recommended_index when justified. Use [] and null for a free-form question. "
@@ -90,8 +92,8 @@ PLAN = ANSWER + (
     "Only call a file existing when its exact path appears in the current code or graph record assigned to source_id. "
     "Use only verified symbols when describing current behavior. For a proposed new file, use change=new and null source_id. "
     "When exact files are unavailable, state that gap and describe what to inspect, with no guessed paths. "
-    "A plan request must return a structured plan, clarifying questions, or a plan_blocker with the concrete "
-    "evidence gap or out-of-scope request. Return null for plan_blocker unless it is blocking the plan. "
+    "A plan request must return a structured plan, clarifying questions, or an output_blocker with the concrete "
+    "evidence gap or out-of-scope request. "
     "Leave sections empty when they do not apply. Do not execute the plan."
 )
 FINDING_ANSWER = (
@@ -223,10 +225,6 @@ def validate_answer(value, context):
             "reason": "Use only evidence IDs from this turn. Include each inline citation in citations.",
             "available_ids": list(available),
         })
-    if context["output"] != "auto" and answer.artifacts and not any(
-        item.kind == context["output"] for item in answer.artifacts
-    ):
-        raise ResultValidationError("Incorrect artifact type.", {"reason": "Return the requested artifact type."})
     return answer.model_dump(mode="json")
 
 
@@ -237,7 +235,7 @@ def validate_reply(value, context, sources, turn_id, policy):
         raise ResultValidationError("Invalid answer or artifact.", {
             "reason": "Use the answer field limits and valid node indexes and question recommendations.",
         }) from None
-    plan_outcomes = sum((reply.plan is not None, bool(reply.questions), reply.plan_blocker is not None))
+    plan_outcomes = sum((reply.plan is not None, bool(reply.questions), reply.output_blocker is not None))
     if (plan_outcomes > 1 or context["planning"] and plan_outcomes != 1
             or any(item.kind == "plan" for item in reply.artifacts)):
         raise ResultValidationError("The plan response uses the wrong fields.", {
@@ -256,11 +254,17 @@ def validate_reply(value, context, sources, turn_id, policy):
             })
         reply.artifacts.insert(0, document)
         reply.citations = list(dict.fromkeys([*reply.citations, *sorted(citations)]))
-    if reply.plan_blocker is not None and reply.plan_blocker.detail not in reply.message:
-        reply.message += "\n\n" + reply.plan_blocker.detail
+    output = context["output"]
+    if (output != "auto" and not any(item.kind == output for item in reply.artifacts)
+            and (reply.artifacts or not (reply.questions or reply.output_blocker))):
+        raise ResultValidationError("The requested artifact is missing.", {
+            "reason": f"Return a {output} artifact, ask for clarification, or explain the reason in output_blocker.",
+        })
+    if reply.output_blocker is not None and reply.output_blocker.detail not in reply.message:
+        reply.message += "\n\n" + reply.output_blocker.detail
     if (anchor := context.get("finding_source_id")) and anchor not in reply.citations:
         reply.citations.append(anchor)
-    return validate_answer(reply.model_dump(mode="json", exclude={"plan", "plan_blocker"}), context)
+    return validate_answer(reply.model_dump(mode="json", exclude={"plan", "output_blocker"}), context)
 
 
 def validate_interaction(value, _):

@@ -370,17 +370,24 @@ def scan_observations(db, chat, scans, terms):
     return rows[:MAX_OBSERVATIONS], len(rows) > MAX_OBSERVATIONS
 
 
-def covered_paths(run):
+def completed_paths(run):
     if run.status not in {"completed", "partial"} or (items := validated_coverage(run.coverage)) is None:
         return set()
-    return set(items["selected"].values()).difference(items["failed"].values(), items["waived"].values())
+    return set(items["completed"].values()).difference(
+        items["reused"].values(), items["failed"].values(), items["waived"].values(),
+    )
+
+
+def observation_revision(source_sha, run_head):
+    revision = run_head if source_sha is None else source_sha
+    return revision if isinstance(revision, str) and re.fullmatch(r"[a-f0-9]{40}", revision) else None
 
 
 def add_observations(db, evidence, chat, reviews, scan_runs, review_rows, scan_rows, review_scope, scan_scope):
     review_sample, reviews_truncated = review_rows
     scan_sample, scans_truncated = scan_rows
     reference_reviews = {run.pr_id: run for run in sorted(reviews, key=lambda run: run.created_at)}
-    coverage_by_pr = {pr_id: covered_paths(run) for pr_id, run in reference_reviews.items()}
+    coverage_by_pr = {pr_id: completed_paths(run) for pr_id, run in reference_reviews.items()}
     reviewed = [(row, row.snapshot.get("path", row.path)) for row in review_sample
                 if isinstance(row.snapshot, dict) and review_scope(row.path)
                 and review_scope(row.snapshot.get("path", row.path))]
@@ -416,7 +423,7 @@ def add_observations(db, evidence, chat, reviews, scan_runs, review_rows, scan_r
         description = clean(evidence.redact, snapshot.get("content"), 1100)
         original = clean(evidence.redact, row.content, 550) if row.content != snapshot.get("content") else None
         evidence.add("review", f"Finding in PR #{row.number} · {path}", {
-            "finding_id": row.id, "current_status": row.status,
+            "run_revision": row.head_sha, "current_status": row.status,
             "observation_status": "observed",
             "reference_review_id": reference.id if reference else None,
             "reference_review_status": reference.status if reference else None,
@@ -424,7 +431,8 @@ def add_observations(db, evidence, chat, reviews, scan_runs, review_rows, scan_r
             "last_seen_review_id": row.last_seen_run_id, "run_status": row.run_status,
             "severity": severity(snapshot), "category": clean(evidence.redact, snapshot.get("category"), 100),
             "description": description, "original_description": original,
-        }, path=path, revision=row.head_sha, record_id=row.run_id, line=line)
+        }, path=path, revision=observation_revision(snapshot.get("source_sha"), row.head_sha),
+            record_id=row.run_id, finding_id=row.id, line=line)
     for row, path in unique_findings(scanned):
         snapshot = row.snapshot
         scan_evidence = snapshot.get("evidence")
@@ -435,14 +443,15 @@ def add_observations(db, evidence, chat, reviews, scan_runs, review_rows, scan_r
                    for key in ("package", "installed_version", "fixed_version", "rule_id")
                    if isinstance(scan_evidence.get(key), str)} if row.kind == "dependency" else {}
         evidence.add("scan", title or "Security finding", {
-            "finding_id": row.id, "finding_kind": clean(evidence.redact, row.kind, 40),
+            "run_revision": row.head_sha, "finding_kind": clean(evidence.redact, row.kind, 40),
             "recorded_state": clean(evidence.redact, snapshot.get("state"), 40),
             "current_state": row.state, "outcome": row.outcome, "scan_status": row.status,
             "first_scan_id": row.first_scan_id, "last_scan_id": row.last_scan_id,
             "severity": severity(snapshot), "remediation": "Revoke or rotate the exposed credential and remove it from the repository."
             if is_secret else clean(evidence.redact, scan_evidence.get("remediation"), 700),
             **package,
-        }, path=path, revision=row.head_sha, record_id=row.scan_id)
+        }, path=path, revision=observation_revision(scan_evidence.get("source_sha"), row.head_sha),
+            record_id=row.scan_id, finding_id=row.id)
 
 
 def unique_findings(observations):

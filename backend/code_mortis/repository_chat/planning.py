@@ -96,14 +96,14 @@ class FeaturePlan(StrictModel):
     assumptions: list[Note] = Field(max_length=6)
 
 
-class PlanBlocker(StrictModel):
+class OutputBlocker(StrictModel):
     kind: Literal["missing_repository_evidence", "unsupported_request"]
     detail: Note
 
 
 class AgentReply(ChatAnswer):
     plan: FeaturePlan | None
-    plan_blocker: PlanBlocker | None
+    output_blocker: OutputBlocker | None
 
 
 class Lookups(StrictModel):

@@ -10,7 +10,7 @@ from redis import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import and_, case, func, or_, select, update
 
-from code_mortis.core.analysis import fingerprint
+from code_mortis.core.analysis import cancel_tasks_in_transaction, fingerprint
 from code_mortis.core.config import settings
 from code_mortis.core.db import now, transaction
 from code_mortis.core.errors import ReviewStopped, RunnerBlocked
@@ -507,14 +507,16 @@ def execute_job(job_id: str):
                 return
             waiting = exc.reason in {"busy", "unavailable"}
             if kind == "repository_chat":
+                cancel_tasks_in_transaction(db, job.id)
                 waiting = False
+            else:
+                job.attempts -= 1
             if kind == "generate_background":
                 waiting = exc.reason == "busy" and now().timestamp() < payload["expires_at"]
             if kind == "generate_summary":
                 waiting = exc.reason == "busy"
             job.status, job.lease_until, job.dispatched_at = "queued" if waiting else "failed", None, None
             job.available_at, job.error = now() + timedelta(seconds=30), str(exc)
-            job.attempts -= 1
             if kind == "review":
                 run = db.get(ReviewRun, payload["run_id"])
                 if run and not run.cancel_requested:
@@ -557,6 +559,8 @@ def execute_job(job_id: str):
                 retry = False
             if kind == "generate_background" and isinstance(exc, background.GenerationError):
                 job.payload = {**job.payload, "diagnostics": exc.diagnostics}
+            if kind == "repository_chat":
+                cancel_tasks_in_transaction(db, job.id)
             job.status, job.error, job.lease_until = ("queued" if retry else "failed"), message[:2000], None
             delay = max(min(30 * 2**attempt, 300), getattr(exc, "retry_after", 0) or 0)
             job.available_at, job.dispatched_at = now() + timedelta(seconds=delay), None
@@ -690,8 +694,6 @@ def dispatch():
                 pr_summary.fail_retry(db, job, job.error)
                 continue
             if job.kind == "repository_chat":
-                from code_mortis.core.analysis import cancel_tasks_in_transaction
-
                 cancel_tasks_in_transaction(db, job.id)
                 job.status, job.lease_until = "failed", None
                 job.error = "The chat worker stopped. Usage may have been consumed. Send a new message to retry."

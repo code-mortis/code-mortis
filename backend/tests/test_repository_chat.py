@@ -1,6 +1,7 @@
 """Exercise the browser, durable worker and Mortis HTTP transport with synthetic evidence."""
 
 import json
+from datetime import timedelta
 from uuid import uuid4
 
 import httpx
@@ -10,11 +11,14 @@ from test_llm_http import result as wire_result
 
 from code_mortis import jobs
 from code_mortis.code_graph import service as graphs
-from code_mortis.core.db import transaction
+from code_mortis.core.db import now, transaction
 from code_mortis.integrations import github, llm
 from code_mortis.models import (
+    AnalysisAttempt,
     AnalysisBudget,
+    AnalysisTask,
     CodeGraphRepository,
+    InferenceAdmission,
     Job,
     Repository,
     RepositoryChat,
@@ -77,7 +81,7 @@ def chat_api(seed, github_stub, client, monkeypatch):
         context = json.loads(next(m["content"] for m in payload["messages"] if m["role"] == "user"))
         bad_citation = state["bad_citation"] or (state.get("correct_once") and "validation_feedback" not in context)
         output = {"message": "Start with app.py [source-1].", "citations": ["unknown" if bad_citation else "source-1"],
-                  "artifacts": [], "questions": [], "plan": None, "plan_blocker": None}
+                  "artifacts": [], "questions": [], "plan": None, "output_blocker": None}
         if "source_kinds" in context:
             mode = state.get("route", "plan" if state.get("auto_plan") else "repository")
             output = {"mode": mode, "terms": [] if mode == "conversation" else ["app.py"], "questions": [],
@@ -92,8 +96,10 @@ def chat_api(seed, github_stub, client, monkeypatch):
                             {"label": "Public", "description": "Anyone can search public repositories."}],
                 "recommended_index": 0}]
         elif state.get("blocker"):
-            output["plan_blocker"] = {"kind": "missing_repository_evidence",
-                                      "detail": "Index the repository before I can verify where to add the search route."}
+            output["output_blocker"] = {"kind": "missing_repository_evidence",
+                                        "detail": "Index the repository before I can verify where to add the search route."}
+        elif "validation_feedback" in context and "repair_artifact" in state:
+            output["artifacts"] = [state["repair_artifact"]]
         elif context["planning"] and not state.get("vague_plan"):
             output["plan"] = plan(state.get("plan_title", "Add search"))
             if "finding_context" in context:
@@ -229,6 +235,60 @@ def test_chat_repairs_a_bad_citation_once(chat_api, client):
     assert len(calls) == 3
     with transaction() as db:
         assert db.scalar(select(AnalysisBudget.charged_tokens)) == 36
+
+
+@pytest.mark.parametrize("artifact", [
+    {"kind": "file", "filename": "report.txt", "content": "Results"},
+    {"kind": "chart", "title": "Totals", "unit": "files", "points": [{"label": "Python", "value": 1}]},
+    {"kind": "diagram", "title": "Flow", "nodes": ["Start"], "edges": []},
+])
+def test_empty_artifact_reply_requires_repair(chat_api, client, artifact):
+    path, body, state, calls = chat_api
+    state["repair_artifact"] = artifact
+    jobs.execute_job(submit(client, path, {**body, "output": artifact["kind"]}))
+    turn = client.get(path).json()["turns"][0]
+    assert turn["status"] == "done" and turn["answer"]["artifacts"] == [artifact]
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("outcome", ["ask", "blocker"])
+def test_explicit_artifact_can_request_clarification_or_explain_a_blocker(chat_api, client, outcome):
+    path, body, state, calls = chat_api
+    state[outcome] = True
+    jobs.execute_job(submit(client, path, {**body, "output": "chart"}))
+    turn = client.get(path).json()["turns"][0]
+    assert turn["status"] == "done" and turn["answer"]["artifacts"] == []
+    assert len(calls) == 2
+    if outcome == "ask":
+        assert turn["answer"]["questions"]
+    else:
+        assert "Index the repository" in turn["answer"]["message"]
+
+
+@pytest.mark.parametrize("unknown", [True, False])
+def test_chat_settles_timed_out_attempt_and_preserves_prior_usage(chat_api, client, monkeypatch, unknown):
+    path, body, _, calls = chat_api
+    send = llm.send
+
+    async def timeout_on_answer(*args, **kwargs):
+        if not calls:
+            return await send(*args, **kwargs)
+        with transaction() as db:
+            expired = now() - timedelta(seconds=1)
+            db.scalar(select(AnalysisAttempt).where(AnalysisAttempt.status == "running")).lease_until = expired
+            db.scalar(select(InferenceAdmission).where(InferenceAdmission.status == "active")).lease_until = expired
+        raise llm.InferenceError("timeout", "Inference timed out.", consumption_unknown=unknown)
+
+    monkeypatch.setattr(llm, "send", timeout_on_answer)
+    jobs.execute_job(submit(client, path, body))
+    assert client.get(path).json()["turns"][0]["status"] == "failed"
+    with transaction() as db:
+        first, last = db.scalars(select(AnalysisAttempt).order_by(AnalysisAttempt.started_at)).all()
+        assert first.status == "completed" and first.usage_tokens == 12
+        assert last.usage_state == ("unknown" if unknown else "known")
+        assert last.usage_tokens == (None if unknown else 0)
+        assert last.finished_at and db.get(AnalysisTask, last.task_id).status == "cancelled"
+        assert db.scalar(select(AnalysisBudget.charged_tokens)) == 12 + (last.reserved_tokens if unknown else 0)
 
 
 @pytest.mark.parametrize(("question", "greeting"), [

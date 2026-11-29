@@ -26,13 +26,15 @@ from code_mortis.models import (
 DB = Annotated[Session, Depends(get_db)]
 
 
-def current_user(request: Request, db: DB) -> User:
-    # Session-only helper for direct callers (including MCP). Never accept a
-    # bearer credential here; PAT traffic authenticates through request_principal.
-    if request.headers.getlist("authorization"):
+def session_cookie(request: Request) -> str:
+    token = request.cookies.get("cm_session")
+    if request.headers.getlist("authorization") or not token:
         raise HTTPException(401, "Sign in with GitHub to continue.")
-    token = request.cookies.get("cm_session", "")
-    session = db.get(LoginSession, digest(token)) if token else None
+    return token
+
+
+def current_user(request: Request, db: DB) -> User:
+    session = db.get(LoginSession, digest(session_cookie(request)))
     if not session or session.expires_at.timestamp() <= now().timestamp():
         raise HTTPException(401, "Sign in with GitHub to continue.")
     user = db.get(User, session.user_id)

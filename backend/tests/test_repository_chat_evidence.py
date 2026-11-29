@@ -52,6 +52,7 @@ def test_evidence_uses_the_pinned_graph_and_matches_a_definition_far_into_a_file
     ("partial", "failed", "unknown"),
     ("running", "completed", "unknown"),
     ("partial", "completed", "not_observed"),
+    ("partial", "reused", "unknown"),
 ])
 def test_evidence_keeps_saved_revisions_outcomes_and_current_status_separate(seed, run_status, file_result, observation):
     selected = {"item_id": "a", "path": "api.py"}
@@ -90,7 +91,8 @@ def test_evidence_keeps_saved_revisions_outcomes_and_current_status_separate(see
         db.flush()
         db.add_all([
             Occurrence(run_id="old-run", finding_id="review-item", inline_line=2,
-                       snapshot={"path": "api.py", "content": "Retry finding provider-secret", "severity": "high"}),
+                       snapshot={"path": "api.py", "source_sha": "f" * 40,
+                                 "content": "Retry finding provider-secret", "severity": "high"}),
             Occurrence(run_id="old-run", finding_id="review-hidden",
                        snapshot={"path": "excluded.py", "content": "review-hidden-text", "severity": "critical"}),
             SecurityOccurrence(scan_id="scan", finding_id="scan-item", outcome="not_observed",
@@ -111,11 +113,15 @@ def test_evidence_keeps_saved_revisions_outcomes_and_current_status_separate(see
     graph_status = next(item for item in items.values() if item["kind"] == "graph")
     assert graph_status["status"] == "disabled"
     review = next(item for item in items.values() if item.get("finding_id") == "review-item")
-    assert review["revision"] == "a" * 40 and review["record_id"] == "old-run"
+    assert review["revision"] == "f" * 40 and review["run_revision"] == "a" * 40
+    saved_review = next(source for source in sources if source.id == review["id"])
+    assert (saved_review.revision, saved_review.record_id, saved_review.finding_id) == ("f" * 40, "old-run", "review-item")
     assert review["current_status"] == "open" and review["reference_review_observation"] == observation
     assert review["original_description"] == "Original retry finding"
     scan = next(item for item in items.values() if item.get("finding_id") == "scan-item")
     assert scan["revision"] == "b" * 40 and scan["record_id"] == "scan"
+    saved_scan = next(source for source in sources if source.id == scan["id"])
+    assert (saved_scan.record_id, saved_scan.finding_id) == ("scan", "scan-item")
     assert (scan["recorded_state"], scan["current_state"], scan["outcome"]) == ("accepted_risk", "open", "not_observed")
     dependency = next(item for item in items.values() if item.get("finding_id") == "dependency-item")
     assert dependency["package"] == "useful" and dependency["fixed_version"] == "2.0.1"
@@ -130,6 +136,15 @@ def test_evidence_keeps_saved_revisions_outcomes_and_current_status_separate(see
     serialized = json.dumps(items)
     for secret in ("provider-secret", "review-hidden-text", "scan-hidden-text", "raw scanner payload"):
         assert secret not in serialized
+
+
+@pytest.mark.parametrize("incomplete", ["reused", "failed", "waived"])
+def test_partial_file_coverage_cannot_establish_absence(incomplete):
+    first = {"item_id": "first", "path": "api.py"}
+    second = {"item_id": "second", "path": "api.py"}
+    coverage = {"selected": [first, second], "completed": [first], "failed": [], "reused": [], "waived": []}
+    coverage[incomplete].append(second)
+    assert evidence.completed_paths(SimpleNamespace(status="partial", coverage=coverage)) == set()
 
 
 def test_evidence_bounds_include_serialized_output():

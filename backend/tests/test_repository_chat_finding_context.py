@@ -3,6 +3,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import select
 from test_code_graph_workflow import graph as graph
 from test_code_graph_workflow import run
 
@@ -145,6 +146,26 @@ def test_not_observed_verification_never_reads_a_source_and_other_repositories_a
     assert finding["source_status"] == "not_observed" and len(records) == 1
     assert not calls
     assert [(item["finding_id"], item["record_id"]) for item in selections] == [(SCAN_ID, "saved-scan")]
+
+
+def test_code_scan_excerpt_uses_the_saved_citation_for_its_path_and_revision(seed, monkeypatch):
+    raw = b"# earlier line\n" * 99 + b"value = queue.pop()\n"
+    github_files(monkeypatch, {OBSERVED: raw})
+    with transaction() as db:
+        saved_scans(db)
+        occurrence = db.scalar(select(SecurityOccurrence).where(
+            SecurityOccurrence.scan_id == "saved-scan", SecurityOccurrence.finding_id == SCAN_ID))
+        path = occurrence.snapshot["path"]
+        citations = [{"revision": rev, "path": file, "start_line": line, "end_line": line, "quote": quote}
+                     for rev, file, line, quote in (("current", "other.py", 2, "other"),
+                         ("original", path, 1, "# earlier line"), ("current", path, 100, "value = queue.pop()"))]
+        occurrence.snapshot = {**occurrence.snapshot, "evidence": {"source_sha": OBSERVED, "evidence": citations}}
+        db.flush()
+        records, sources = finding_context.load(db, chat(), db.get(User, 7), {"kind": "scan", "finding_id": SCAN_ID})
+    finding, source = sources
+    assert finding.line == source.line == 100
+    assert source.revision == OBSERVED
+    assert "value = queue.pop()" in records[source.id]["source"]["text"]
 
 
 def test_candidate_supports_legacy_links_and_cross_repository_references_stay_hidden(seed):

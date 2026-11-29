@@ -1,9 +1,9 @@
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
-from code_mortis.api.dependencies import DB, SESSION_USER
+from code_mortis.api.dependencies import DB, SESSION_USER, session_cookie
 from code_mortis.core import analysis
 from code_mortis.models import Job, RepositoryChat, RepositoryChatTurn
 from code_mortis.repository_chat import live, service
@@ -12,7 +12,7 @@ from code_mortis.schemas.repository_chat import ChatDetail, ChatInput, ChatSumma
 router = APIRouter(prefix="/repositories/{repository_id}/chats")
 
 
-@router.get("/{chat_id}/turns/{turn_id}/events", response_class=StreamingResponse,
+@router.get("/{chat_id}/turns/{turn_id}/events", response_class=StreamingResponse, dependencies=[Depends(session_cookie)],
             responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}})
 def turn_events(repository_id: int, chat_id: UUID, turn_id: UUID, request: Request):
     # snapshot authenticates the browser session in a short transaction. An open

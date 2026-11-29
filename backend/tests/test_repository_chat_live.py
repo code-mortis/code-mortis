@@ -1,6 +1,7 @@
 import asyncio
 import json
 import struct
+from threading import Event
 from types import SimpleNamespace
 from uuid import uuid4
 from zlib import crc32
@@ -160,9 +161,15 @@ def test_bedrock_stream_emits_text_before_the_final_packet():
                                          "stopReason": "end_turn", "usage": {"inputTokens": 3, "outputTokens": 2, "totalTokens": 5}}
 
 
-def test_bedrock_truncated_stream_keeps_usage_unknown():
+@pytest.mark.parametrize("tail", [
+    event("messageStop", {"stopReason": "end_turn"})[:-2],
+    event("messageStop", {"stopReason": "end_turn"}),
+    event("messageStop", {"stopReason": "end_turn"}) + event("metadata", {}),
+    event("messageStop", {"stopReason": "end_turn"}) + event("metadata", {"usage": {"outputTokens": 2}}),
+])
+def test_bedrock_truncated_stream_keeps_usage_unknown(tail):
     async def call():
-        partial = event("messageStart", {"role": "assistant"}) + event("messageStop", {"stopReason": "end_turn"})[:-2]
+        partial = event("messageStart", {"role": "assistant"}) + tail
         async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(
             200, content=partial, headers={"content-type": "application/vnd.amazon.eventstream"}))) as client:
             adapter = chat_bedrock.ConverseStreamClient(client, "", lambda _: None)
@@ -171,6 +178,34 @@ def test_bedrock_truncated_stream_keeps_usage_unknown():
     with pytest.raises(llm_http.InferenceError) as failed:
         asyncio.run(call())
     assert failed.value.consumption_unknown and not failed.value.retryable
+
+
+def test_bedrock_signing_timeout_is_unspent(monkeypatch):
+    started, release = Event(), Event()
+    sign = chat_bedrock.stream_request
+
+    def slow_sign(*args):
+        started.set()
+        assert release.wait(5)
+        return sign(*args)
+
+    monkeypatch.setattr(chat_bedrock, "stream_request", slow_sign)
+    monkeypatch.setattr(chat_bedrock.llm_bedrock, "safe_endpoint", lambda url: url)
+    connection = {"kind": "api", "protocol": "anthropic-bedrock", "model": "selected-id",
+                  "base_url": "https://example.com", "options": {"aws_region": "us-east-1"}}
+    request = Request(messages=[Message(role="user", content="Test signing")], max_output_tokens=128)
+
+    async def call():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: pytest.fail("Unexpected HTTP send"))) as client:
+            try:
+                await chat_bedrock.send(connection, {"api_key": "fixture"}, llm._engine_request(request),
+                    client=llm._EngineClient(client), on_text=lambda _: None, stopped=lambda: False, timeout=0.5)
+            finally:
+                release.set()
+
+    with pytest.raises(llm_http.InferenceError) as failed:
+        asyncio.run(call())
+    assert started.is_set() and failed.value.code == "timeout" and not failed.value.consumption_unknown
 
 
 def test_bedrock_stream_signs_the_final_path(monkeypatch):

@@ -47,7 +47,7 @@ def stream_request(request, profile):
 async def assemble(response, on_text):
     buffer = EventStreamBuffer()
     size = consumed = 0
-    message_started = metadata_received = False
+    message_started = False
     stop_reason, usage, content = None, None, ""
     async for chunk in response.aiter_bytes():
         size += len(chunk)
@@ -79,12 +79,14 @@ async def assemble(response, on_text):
                 stop_reason = data["stopReason"]
                 if not isinstance(stop_reason, str) or not stop_reason:
                     raise ValueError("Invalid Bedrock stop reason")
-            elif event == "metadata" and stop_reason and not metadata_received:
-                metadata_received = True
+            elif event == "metadata" and stop_reason and usage is None:
                 usage = data.get("usage")
+                if not isinstance(usage, dict) or any(type(usage.get(key)) is not int or usage[key] < 0
+                                                      for key in ("inputTokens", "outputTokens", "totalTokens")):
+                    raise ValueError("Invalid Bedrock stream usage")
             else:
                 raise ValueError("Unexpected Bedrock event")
-    if not stop_reason or consumed != size:
+    if usage is None or consumed != size:
         raise ValueError("Incomplete Bedrock response")
     return {"output": {"message": {"role": "assistant", "content": [{"text": content}]}},
             "stopReason": stop_reason, "usage": usage}
@@ -119,4 +121,14 @@ class ConverseStreamClient:
 
 async def send(connection, credentials, request, *, client, on_text, stopped, timeout):
     transport = ConverseStreamClient(client, connection.get("options", {}).get("aws_profile"), on_text)
-    return await gateway.send(connection, credentials, request, client=transport, stopped=stopped, timeout=timeout)
+    try:
+        return await gateway.send(connection, credentials, request, client=transport, stopped=stopped, timeout=timeout)
+    except llm_http.InferenceError as exc:
+        if not client.dispatched:
+            exc.consumption_unknown = False
+        raise
+    except TimeoutError as exc:
+        if client.dispatched:
+            raise
+        raise llm_http.InferenceError("timeout", "The Bedrock deadline expired before dispatch.",
+                                      consumption_unknown=False) from exc
