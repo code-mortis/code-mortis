@@ -1,0 +1,322 @@
+"""Bounded plan research and an evidence-checked Markdown artifact."""
+
+import json
+import re
+import unicodedata
+from collections.abc import Mapping
+from typing import Annotated, Literal
+
+from pydantic import Field, StringConstraints
+
+from code_mortis.core import file_policy
+from code_mortis.reviews.verification import ResultValidationError
+from code_mortis.schemas.code_graph import RepositoryPath
+from code_mortis.schemas.common import StrictModel
+from code_mortis.schemas.repository_chat import ChatAnswer, ChatDocument, ChatQuestion, ChatSource, Label
+
+EXPLICIT_PLAN = re.compile(
+    r"(?:^\W*(?:plan|roadmap)\b|"
+    r"\b(?:write|create|draft|design|make|prepare|build|give me|need|want|revise|update|refine)\b.{0,35}"
+    r"\b(?:plan|roadmap)\b|"
+    r"\b(?:implementation plan|feature plan|planifica(?:r)?|planificaci[oó]n|hoja de ruta|diseña un plan)\b)",
+    re.IGNORECASE,
+)
+EXISTING_PLAN = re.compile(r"(?<![\w./-])([A-Za-z0-9][A-Za-z0-9_-]{0,72}\.md)(?![\w./-])", re.IGNORECASE)
+VERSIONED_PLAN = re.compile(r"-[a-f0-9]{8}\.md$", re.IGNORECASE)
+EDIT_PLAN = re.compile(
+    r"\b(?:revise|update|refine|extend|shorten|continue|amend|rewrite|"
+    r"revisa|actualiza|ampl[ií]a|contin[uú]a)\b", re.IGNORECASE,
+)
+REVISIT_PLAN = re.compile(
+    r"\b(?:revise|update|refine|extend|shorten|continue|amend|review|rewrite|explain|"
+    r"revisa|actualiza|ampl[ií]a|contin[uú]a|explica)\b.{0,80}\bplan\b",
+    re.IGNORECASE | re.DOTALL,
+)
+MAX_PLAN_EVIDENCE_BYTES = 48_000
+Paragraph = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=450)]
+Note = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
+SourceID = Annotated[str, StringConstraints(pattern=r"^source-[1-9][0-9]*$")]
+LookupTerms = list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]]
+
+SOCIAL_REPLIES = (
+    ({"hi", "hello", "hey", "hey there", "hello there", "hi there", "hiya", "good morning", "good evening",
+      "good afternoon", "how are you", "how is it going", "hi how are you", "hello how are you"},
+     "Hi! What would you like to explore?"),
+    ({"hola", "buenas", "qué tal", "que tal", "hola qué tal", "hola que tal", "hola cómo estás", "hola como estas",
+      "buenos días", "buenos dias", "buenas tardes", "buenas noches", "cómo estás", "como estas"},
+     "¡Hola! ¿Qué te gustaría explorar?"),
+    ({"thanks", "thank you", "thank you so much", "thanks a lot", "many thanks", "much appreciated"},
+     "You're welcome!"),
+    ({"gracias", "muchas gracias", "mil gracias", "gracias por tu ayuda"},
+     "¡De nada!"),
+    ({"help", "help me", "what can you do", "what can i ask", "what can you help me with", "how can you help"},
+     "I can explain code and findings, trace how a feature works, and help you plan changes. "
+     "I can also save charts, Mermaid diagrams, plans, and files in this chat. What are you working on?"),
+    ({"ayuda", "ayúdame", "ayudame", "qué puedes hacer", "que puedes hacer", "qué te puedo preguntar",
+      "que te puedo preguntar", "cómo puedes ayudar", "como puedes ayudar", "en qué puedes ayudarme"},
+     "Puedo explicar el código y los hallazgos, seguir el flujo de una función y ayudarte a planificar cambios. "
+     "También puedo guardar gráficos, diagramas Mermaid, planes y archivos en este chat. ¿En qué estás trabajando?"),
+)
+
+
+class PlanObservation(StrictModel):
+    summary: Note
+    citations: list[SourceID] = Field(min_length=1, max_length=4)
+
+
+class PlanFile(StrictModel):
+    path: RepositoryPath
+    change: Literal["existing", "new"]
+    symbol: Note | None = Field(description="Existing symbol present in the cited code. Describe proposed symbols in the step action.")
+    source_id: SourceID | None
+
+
+class PlanStep(StrictModel):
+    title: Label
+    action: Paragraph
+    files: list[PlanFile] = Field(max_length=4)
+
+
+class PlanCheck(StrictModel):
+    check: Note
+    expected: Note
+
+
+class FeaturePlan(StrictModel):
+    title: Label
+    goal: Paragraph
+    out_of_scope: list[Note] = Field(max_length=5)
+    current_behavior: list[PlanObservation] = Field(min_length=1, max_length=5)
+    decisions: list[Note] = Field(min_length=1, max_length=6)
+    interfaces: list[Note] = Field(max_length=6)
+    steps: list[PlanStep] = Field(min_length=1, max_length=8)
+    rollout: list[Note] = Field(max_length=6)
+    verification: list[PlanCheck] = Field(min_length=1, max_length=8)
+    acceptance: list[Note] = Field(min_length=1, max_length=6)
+    assumptions: list[Note] = Field(max_length=6)
+
+
+class PlanBlocker(StrictModel):
+    kind: Literal["missing_repository_evidence", "unsupported_request"]
+    detail: Note
+
+
+class AgentReply(ChatAnswer):
+    plan: FeaturePlan | None
+    plan_blocker: PlanBlocker | None
+
+
+class Lookups(StrictModel):
+    terms: LookupTerms = Field(max_length=4)
+
+
+class Interaction(StrictModel):
+    mode: Literal["conversation", "repository", "plan"]
+    finding_intent: Literal["none", "recorded", "any", "chat", "branch"] = "none"
+    finding_followup: bool = False
+    message: str = Field(max_length=1800)
+    questions: list[ChatQuestion] = Field(max_length=3)
+    terms: LookupTerms = Field(max_length=4)
+
+
+def social_reply(output, question):
+    if output != "auto":
+        return None
+    normalized = unicodedata.normalize("NFKC", question).casefold()
+    words = " ".join(re.findall(r"[^\W_]+", normalized))
+    for phrases, reply in SOCIAL_REPLIES:
+        if words in phrases:
+            return ChatAnswer(message=reply, citations=[], artifacts=[])
+    return None
+
+
+def named_plans(question):
+    return EXISTING_PLAN.findall(question)
+
+
+def wants_plan(output, question, history, *, saved_plan=None):
+    if output == "plan":
+        return True
+    if output != "auto":
+        return False
+    if EXPLICIT_PLAN.search(question):
+        return True
+    if EDIT_PLAN.search(question) and (saved_plan or any(VERSIONED_PLAN.search(name) for name in named_plans(question))):
+        return True
+    latest = history[-1] if history else {}
+    return bool(latest.get("questions") and latest.get("planning"))
+
+
+def retrieval_question(question, history, saved_plan=None):
+    related = []
+    for turn in reversed(history):
+        if not turn["planning"] or not turn["questions"]:
+            break
+        related.append(turn["question"][:700])
+    targets = []
+    if saved_plan:
+        targets = re.findall(r"^   - Update (`+)([^\r\n]+?)\1", saved_plan["content"], re.MULTILINE)
+    paths = [code_span(path.strip()) for _, path in targets[:4]]
+    return "\n".join([question[:1800], *paths, *reversed(related)])[:3600]
+
+
+def research_view(records):
+    """Give the second lookup enough context to identify gaps in the first pass."""
+    keys = ("kind", "path", "definitions", "imports", "status", "scope")
+    view = {}
+    for identity, record in records.items():
+        if not isinstance(record, Mapping) or record.get("kind") not in {"code", "graph", "context"}:
+            continue
+        excerpt = record.get("source") or {}
+        view[identity] = {key: record[key] for key in keys if key in record}
+        if excerpt.get("text"):
+            view[identity]["excerpt"] = excerpt["text"][:550]
+    return view
+
+
+def merge_evidence(first, extra):
+    sources = []
+    records = {}
+    seen = set()
+    remaining = MAX_PLAN_EVIDENCE_BYTES
+    # Prioritize exact code excerpts from both rounds before ancillary saved observations.
+    pairs = [(available, source) for available, refs in (first, extra) for source in refs]
+    pairs.sort(key=lambda item: -1 if item[1].kind in {"review", "scan"} and item[1].finding_id
+               else {"context": 0, "code": 1, "graph": 2}.get(item[1].kind, 3))
+    for available, source in pairs:
+        original = available[source.id]
+        value = dict(original) if isinstance(original, Mapping) else {"summary": original}
+        value.pop("id", None)
+        signature = json.dumps(value, ensure_ascii=False, sort_keys=True)
+        if signature in seen:
+            continue
+        identity = f"source-{len(sources) + 1}"
+        value["id"] = identity
+        cost = len(json.dumps({identity: value}, ensure_ascii=False).encode()) + 2
+        if cost > remaining:
+            continue
+        seen.add(signature)
+        remaining -= cost
+        records[identity] = value
+        sources.append(source.model_copy(update={"id": identity}))
+        if len(sources) == 32:
+            break
+    return records, sources
+
+
+def paths_in(record):
+    if not isinstance(record, Mapping):
+        return set()
+    if record.get("kind") == "code":
+        return {record.get("path")}
+    if record.get("kind") == "graph":
+        return {edge[name] for edge in record.get("imports", ()) for name in ("from", "to") if name in edge}
+    return set()
+
+
+def one_line(value):
+    return " ".join(value.split())
+
+
+def code_span(value):
+    boundary = "`" * (1 + max((len(group) for group in re.findall(r"`+", value)), default=0))
+    return f"{boundary} {value} {boundary}" if "`" in value else f"{boundary}{value}{boundary}"
+
+
+def draft(plan, records, available_sources: list[ChatSource], revision, identity, policy=None):
+    """Render a portable implementation plan and return its actual citations."""
+    cited = {source for row in plan.current_behavior for source in row.citations}
+    if not cited <= records.keys():
+        raise ResultValidationError("Plan references unknown evidence.", {
+            "reason": "Use source IDs from this turn for current behavior and existing files.",
+            "available_ids": list(records),
+        })
+    known_paths = set().union(*(paths_in(record) for record in records.values()))
+    for step in plan.steps:
+        for file in step.files:
+            # Existing paths require a matching graph or code record from this retrieval.
+            if file.change == "existing":
+                reference = records.get(file.source_id)
+                matching = file.path in paths_in(reference)
+                if not matching:
+                    raise ResultValidationError("An existing file has no matching evidence.", {
+                        "reason": "Cite code or graph evidence that contains the exact repository-relative path. "
+                                  "If it was not retrieved, describe the module without guessing its file path.",
+                        "path": file.path,
+                    })
+                if file.symbol and not verified_symbol(reference, file.symbol):
+                    raise ResultValidationError("An existing symbol has no matching evidence.", {
+                        "reason": "Use a symbol from the cited code or null. Describe proposed symbols in the step action.",
+                        "path": file.path,
+                    })
+                cited.add(file.source_id)
+            elif (file.source_id is not None or file.symbol is not None or file.path in known_paths
+                  or file_policy.excluded(file.path, policy)):
+                raise ResultValidationError("A proposed file is unavailable or already exists.", {
+                    "reason": "Use an allowed proposed path and set its source_id to null. "
+                              "For a file already in the evidence, use change=existing.",
+                    "path": file.path,
+                })
+
+    def section(title, lines):
+        return [f"## {title}", "", *lines, ""] if lines else []
+
+    def bullets(title, values):
+        return section(title, [f"- {one_line(value)}" for value in values])
+
+    def refs(values):
+        return " ".join(f"[{value}]" for value in dict.fromkeys(values))
+
+    steps = []
+    for position, step in enumerate(plan.steps, 1):
+        steps.append(f"{position}. **{one_line(step.title)}**. {one_line(step.action)}")
+        for file in step.files:
+            tag = "Update" if file.change == "existing" else "Add (proposed)"
+            symbol = f" in {code_span(one_line(file.symbol))}" if file.symbol else ""
+            citation = f" [{file.source_id}]" if file.source_id else ""
+            steps.append(f"   - {tag} {code_span(file.path)}{symbol}{citation}")
+
+    source_lines = []
+    for source in available_sources:
+        if source.id in cited:
+            label = code_span(source.path) if source.path else one_line(source.label)
+            line = f", line {source.line}" if source.line else ""
+            at = f" @ {code_span(source.revision)}" if source.revision else ""
+            source_lines.append(f"- [{source.id}] {label}{line}{at}")
+
+    content = "\n".join([
+        f"# {one_line(plan.title)}", "",
+        f"Repository revision {code_span(revision)}", "",
+        *section("Goal", [one_line(plan.goal)]),
+        *bullets("Out of scope", plan.out_of_scope),
+        *section("Current implementation", [
+            f"- {one_line(row.summary)} {refs(row.citations)}" for row in plan.current_behavior
+        ]),
+        *bullets("Decisions", plan.decisions),
+        *bullets("Interfaces and contracts", plan.interfaces),
+        *section("Implementation", steps),
+        *bullets("Migration and rollout", plan.rollout),
+        *section("Validation", [
+            f"- {one_line(row.check)}. Expected result: {one_line(row.expected)}"
+            for row in plan.verification
+        ]),
+        *bullets("Acceptance criteria", plan.acceptance),
+        *bullets("Assumptions", plan.assumptions),
+        *section("Evidence", source_lines),
+    ])
+    if len(content) > 16000:
+        raise ResultValidationError("The implementation plan is too long.", {
+            "reason": "Shorten the plan under 16,000 characters while keeping steps, tests and citations.",
+        })
+    normalized = unicodedata.normalize("NFKD", plan.title).encode("ascii", "ignore").decode().lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", normalized).strip("-")[:56].rstrip("-") or "feature"
+    # Each turn produces a stable filename so old versions remain directly addressable.
+    filename = f"{slug}-{identity.split('-')[0]}.md"
+    return ChatDocument(kind="plan", filename=filename, content=content), cited
+
+
+def verified_symbol(record, symbol):
+    if any(definition.get("name") == symbol for definition in record.get("definitions", ())):
+        return True
+    snippet = (record.get("source") or {}).get("text", "")
+    return bool(re.search(rf"(?<!\w){re.escape(symbol)}(?!\w)", snippet))
