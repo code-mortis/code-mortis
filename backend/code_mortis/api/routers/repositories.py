@@ -193,6 +193,18 @@ def update_repository(repository_id: int, body: RepositoryInput, db: DB, user: A
     old_policy = store.policy(repo)
     if body.code_graph_limits is not None:
         repo.code_graph_limits = body.code_graph_limits.model_dump()
+    if body.chat_settings is not None:
+        graphs.browser_only()
+        if body.chat_settings.connection_id:
+            chat_connection = db.scalar(select(Connection).where(Connection.id == body.chat_settings.connection_id)
+                                        .with_for_update())
+            if not chat_connection or chat_connection.kind != "api":
+                raise HTTPException(422, "Choose an existing shared API connection for chat.")
+        repo.chat_settings = {**repo.chat_settings, **body.chat_settings.model_dump(exclude_unset=True)}
+        if body.chat_settings.enabled is False:
+            from code_mortis.repository_chat.service import cancel_active_turns
+
+            cancel_active_turns(db, repo.id)
     if body.scan_settings is not None:
         repo.scan_settings = {**repo.scan_settings, **body.scan_settings.model_dump(exclude_unset=True)}
     repo.enabled, repo.connection_id, repo.settings = (

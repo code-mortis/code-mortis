@@ -67,7 +67,7 @@ async def assemble(response, on_text):
             elif event == "contentBlockDelta" and message_started and not stop_reason:
                 delta = data["delta"]
                 if "text" in delta:
-                    if not isinstance(delta["text"], str) or len(content) + len(delta["text"]) > 160000:
+                    if not isinstance(delta["text"], str):
                         raise ValueError("Invalid Bedrock text delta")
                     content += delta["text"]
                     await asyncio.to_thread(on_text, content)

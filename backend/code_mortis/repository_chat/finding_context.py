@@ -42,7 +42,6 @@ from code_mortis.schemas.code_graph import CodeGraphLimits, blob_sha
 
 MAX_CANDIDATES = 6
 MAX_QUERY_ROWS = 24
-MAX_REMOTE_FILE = 512 * 1024
 SHA = re.compile(r"[a-f0-9]{40}")
 UUIDS = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
 OPEN = re.compile(r"\b(?:open|abiert[oa]s?|en estado abierto)\b", re.I)
@@ -158,7 +157,7 @@ def previous_refs(prior_sources):
     return values
 
 
-def candidates(db, chat, actor, terms, question, prior_sources=(), *, any_finding=False):
+def candidates(db, chat, actor, terms, question, prior_sources=(), *, any_finding=False, max_findings=None):
     repo, actor, _ = service.local_access(db, chat.repository_id, actor.id, enabled=False, initiator=False)
     redact = source_redactor(db, actor, repo)
     prior = previous_refs(prior_sources)
@@ -195,7 +194,7 @@ def candidates(db, chat, actor, terms, question, prior_sources=(), *, any_findin
             ranked = ranked.where(or_(rows.c.current_status == "open", exact_record, exact_finding))
         if severities:
             ranked = ranked.where(or_(rows.c.severity.in_(severities), exact_record, exact_finding))
-        for row in db.execute(ranked.limit(MAX_QUERY_ROWS)):
+        for row in db.execute(ranked.limit(min(MAX_QUERY_ROWS, max_findings) if max_findings else MAX_QUERY_ROWS)):
             if not in_scope(repo, row, redact, kind=kind):
                 continue
             item = metadata(kind, row, redact)
@@ -345,7 +344,7 @@ class GitHubSource:
         entry = self.file_entry(revision, path)
         size = entry.get("size")
         if (entry.get("mode") not in {"100644", "100755"} or entry.get("type") != "blob"
-                or type(size) is not int or not 0 <= size <= min(limit, MAX_REMOTE_FILE)):
+                or type(size) is not int or not 0 <= size <= limit):
             raise ValueError("The source is not an eligible regular file.")
         expected = oid(entry.get("sha"))
         encoded_size = (size + 2) // 3 * 4
@@ -450,20 +449,21 @@ def cited_comparison(db, chat, item, cited_source):
     raise LookupError(MISSING)
 
 
-def load(db, chat, actor, ref, *, stopped=lambda: False, compare_branch=False, compare_chat=False, cited_source=None):
+def load(db, chat, actor, ref, *, stopped=lambda: False, compare_branch=False, compare_chat=False, cited_source=None, settings=None):
     repo, actor, row, redact, item = resolve(db, chat, actor, ref)
-    evidence = Evidence(redact)
+    evidence = Evidence(redact, settings)
     kind, path, revision = item["kind"], item["path"], item["revision"]
     reference = {"finding_id": item["finding_id"], "record_id": item["record_id"], "path": path}
     branch = item["branch"]
     remote = GitHubSource(db, repo, stopped, pulls=compare_branch and kind == "review")
     rules = (store.policy(repo), file_policy.policy(repo.scan_settings))
     limits = CodeGraphLimits.model_validate(rules[0]["limits"])
+    max_file = min(limits.max_file_bytes, evidence.settings.max_file_bytes or limits.max_file_bytes)
     comparison = cited_comparison(db, chat, item, cited_source) if cited_source else None
     status, text, origin, used = "not_observed", None, None, 0
     if item["observed"]:
         status, text, origin, used = source(db, chat, actor, remote, rules, item, revision, redact, stopped,
-                                          limit=limits.max_file_bytes, line=item["line"])
+                                          limit=max_file, line=item["line"])
     if comparison is None and compare_chat:
         comparison = {"role": "chat_revision", "revision": oid(chat.commit_sha), "source_status": "unavailable"}
     elif comparison is None and compare_branch:
@@ -485,7 +485,7 @@ def load(db, chat, actor, ref, *, stopped=lambda: False, compare_branch=False, c
             head_status, head_text, head_origin = status, text, origin
         else:
             head_status, head_text, head_origin, _ = source(db, chat, actor, remote, rules, item, comparison["revision"],
-                redact, stopped, limit=min(limits.max_file_bytes, limits.max_source_bytes - used),
+                redact, stopped, limit=min(max_file, limits.max_source_bytes - used),
                 line=item["line"], approximate=True)
         comparison.update(source_status=head_status, approximate_line=bool(not same_revision and item["line"]))
     detail = {key: value for key, value in item.items() if key not in {"kind", "label", "line", "revision", "branch", *reference}}

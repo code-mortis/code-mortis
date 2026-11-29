@@ -18,11 +18,24 @@ from code_mortis.models import (
 )
 from code_mortis.repository_chat import planning
 from code_mortis.reviews.service import connection_snapshot, enqueue
+from code_mortis.schemas.common import ChatSettings
 from code_mortis.schemas.repository_chat import ChatSummary, ChatTurnOut
 
 ACTIVE = ("queued", "running")
-MAX_TURN_TOKENS = 60_000
-MAX_ANSWER_TOKENS = 8192
+
+
+def require_enabled(repo):
+    if not repo.chat_settings.get("enabled", True):
+        raise HTTPException(403, "Repository chat is disabled.")
+
+
+def cancel_active_turns(db, repository_id):
+    active = (select(Job).join(RepositoryChatTurn).join(RepositoryChat)
+              .where(RepositoryChat.repository_id == repository_id, Job.status.in_(ACTIVE))
+              .order_by(Job.id).with_for_update(of=Job))
+    for job in db.scalars(active):
+        analysis.cancel_tasks_in_transaction(db, job.id)
+        job.status, job.lease_until, job.error = "cancelled", None, "Repository chat was disabled."
 
 
 def policy(repo):
@@ -44,12 +57,14 @@ def access(db, repository_id, actor_id):
         # The permission round trip can outlast a local revocation or policy update.
         db.expire_all()
         repo, _, _ = graphs.local_access(db, repository_id, actor_id, enabled=False, initiator=False)
+        require_enabled(repo)
         return repo, remote
     except graphs.AccessLost:
         raise HTTPException(403, "Repository access is no longer available.") from None
 
 
 def chat_for(db, repo, actor, chat_id):
+    require_enabled(repo)
     row = db.scalar(visible(db, repo, actor).where(RepositoryChat.id == chat_id))
     if not row:
         raise HTTPException(404, "Chat unavailable under the current repository permissions or file policy.")
@@ -57,11 +72,14 @@ def chat_for(db, repo, actor, chat_id):
 
 
 def selected_connection(db, repo):
-    selected = db.get(Connection, repo.connection_id) if repo.connection_id else None
+    override = repo.chat_settings.get("connection_id")
+    identity = override or repo.connection_id
+    selected = db.get(Connection, identity) if identity else None
     if not selected or selected.kind != "api":
         raise ValueError("Select a shared API connection in repository settings to start a chat.")
     result = connection_snapshot(selected, workflow=True)
-    result["model"] = (repo.settings.get("model") or selected.model).strip()
+    inherited_model = None if override else repo.settings.get("model")
+    result["model"] = (repo.chat_settings.get("model") or inherited_model or selected.model).strip()
     if not result["model"]:
         raise ValueError("Select a model in repository settings to start a chat.")
     return selected, result
@@ -98,6 +116,8 @@ def submit(db, repo, actor, remote, chat_id, body):
     # Serialize first turns, double submissions and the active-turn check.
     repo = db.scalar(select(Repository).where(Repository.id == repo.id).with_for_update(key_share=True)
                      .execution_options(populate_existing=True))
+    require_enabled(repo)
+    settings = ChatSettings.model_validate(repo.chat_settings)
     chat = db.get(RepositoryChat, chat_id)
     if chat:
         chat = chat_for(db, repo, actor, chat_id)
@@ -107,13 +127,17 @@ def submit(db, repo, actor, remote, chat_id, body):
                     or previous[1].payload.get("requested_finding") != requested):
                 raise HTTPException(409, "This request ID already belongs to a different message.")
             return turn_out(*previous)
-        if db.scalar(select(func.count()).select_from(RepositoryChatTurn).where(RepositoryChatTurn.chat_id == chat_id)) >= 40:
-            raise HTTPException(409, "This chat has 40 messages. Start a new chat.")
-    active = db.scalar(select(Job.id).join(RepositoryChatTurn).join(RepositoryChat)
-                       .where(RepositoryChat.repository_id == repo.id, RepositoryChat.actor_id == actor.id,
-                              Job.status.in_(ACTIVE)).limit(1))
-    if active:
-        raise HTTPException(409, "Wait for your current repository answer or cancel it before sending another message.")
+        if settings.max_turns and db.scalar(select(func.count()).select_from(RepositoryChatTurn)
+                                             .where(RepositoryChatTurn.chat_id == chat_id)) >= settings.max_turns:
+            raise HTTPException(409, f"This chat has {settings.max_turns} messages. Start a new chat.")
+        if db.scalar(select(Job.id).join(RepositoryChatTurn).where(
+                RepositoryChatTurn.chat_id == chat_id, Job.status.in_(ACTIVE)).limit(1)):
+            raise HTTPException(409, "Wait for the current answer in this conversation or cancel it.")
+    if settings.max_question_chars and len(body.question) > settings.max_question_chars:
+        raise HTTPException(422, f"Questions must fit within {settings.max_question_chars} characters.")
+    if settings.max_active_turns and db.scalar(select(func.count(Job.id)).join(RepositoryChatTurn).join(RepositoryChat)
+            .where(RepositoryChat.repository_id == repo.id, Job.status.in_(ACTIVE))) >= settings.max_active_turns:
+        raise HTTPException(409, "The repository has reached its active chat request limit.")
     _, connection = selected_connection(db, repo)
     if not chat:
         config = db.get(CodeGraphRepository, repo.id, populate_existing=True)
@@ -125,15 +149,14 @@ def submit(db, repo, actor, remote, chat_id, body):
                               commit_sha=sha, graph_enabled=enabled, policy_digest=policy(repo))
         db.add(chat)
         db.flush()
-    timeout = min(repo.settings.get("summary_timeout_seconds") or 180, 180)
-    budget = min(repo.settings.get("summary_token_budget") or MAX_TURN_TOKENS, MAX_TURN_TOKENS)
+    ttl = settings.queue_timeout_seconds
     job = enqueue(db, "repository_chat", {
         **analysis.new_engine_snapshot(repo.settings), "execution_limits": analysis.EXECUTION_LIMITS,
         "actor_id": actor.id, "repository_id": repo.id, "chat_id": chat_id, "head": chat.commit_sha,
-        "connection": connection, "connection_id": repo.connection_id,
+        "connection": connection, "connection_id": connection["id"],
         "requested_finding": requested,
-        "limits": {"token_budget": budget, "timeout_seconds": timeout, "max_output_tokens": MAX_ANSWER_TOKENS},
-        "file_policy": file_policy.policy(repo.settings), "expires_at": now().timestamp() + 600,
+        "limits": settings.model_dump(exclude={"enabled", "connection_id", "model"}),
+        "file_policy": file_policy.policy(repo.settings), "expires_at": now().timestamp() + ttl if ttl else None,
     })
     if greeting:
         job.status, job.finished_at = "done", now()

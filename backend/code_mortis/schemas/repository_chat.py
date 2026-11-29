@@ -20,7 +20,7 @@ class ChatFindingRef(StrictModel):
 
 class ChatInput(StrictModel):
     request_id: UUID
-    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=3000)]
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     output: OutputKind = "auto"
     finding: ChatFindingRef | None = None
 
@@ -28,7 +28,7 @@ class ChatInput(StrictModel):
 class ChatDocument(StrictModel):
     kind: Literal["plan", "file"]
     filename: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,72}\.[A-Za-z0-9]{1,10}$")
-    content: str = Field(min_length=1, max_length=16000)
+    content: str = Field(min_length=1)
 
 
 class ChartPoint(StrictModel):
@@ -81,7 +81,7 @@ class ChatQuestion(StrictModel):
 
 
 class ChatAnswer(StrictModel):
-    message: str = Field(min_length=1, max_length=12000)
+    message: str = Field(min_length=1)
     citations: list[str] = Field(max_length=32)
     artifacts: list[ChatDocument | ChatChart | ChatDiagram] = Field(max_length=4)
     questions: list[ChatQuestion] = Field(default_factory=list, max_length=3)

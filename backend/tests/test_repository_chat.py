@@ -84,7 +84,7 @@ def chat_api(seed, github_stub, client, monkeypatch):
                   "artifacts": [], "questions": [], "plan": None, "output_blocker": None}
         if "source_kinds" in context:
             mode = state.get("route", "plan" if state.get("auto_plan") else "repository")
-            output = {"mode": mode, "terms": [] if mode == "conversation" else ["app.py"], "questions": [],
+            output = {"mode": mode, "language": state.get("language", "en"), "terms": [] if mode == "conversation" else ["app.py"], "questions": [],
                       "finding_intent": state.get("finding_intent", "none"), "finding_followup": state.get("finding_followup", False),
                       "message": state.get("conversation_answer", "A queue is a way to hold work until it can run.")
                       if mode == "conversation" else ""}
@@ -146,7 +146,7 @@ def test_chat_inference_history_artifacts_and_replay(chat_api, client):
     assert "## Acceptance criteria" in chat["turns"][0]["answer"]["artifacts"][0]["content"]
     assert client.get(ROOT).json()[0]["id"] == chat["id"]
     assert len(calls) == 3
-    assert [call["max_tokens"] for call in calls] == [8192, 8192, 8192]
+    assert all("max_tokens" not in call for call in calls)
     assert "tests/test_app.py" in json.dumps(calls[-1]["messages"])
     with transaction() as db:
         assert db.scalar(select(AnalysisBudget.charged_tokens)) == 36
@@ -160,9 +160,9 @@ def test_router_output_fits_the_saved_turn_budget(chat_api, client):
     path, body, state, calls = chat_api
     with transaction() as db:
         repo = db.get(Repository, 22)
-        repo.settings = {**repo.settings, "summary_token_budget": 8000}
+        repo.chat_settings = {"token_budget": 8000}
     state["route"] = "conversation"
-    turn = submit(client, path, {**body, "output": "auto", "question": "What is a queue?"})
+    turn = submit(client, path, {**body, "output": "auto", "question": "What can you tell me about this repository’s queues?"})
     jobs.execute_job(turn)
     assert client.get(path).json()["turns"][0]["status"] == "done"
     request, = calls
@@ -178,7 +178,7 @@ def test_chat_uses_selected_model_and_hides_credentials(chat_api, client):
         repo.settings = {**repo.settings, "model": "chosen-model", "summary_token_budget": None}
     turn = submit(client, path, {**body, "question": "Read this provider-secret and github-user-token"})
     with transaction() as db:
-        assert db.get(Job, turn).payload["limits"]["token_budget"] == 60000
+        assert db.get(Job, turn).payload["limits"]["token_budget"] is None
     jobs.execute_job(turn)
     assert calls[0]["model"] == "chosen-model"
     transcript = client.get(path)
@@ -327,7 +327,7 @@ def test_semantic_conversation_answers_without_reading_repository_evidence(chat_
     monkeypatch.setattr(evidence, "collect", lambda *a, **k: pytest.fail("Conversation searched the repository"))
     monkeypatch.setattr(evidence, "catalog", lambda *a, **k: pytest.fail("Conversation read the catalog"))
     monkeypatch.setattr(worker.ChatProgress, "phase", lambda _, phase: phases.append(phase))
-    jobs.execute_job(submit(client, path, {**body, "question": "What is a work queue?", "output": "auto"}))
+    jobs.execute_job(submit(client, path, {**body, "question": "Can you explain the work queue from our previous discussion?", "output": "auto"}))
     response = client.get(path).json()["turns"][0]
     assert response["answer"]["message"].startswith("A queue is")
     assert response["sources"] == [] and len(calls) == 1
@@ -399,11 +399,11 @@ def finding_chat(chat_api, monkeypatch):
     second = {**first, "finding_id": "finding-2", "record_id": "run-2", "label": "Missing query bounds"}
     state.update(loads=[], candidate_calls=[], candidates=[first, second], checks=[], cited_loads=[])
 
-    def candidates(db, chat, actor, terms, question, *, prior_sources=(), any_finding=False):
+    def candidates(db, chat, actor, terms, question, *, prior_sources=(), any_finding=False, max_findings=None):
         state["candidate_calls"].append((question, any_finding, prior_sources))
         return state["candidates"]
 
-    def load(db, chat, actor, selected, *, compare_branch, compare_chat, stopped, cited_source=None):
+    def load(db, chat, actor, selected, *, compare_branch, compare_chat, stopped, cited_source=None, settings=None):
         result = {**selected, "record_id": selected.get("record_id") or ref["record_id"]}
         state["loads"].append((result, compare_branch, compare_chat))
         if cited_source:
@@ -529,7 +529,7 @@ def test_model_cannot_choose_any_for_an_ambiguous_specific_finding(finding_chat,
 def test_legacy_finding_citation_resolves_by_record_and_path(finding_chat, client):
     path, body, state, _, ref = finding_chat
     state["route"] = "conversation"
-    old = submit(client, path, {**body, "question": "What is a work queue?"})
+    old = submit(client, path, {**body, "question": "Can you explain the work queue from our previous discussion?"})
     jobs.execute_job(old)
     with transaction() as db:
         db.get(RepositoryChatTurn, old).sources = [{"id": "source-2", "kind": "review", "label": "Old finding",
@@ -558,6 +558,62 @@ def test_finding_capability_question_explains_scope_without_fetching_findings(fi
     assert "recorded branch" in answer["message"] and not answer["citations"]
     assert not state["loads"] and not state["candidate_calls"] and len(calls) == 1
     assert "exact saved observation commit" in json.dumps(calls[0]["messages"])
+
+
+@pytest.mark.parametrize("output", ["auto", "plan", "file"])
+def test_off_topic_request_returns_only_repository_scope(chat_api, client, monkeypatch, output):
+    from code_mortis.repository_chat import evidence
+
+    path, body, state, calls = chat_api
+    state["route"] = "out_of_scope"
+    monkeypatch.setattr(evidence, "collect", lambda *args, **kwargs: pytest.fail("Unrelated request read source"))
+    jobs.execute_job(submit(client, path, {**body, "output": output, "question": "How do I make bread?"}))
+    turn = client.get(path).json()["turns"][0]
+    assert turn["status"] == "done" and len(calls) == 1
+    assert "choose out_of_scope" in json.dumps(calls[0]["messages"]).lower()
+    assert "repository" in turn["answer"]["message"] and turn["answer"]["artifacts"] == []
+    assert not turn["sources"] and not turn["answer"]["questions"]
+
+
+def test_chat_configuration_is_independent_and_survives_disabling(chat_api, client):
+    from code_mortis.models import Connection
+
+    path, body, _, calls = chat_api
+    with transaction() as db:
+        default = db.get(Connection, "connection")
+        db.add(Connection(id="chat-api", name="Chat API", kind="api", provider=default.provider,
+                          protocol=default.protocol, base_url=default.base_url, model="native-chat-model",
+                          options=default.options, secret=default.secret))
+    def configure(**changes):
+        return client.put("/api/v1/repositories/22", json={"enabled": False, "chat_settings": changes})
+    assert configure(connection_id="nonexistent").status_code == 422
+    assert configure(max_turns=0).status_code == 422
+    assert configure(connection_id="chat-api", model="custom-model", max_output_tokens=700,
+                     max_question_chars=20, max_turns=1, max_active_turns=1).status_code == 200
+    assert client.post(path + "/turns", json={**body, "question": "x" * 21}).status_code == 422
+    turn = submit(client, path, body)
+    other = f"{ROOT}/{uuid4()}"
+    assert client.post(other + "/turns", json=body).status_code == 409
+    with transaction() as db:
+        saved = db.get(Job, turn).payload
+        assert saved["connection_id"] == "chat-api" and saved["expires_at"] is None
+    jobs.execute_job(turn)
+    assert calls and all(c["model"] == "custom-model" and c["max_tokens"] == 700 for c in calls)
+    assert client.post(path + "/turns", json={**body, "request_id": str(uuid4())}).status_code == 409
+    queued = submit(client, other, body)
+    assert client.delete("/api/v1/connections/chat-api").status_code == 409
+    assert configure(enabled=False).status_code == 200
+    assert client.get(path).status_code == 403
+    assert client.post(other + "/turns", json=body).status_code == 403
+    with transaction() as db:
+        assert db.get(Job, queued).status == "cancelled"
+    assert configure(enabled=True, max_turns=None, max_question_chars=None).status_code == 200
+    assert configure(connection_id=None, model="").json()["chat_settings"]["connection_id"] is None
+    assert client.delete("/api/v1/connections/chat-api").status_code == 200
+    assert configure().status_code == 200
+    assert client.put("/api/v1/repositories/22", json={"enabled": False, "connection_id": "connection"}).status_code == 200
+    assert client.get(path).json()["turns"][0]["id"] == turn
+    submit(client, path, {**body, "request_id": str(uuid4()), "question": "x" * 3001})
 
 
 def test_chat_cancel_and_session_boundaries(chat_api, client):

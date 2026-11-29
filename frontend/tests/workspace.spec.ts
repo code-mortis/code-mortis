@@ -47,6 +47,24 @@ const repo = {
   has_running_review: false,
 };
 
+test("chat settings save the connection, model and independent limits", async ({ page }) => {
+  const requests = await mock(page);
+  await page.goto("/repositories/22/settings?tab=chat");
+  const chat = page.getByRole("region", { name: "Repository chat", exact: true });
+  const toggle = chat.getByRole("switch", { name: "Enable repository chat" });
+  await expect(toggle).toBeChecked();
+  for (const checkbox of await chat.getByRole("checkbox").all()) await expect(checkbox).toBeChecked();
+  await chooseOption(page, chat.getByRole("combobox", { name: "Chat AI connection" }), "Team reviews");
+  await chooseOption(page, chat.getByRole("combobox", { name: "Chat model" }), "next-model");
+  await chat.getByRole("checkbox", { name: "Unlimited output tokens per call" }).uncheck();
+  await chat.getByRole("spinbutton", { name: "Output tokens per call" }).fill("12000");
+  await toggle.click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.poll(() => requests.find((r) => r.path === "/repositories/22" && r.method === "PUT")?.body).toMatchObject({
+    chat_settings: { enabled: false, connection_id: "connection", model: "next-model", max_output_tokens: 12000 },
+  });
+});
+
 test("code graph stays opt-in and saves with the existing repository draft", async ({ page }) => {
   const requests = await mock(page);
   let statusReads = 0;

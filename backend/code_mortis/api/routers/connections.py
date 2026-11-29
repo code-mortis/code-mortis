@@ -142,10 +142,13 @@ def delete_connection(connection_id: str, db: DB, user: SESSION_USER) -> dict:
     from code_mortis.models import SecurityScan
 
     connection = manage_connection(db, user, connection_id)
+    db.refresh(connection, with_for_update=True)
     if db.scalar(select(SecurityScan.id).where(SecurityScan.connection_id == connection_id,
                                                SecurityScan.status.in_({"queued", "running", "blocked"})).limit(1)):
         raise HTTPException(409, "Wait for active security scans using this connection to finish or cancel them.")
-    if db.scalar(select(Repository).where(Repository.connection_id == connection_id).limit(1)):
+    if db.scalar(select(Repository.id).where(
+            (Repository.connection_id == connection_id) |
+            (Repository.chat_settings["connection_id"].as_string() == connection_id)).limit(1)):
         raise HTTPException(409, "Change the repositories using this connection before deleting it.")
     if any(
         run.config["connection"]["id"] == connection_id

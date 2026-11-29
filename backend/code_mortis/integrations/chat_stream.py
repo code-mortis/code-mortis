@@ -9,7 +9,6 @@ from mortis_engine.llm_http import MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, Infere
 
 STREAM_PROTOCOLS = {"openai", "openai-responses", "anthropic"}
 MAX_EVENT_BYTES = 1024 * 1024
-MAX_TEXT_BYTES = 512 * 1024
 
 
 class StreamError(ValueError):
@@ -54,7 +53,6 @@ class StreamResult:
         self.protocol = protocol
         self.on_text = on_text
         self.text = ""
-        self.text_bytes = 0
         self.usage = {}
         self.id = None
         self.stop = None
@@ -66,9 +64,6 @@ class StreamResult:
     async def append(self, delta):
         if not isinstance(delta, str):
             raise ValueError
-        self.text_bytes += len(delta.encode())
-        if self.text_bytes > MAX_TEXT_BYTES:
-            raise StreamError("response_limit", "The provider answer exceeded the streaming text limit.")
         self.text += delta
         if delta:
             await asyncio.to_thread(self.on_text, self.text)

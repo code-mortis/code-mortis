@@ -3026,6 +3026,51 @@ export interface components {
             /** Recommended Index */
             recommended_index?: number | null;
         };
+        /** ChatSettings */
+        ChatSettings: {
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /** Connection Id */
+            connection_id?: string | null;
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /** Token Budget */
+            token_budget?: number | null;
+            /** Max Output Tokens */
+            max_output_tokens?: number | null;
+            /** Timeout Seconds */
+            timeout_seconds?: number | null;
+            /** Queue Timeout Seconds */
+            queue_timeout_seconds?: number | null;
+            /** Max Active Turns */
+            max_active_turns?: number | null;
+            /** Max Turns */
+            max_turns?: number | null;
+            /** Max Question Chars */
+            max_question_chars?: number | null;
+            /** Max History Turns */
+            max_history_turns?: number | null;
+            /** Max Answer Chars */
+            max_answer_chars?: number | null;
+            /** Max Document Chars */
+            max_document_chars?: number | null;
+            /** Max Files */
+            max_files?: number | null;
+            /** Max File Bytes */
+            max_file_bytes?: number | null;
+            /** Max Evidence Bytes */
+            max_evidence_bytes?: number | null;
+            /** Max Runs */
+            max_runs?: number | null;
+            /** Max Findings */
+            max_findings?: number | null;
+        };
         /** ChatSource */
         ChatSource: {
             /** Id */
@@ -4700,6 +4745,7 @@ export interface components {
             /** Connection Id */
             connection_id?: string | null;
             settings?: components["schemas"]["RepoSettingsWithSummary"];
+            chat_settings?: components["schemas"]["ChatSettings"] | null;
             scan_settings?: components["schemas"]["ScanSettings"] | null;
             /** Expected Background */
             expected_background?: string | null;
@@ -4736,6 +4782,7 @@ export interface components {
             settings: components["schemas"]["RepoSettingsWithSummary"];
             /** Review Rules */
             review_rules?: components["schemas"]["StoredReviewRule"][];
+            chat_settings?: components["schemas"]["ChatSettings"];
             scan_settings?: components["schemas"]["ScanSettings"];
             /**
              * Open Prs

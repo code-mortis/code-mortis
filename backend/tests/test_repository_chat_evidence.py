@@ -148,11 +148,11 @@ def test_partial_file_coverage_cannot_establish_absence(incomplete):
 
 
 def test_evidence_bounds_include_serialized_output():
-    book = evidence.Evidence(lambda text: text)
+    book = evidence.Evidence(lambda text: text, evidence.ChatSettings(max_evidence_bytes=48000))
     for _ in range(48):
         book.add("context", "Large payload", {"text": '"😀' * 2400})
     assert 0 < len(book.items) < 32
-    assert len(json.dumps(book.items, ensure_ascii=False).encode()) <= evidence.MAX_EVIDENCE_BYTES
+    assert len(json.dumps(book.items, ensure_ascii=False).encode()) <= 48000
 
 
 def test_search_keeps_planner_terms_and_explicit_identifiers_in_a_long_question():

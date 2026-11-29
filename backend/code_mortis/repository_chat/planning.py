@@ -32,7 +32,7 @@ REVISIT_PLAN = re.compile(
     r"revisa|actualiza|ampl[ií]a|contin[uú]a|explica)\b.{0,80}\bplan\b",
     re.IGNORECASE | re.DOTALL,
 )
-MAX_PLAN_EVIDENCE_BYTES = 48_000
+
 Paragraph = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=450)]
 Note = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
 SourceID = Annotated[str, StringConstraints(pattern=r"^source-[1-9][0-9]*$")]
@@ -111,7 +111,8 @@ class Lookups(StrictModel):
 
 
 class Interaction(StrictModel):
-    mode: Literal["conversation", "repository", "plan"]
+    mode: Literal["conversation", "repository", "plan", "out_of_scope"]
+    language: Literal["en", "es"] = "en"
     finding_intent: Literal["none", "recorded", "any", "chat", "branch"] = "none"
     finding_followup: bool = False
     message: str = Field(max_length=1800)
@@ -174,11 +175,16 @@ def research_view(records):
     return view
 
 
-def merge_evidence(first, extra):
+def merge_evidence(first, extra, *, settings=None):
+    from code_mortis.repository_chat.evidence import evidence_capacity
+    from code_mortis.schemas.common import ChatSettings
+
+    settings = settings or ChatSettings()
     sources = []
     records = {}
     seen = set()
-    remaining = MAX_PLAN_EVIDENCE_BYTES
+    remaining = evidence_capacity(settings) - 2
+    paths = set()
     # Prioritize exact code excerpts from both rounds before ancillary saved observations.
     pairs = [(available, source) for available, refs in (first, extra) for source in refs]
     pairs.sort(key=lambda item: -1 if item[1].kind in {"review", "scan"} and item[1].finding_id
@@ -193,14 +199,17 @@ def merge_evidence(first, extra):
         identity = f"source-{len(sources) + 1}"
         value["id"] = identity
         cost = len(json.dumps({identity: value}, ensure_ascii=False).encode()) + 2
+        if (source.kind == "code" and source.path not in paths and settings.max_files
+                and len(paths) >= settings.max_files):
+            continue
         if cost > remaining:
             continue
+        if source.kind == "code":
+            paths.add(source.path)
         seen.add(signature)
         remaining -= cost
         records[identity] = value
         sources.append(source.model_copy(update={"id": identity}))
-        if len(sources) == 32:
-            break
     return records, sources
 
 
@@ -304,10 +313,6 @@ def draft(plan, records, available_sources: list[ChatSource], revision, identity
         *bullets("Assumptions", plan.assumptions),
         *section("Evidence", source_lines),
     ])
-    if len(content) > 16000:
-        raise ResultValidationError("The implementation plan is too long.", {
-            "reason": "Shorten the plan under 16,000 characters while keeping steps, tests and citations.",
-        })
     normalized = unicodedata.normalize("NFKD", plan.title).encode("ascii", "ignore").decode().lower()
     slug = re.sub(r"[^a-z0-9]+", "-", normalized).strip("-")[:56].rstrip("-") or "feature"
     # Each turn produces a stable filename so old versions remain directly addressable.

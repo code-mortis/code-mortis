@@ -142,6 +142,7 @@ class Repository(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     connection_id: Mapped[str | None] = mapped_column(ForeignKey("connections.id"))
     settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    chat_settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'::json"))
     scan_settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'::json"))
     last_pr_sync_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

@@ -5,6 +5,7 @@ import { Link, useLocation, useParams, useSearchParams } from "react-router-dom"
 import { api, type ApiError, type Schema } from "./api";
 import { active, Empty, ErrorNotice, ListDate, Markdown } from "./components/common";
 import { ChatArtifact, chatArtifactName } from "./components/repository-chat-artifact";
+import { RepositorySettingsShortcut } from "./components/repository-header";
 import { ChatQuestions } from "./components/repository-chat-questions";
 import { Button } from "./components/ui/button";
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger } from "./components/ui/combobox";
@@ -26,7 +27,7 @@ type CancelInput = { chatId: string; turnId: string };
 type ArtifactEntry = { id: string; artifact: Artifact };
 
 const pageSize = 25;
-const questionLimit = 3000;
+
 const outputModes: { value: Output; label: string }[] = [
   { value: "auto", label: "Ask" },
   { value: "plan", label: "Plan" },
@@ -221,14 +222,19 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
 
 export default function RepositoryChat({ admin }: { admin: boolean }) {
   const { repositoryId } = useParams();
+  const { repository } = useWorkspaceNavigation();
   if (!repositoryId || !/^[1-9][0-9]*$/.test(repositoryId)) {
     return <Empty title="Repository unavailable">Choose a repository from the navigation.</Empty>;
+  }
+  if (repository?.chat_settings?.enabled === false) {
+    return <Empty title="Repository chat is disabled">{admin && <Link className="underline" to={`/repositories/${repositoryId}/settings?tab=chat`}>Chat settings</Link>}</Empty>;
   }
   return <ChatWorkspace key={repositoryId} repositoryId={repositoryId} admin={admin} />;
 }
 
 function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: boolean }) {
   const { repository } = useWorkspaceNavigation();
+  const questionLimit = repository?.chat_settings?.max_question_chars ?? undefined;
   const location = useLocation();
   const [params, setParams] = useSearchParams();
   const requestedChat = params.get("chat");
@@ -304,7 +310,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   };
   const attachedFinding = draft.finding;
   const findingMetadata = repository ? matchFindingMetadata(location.state, repositoryId, attachedFinding) : undefined;
-  const needsConnection = repository && (!repository.connection_id || repository.connection_requires_setup);
+  const needsConnection = repository && !repository.chat_settings?.connection_id && (!repository.connection_id || repository.connection_requires_setup);
   const selectedUnavailable = selected !== null && !chat;
   const cannotEdit = Boolean(invalidChat || invalidFinding || selectedUnavailable || needsConnection || send.isPending);
   const detailDenied = authError(detail.error) || live?.blocked;
@@ -418,6 +424,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
         </p>}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
+        {admin && <RepositorySettingsShortcut repositoryId={repositoryId} section="chat" />}
         <Popover open={historyOpen} onOpenChange={setHistoryOpen}>
           <PopoverTrigger asChild>
             <Button type="button" size="icon" variant="ghost" aria-label="Previous chats" title="Previous chats" className="pointer-coarse:size-11">
@@ -515,7 +522,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
     <form className="mx-auto grid w-full max-w-[46rem] shrink-0 gap-2 bg-background pt-1 pb-[env(safe-area-inset-bottom)]" onSubmit={submit}>
       {needsConnection && <p className="text-sm text-muted-foreground">
         Select a shared AI connection for this repository to send a message.
-        {admin && <> <Link className="font-medium underline underline-offset-4" to={"/repositories/" + repositoryId + "/settings?tab=reviews"}>Review settings</Link></>}
+        {admin && <> <Link className="font-medium underline underline-offset-4" to={"/repositories/" + repositoryId + "/settings?tab=chat"}>Chat settings</Link></>}
       </p>}
       <ErrorNotice error={send.error} title="Could not send message" />
       <ErrorNotice error={cancel.error} title="Could not cancel the answer" />

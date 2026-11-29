@@ -766,7 +766,7 @@ def dispatch():
             if job.kind == "generate_background" and now().timestamp() >= job.payload["expires_at"]:
                 job.status, job.error = "failed", "Background generation expired. Generate again to retry."
                 continue
-            if job.kind == "repository_chat" and now().timestamp() >= job.payload["expires_at"]:
+            if job.kind == "repository_chat" and job.payload.get("expires_at") and now().timestamp() >= job.payload["expires_at"]:
                 job.status, job.error = "failed", "The queued chat request expired. Send the message again."
                 continue
             execute_job.apply_async(
