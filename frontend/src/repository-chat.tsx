@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, ArrowUp, Braces, Check, ChevronDown, Copy, CopyPlus, Download, FileText, Files, GitCommitHorizontal, Info, Link2, LoaderCircle, MessageSquareOff, Network, PanelRightOpen, Pencil, RotateCcw, Settings2, ShieldCheck, Square, SquarePen, TriangleAlert, X } from "lucide-react";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type Schema } from "./api";
@@ -17,6 +17,7 @@ import { Skeleton } from "./components/ui/skeleton";
 import { Textarea } from "./components/ui/textarea";
 import { chatPhases, useRepositoryChatProgress } from "./hooks/use-repository-chat-progress";
 import { useWorkspaceNavigation } from "./hooks/use-workspace-navigation";
+import { ReviewFindingSheet } from "./reviews";
 import { findingFromQuery, findingKey, githubFindingBlob, matchFindingMetadata, type ChatFindingRef } from "./lib/repository-chat-finding";
 
 type ChatTurn = Schema["ChatTurnOut"];
@@ -217,22 +218,32 @@ function ChatArtifactList({ entries, open }: { entries: ArtifactEntry[]; open: (
   </ul>;
 }
 
-function FindingContext({ finding, path, revision, branch, remove }: {
+const SecurityFindingSheet = lazy(() => import("./security").then((module) => ({ default: module.FindingSheet })));
+
+type OpenedFinding = ChatFindingRef & { revision?: string | null; branch?: string | null };
+
+function FindingContext({ finding, path, revision, branch, remove, open }: {
   finding: ChatFindingRef; path?: string | null; revision?: string | null; branch?: string | null; remove?: () => void;
+  open?: (finding: OpenedFinding) => void;
 }) {
   const Icon = finding.kind === "scan" ? ShieldCheck : FileText;
   const label = finding.kind === "scan" ? "Security finding" : "Review finding";
-  return <div role="group" aria-label="Finding context"
-    className="flex w-fit max-w-full items-start gap-2 rounded-lg border bg-card px-2.5 py-1.5 text-xs">
+  const body = <>
     <Icon className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
-    <div className="min-w-0 space-y-0.5">
-      <p className="font-medium">{label}</p>
-      <p className="wrap-anywhere text-muted-foreground">
+    <span className="block min-w-0 space-y-0.5">
+      <span className="block font-medium">{label}</span>
+      <span className="block wrap-anywhere text-muted-foreground">
         {path || finding.finding_id.slice(0, 8)}
         {branch && <> · {branch}</>}
         {revision && <> · <code title={revision}>{revision.slice(0, 7)}</code></>}
-      </p>
-    </div>
+      </span>
+    </span>
+  </>;
+  return <div role="group" aria-label="Finding context"
+    className="flex w-fit max-w-full items-start gap-2 rounded-lg border bg-card px-2.5 py-1.5 text-xs has-[button.finding-open:hover]:bg-accent">
+    {open ? <button type="button" title="Open finding details"
+      className="finding-open flex min-w-0 cursor-pointer items-start gap-2 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      onClick={() => open({ ...finding, revision, branch })}>{body}</button> : body}
     {remove && <Button type="button" variant="ghost" size="icon-xs" className="-mt-0.5 pointer-coarse:size-9"
       aria-label="Remove finding context" onClick={remove}><X aria-hidden="true" /></Button>}
   </div>;
@@ -255,7 +266,7 @@ function download(filename: string, text: string) {
   URL.revokeObjectURL(url);
 }
 
-function Turn({ repositoryId, repositoryName, locationState, turn, progress, interactive, busy, questionLimit, openArtifact, reply, retry, resend, retryable }: {
+function Turn({ repositoryId, repositoryName, locationState, turn, progress, interactive, busy, questionLimit, openArtifact, openFinding, reply, retry, resend, retryable }: {
   repositoryId: string;
   repositoryName?: string;
   locationState: unknown;
@@ -265,6 +276,7 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
   busy: boolean;
   questionLimit?: number;
   openArtifact: (id: string) => void;
+  openFinding: (finding: OpenedFinding) => void;
   reply: (message: string, output: Output) => void;
   retry: () => void;
   resend: () => void;
@@ -299,7 +311,7 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
       {savedFinding && <FindingContext finding={savedFinding}
         path={findingSource?.path ?? locationFinding?.path}
         revision={findingSource?.revision ?? locationFinding?.revision}
-        branch={findingSource?.branch ?? locationFinding?.branch} />}
+        branch={findingSource?.branch ?? locationFinding?.branch} open={openFinding} />}
       {turn.answer ? <>
         <AnswerText repositoryId={repositoryId} repositoryName={repositoryName} turn={turn} />
         <MessageActions time={turn.finished_at ?? turn.created_at} pinned className="-mt-2">
@@ -372,6 +384,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   const [historyOpen, setHistoryOpen] = useState(false);
   const [artifactsOpen, setArtifactsOpen] = useState(false);
   const [openedArtifact, setOpenedArtifact] = useState<string | null>(null);
+  const [openedFinding, setOpenedFinding] = useState<OpenedFinding | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
   const path = "/repositories/" + repositoryId + "/chats";
@@ -581,7 +594,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
     <ErrorNotice error={cancel.error} title="Could not cancel the answer" />
     <div className="rounded-3xl bg-muted/70 p-2.5 transition-shadow focus-within:ring-2 focus-within:ring-ring/30 dark:bg-muted/50">
       {attachedFinding && <div className="px-1.5 pt-0.5">
-        <FindingContext finding={attachedFinding} {...findingMetadata}
+        <FindingContext finding={attachedFinding} {...findingMetadata} open={setOpenedFinding}
           remove={send.isPending ? undefined : () => {
             if (!linkedFinding) editDraft(draft.question, draft.output, null);
             else selectChat(null);
@@ -642,7 +655,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
             locationState={repository ? location.state : undefined} turn={turn}
             progress={turn.id === streamingId ? live?.progress : undefined}
             interactive={turn.id === lastTurn?.id && !activeTurn} retryable={!activeTurn} busy={cannotEdit} questionLimit={questionLimit}
-            openArtifact={openArtifact} reply={(message, output) => sendMessage(message, output, null, true)}
+            openArtifact={openArtifact} openFinding={setOpenedFinding} reply={(message, output) => sendMessage(message, output, null, true)}
             retry={() => reuseQuestion(turn.question, turn.output, turn.finding ?? null)}
             resend={() => sendMessage(turn.question, turn.output, turn.finding ?? null, true)} />)}
         </div> : <div className="mx-auto flex w-full max-w-[46rem] flex-1 flex-col justify-center pb-[12vh]">
@@ -706,6 +719,13 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
         </nav>
       </SheetContent>
     </Sheet>
+    <ReviewFindingSheet id={openedFinding?.kind === "review" ? openedFinding.finding_id : null}
+      repositoryId={Number(repositoryId)} onClose={() => setOpenedFinding(null)} />
+    {openedFinding?.kind === "scan" && <Suspense fallback={null}>
+      <SecurityFindingSheet id={openedFinding.finding_id} onClose={() => setOpenedFinding(null)}
+        scanId={openedFinding.record_id ?? undefined} headSha={openedFinding.revision ?? undefined}
+        branch={openedFinding.branch ?? undefined} />
+    </Suspense>}
     <Sheet open={Boolean(artifact)} onOpenChange={(open) => { if (!open) setOpenedArtifact(null); }}>
       <SheetContent className="w-full max-w-[min(100%,53rem)] gap-0 sm:max-w-[53rem] [&>button]:z-20" onCloseAutoFocus={(event) => {
         event.preventDefault();

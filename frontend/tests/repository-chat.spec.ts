@@ -611,6 +611,13 @@ for (const kind of ["review", "scan"] as const) test("ask about saved " + kind +
   const reported = messages(page).getByRole("group", { name: "Finding context", exact: true }).last();
   await expect(reported).toContainText(branch);
   await expect(reported).toContainText(findingSha.slice(0, 7));
+  const openFinding = reported.getByRole("button", { name: new RegExp(kind === "scan" ? "Security finding" : "Review finding") });
+  await openFinding.click();
+  const details = page.getByRole("dialog", { name: "Finding details" });
+  await expect(details).toContainText(findingPath);
+  await page.keyboard.press("Escape");
+  await expect(details).toBeHidden();
+  await expect(openFinding).toBeFocused();
   await expect(messages(page).getByRole("link", { name: "source-1", exact: true })).toHaveAttribute("href", destination);
   await expect(messages(page).getByRole("link", { name: "source-2", exact: true })).toHaveAttribute("href",
     "https://github.com/acme/project/blob/" + findingSha + "/src/historical%20file%23name.ts#L17");

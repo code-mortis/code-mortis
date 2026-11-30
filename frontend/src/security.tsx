@@ -787,7 +787,7 @@ function SecurityEvidence({ title, evidence, commit }: { title: string; evidence
   </>;
 }
 
-function FindingSheet({ id, onClose, scanId, headSha, branch }: {
+export function FindingSheet({ id, onClose, scanId, headSha, branch }: {
   id: string | null; onClose: () => void; scanId?: string; headSha?: string; branch?: string;
 }) {
   const focus = useReturnFocus();

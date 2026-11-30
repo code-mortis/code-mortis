@@ -500,6 +500,18 @@ export function PullDetail({ admin }: { admin: boolean }) {
   </>;
 }
 
+export function ReviewFindingSheet({ id, repositoryId, onClose }: { id: string | null; repositoryId: number; onClose: () => void }) {
+  const trigger = useRef<HTMLElement | null>(null);
+  return <Sheet open={!!id} onOpenChange={(open) => { if (!open) onClose(); }}>
+    <SheetContent className="w-full gap-0 overflow-hidden sm:max-w-2xl"
+      onOpenAutoFocus={() => { trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }}
+      onCloseAutoFocus={(event) => { event.preventDefault(); if (trigger.current?.isConnected) trigger.current.focus(); }}>
+      <SheetHeader className="shrink-0 px-6 pb-4 pt-5"><SheetTitle>Finding details</SheetTitle><SheetDescription className="sr-only">Review the evidence and its resolution history.</SheetDescription></SheetHeader>
+      {id && <FindingPanel key={id} id={id} repositoryId={repositoryId} canWrite={false} />}
+    </SheetContent>
+  </Sheet>;
+}
+
 function FindingPanel({ id, repositoryId, canWrite, snapshot, headSha, runId }: {
   id: string; repositoryId: number; canWrite: boolean; snapshot?: Schema["OccurrenceOut"]["snapshot"]; headSha?: string; runId?: string;
 }) {
