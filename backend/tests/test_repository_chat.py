@@ -91,6 +91,7 @@ def chat_api(seed, github_stub, client, monkeypatch):
                       "finding_intent": state.get("finding_intent", "none"), "finding_followup": state.get("finding_followup", False),
                       "trace_code": state.get("trace_code", False), "evidence_kinds": state.get("evidence_kinds", []),
                       "recent_runs_first": state.get("recent_runs_first", False),
+                      "title": state.get("title", ""),
                       "message": state.get("conversation_answer", "A queue is a way to hold work until it can run.")
                       if mode == "conversation" else ""}
         elif "first_pass" in context:
@@ -1109,3 +1110,28 @@ def test_ignoring_the_pull_request_stops_its_turn_and_keeps_replays(chat_api, cl
     # A retry of the saved message returns it; a new message is refused.
     assert client.post(path + "/turns", json=pr_body).json()["id"] == turn
     assert client.post(path + "/turns", json={**pr_body, "request_id": str(uuid4())}).status_code == 404
+
+
+def test_first_answer_names_the_chat_until_the_user_renames_it(chat_api, client, monkeypatch):
+    from code_mortis.api.routers import repository_chat as routes
+    from code_mortis.repository_chat import worker
+
+    path, body, state, _ = chat_api
+    state["title"] = "Search endpoint for hunter2 rows"
+    monkeypatch.setattr(worker, "source_redactor", lambda *args: lambda text: text.replace("hunter2", "[REDACTED]"))
+    monkeypatch.setattr(routes, "source_redactor", lambda *args: lambda text: text)
+    first = submit(client, path, {**body, "output": "auto", "question": "How would I add search to this app?"})
+    jobs.execute_job(first)
+    assert client.get(path).json()["title"] == "Search endpoint for [REDACTED] rows"
+
+    # Later answers do not rename a chat that already has a generated or chosen title.
+    state["title"] = "Something else"
+    second = submit(client, path, {**body, "output": "auto", "question": "And tests?", "request_id": str(uuid4())})
+    jobs.execute_job(second)
+    assert client.get(path).json()["title"] == "Search endpoint for [REDACTED] rows"
+
+    other = f"{ROOT}/{uuid4()}"
+    third = submit(client, other, {**body, "output": "auto", "question": "Explain the queue", "request_id": str(uuid4())})
+    assert client.patch(other, json={"title": "My queue notes"}).status_code == 200
+    jobs.execute_job(third)
+    assert client.get(other).json()["title"] == "My queue notes"

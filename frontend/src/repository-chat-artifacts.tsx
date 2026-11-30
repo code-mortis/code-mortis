@@ -6,6 +6,7 @@ import { api, type ApiError, type Schema } from "./api";
 import { Empty, ErrorNotice, ListDate } from "./components/common";
 import { ChatArtifact } from "./components/repository-chat-artifact";
 import { Button } from "./components/ui/button";
+import { Combobox, ComboboxCollection, ComboboxContent, ComboboxGroup, ComboboxItem, ComboboxList, ComboboxTrigger } from "./components/ui/combobox";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./components/ui/sheet";
 import { Skeleton } from "./components/ui/skeleton";
 import { useWorkspaceNavigation } from "./hooks/use-workspace-navigation";
@@ -64,13 +65,7 @@ function ArtifactList({ repositoryId }: { repositoryId: string }) {
         <h1 className="text-xl font-semibold tracking-tight">Chat artifacts</h1>
         <p className="mt-1 text-sm text-muted-foreground">Plans, files, charts, and diagrams saved in your chats for this repository.</p>
       </div>
-      <label className="flex items-center gap-2 text-sm">
-        <span className="text-muted-foreground">Kind</span>
-        <select value={kind} onChange={(event) => setKind(event.target.value as Kind | "")}
-          className="h-9 rounded-md border bg-background px-2 text-sm pointer-coarse:h-11">
-          {kinds.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
-        </select>
-      </label>
+      <KindPicker value={kind} onChange={setKind} />
     </div>
     <ErrorNotice error={list.error} title="Could not load artifacts" />
     {list.isPending ? <div aria-label="Loading artifacts" className="space-y-2">
@@ -115,4 +110,27 @@ function ArtifactList({ repositoryId }: { repositoryId: string }) {
       </SheetContent>
     </Sheet>
   </section>;
+}
+
+function KindPicker({ value, onChange }: { value: Kind | ""; onChange: (value: Kind | "") => void }) {
+  const selected = kinds.find((item) => item.value === value) ?? kinds[0];
+  return <Combobox items={kinds} value={selected} itemToStringLabel={(item: (typeof kinds)[number]) => item.label}
+    isItemEqualToValue={(item, current) => item.value === current.value}
+    onValueChange={(item: (typeof kinds)[number] | null) => { if (item) onChange(item.value); }}>
+    <ComboboxTrigger render={<Button type="button" variant="outline" size="sm" />} aria-label={`Kind: ${selected.label}`}
+      className="h-9 gap-1.5 px-3 pointer-coarse:h-11">
+      {selected.label}
+    </ComboboxTrigger>
+    <ComboboxContent align="end" aria-label="Kind" className="w-40 min-w-0">
+      <ComboboxList>
+        <ComboboxGroup items={kinds}>
+          <ComboboxCollection>
+            {(item: (typeof kinds)[number]) => <ComboboxItem key={item.value} value={item} className="min-h-8 pointer-coarse:min-h-11">
+              {item.label}
+            </ComboboxItem>}
+          </ComboboxCollection>
+        </ComboboxGroup>
+      </ComboboxList>
+    </ComboboxContent>
+  </Combobox>;
 }

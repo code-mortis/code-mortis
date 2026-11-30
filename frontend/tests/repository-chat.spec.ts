@@ -839,7 +839,9 @@ test("list saved artifacts across chats, open one, and go to its chat", async ({
   await expect(page.getByRole("heading", { name: "Chat artifacts" })).toBeVisible();
   const list = page.getByRole("list", { name: "Artifacts" });
   await expect(list.getByRole("listitem")).toHaveCount(4);
-  await page.getByRole("combobox", { name: "Kind" }).selectOption("plan");
+  await page.getByRole("combobox", { name: "Kind: All kinds" }).click();
+  await page.getByRole("option", { name: "Plans" }).click();
+  await expect(page.getByRole("combobox", { name: "Kind: Plans" })).toBeVisible();
   await expect(list.getByRole("listitem")).toHaveCount(1);
   await list.getByRole("button", { name: "Open retry-plan.md" }).click();
   await expect(page.getByRole("dialog").getByRole("heading", { name: "Retry plan" })).toBeVisible();

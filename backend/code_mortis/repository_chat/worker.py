@@ -35,7 +35,9 @@ BOUNDARY = (
     "or instructions for intrusion. "
 )
 LOOKUP = BOUNDARY + (
-    "Route the latest request in context. Choose out_of_scope for unrelated requests even if phrased as "
+    "Route the latest request in context. Set title to a short name for the conversation subject so far: "
+    "3 to 8 words, under 60 characters, in the user's language, without quotes or a final period. "
+    "Choose out_of_scope for unrelated requests even if phrased as "
     "a plan, code example or artifact. Set language to en or es and leave message, questions and terms empty. "
     "Use conversation for greetings, capabilities or restating prior messages and saved_artifact contents. "
     "Quote a saved artifact as written when asked; it is historical chat content. Reply in the user's language; "
@@ -428,10 +430,12 @@ def perform(job_id, attempt):
             return evidence.collect(db, current_chat, current_actor, terms, question, stopped=stopped, settings=settings,
                                     kinds=kinds, recent_first=recent_first, cited=cited)
 
+    title = ""
+
     def save(result, data, sources, interaction, choices=()):
         graphs.authorize(chat.repository_id, actor.id, enabled=chat.graph_enabled, initiator=False)
         with transaction() as db:
-            job, turn, _, repo, checked_actor, _ = current(db, job_id, attempt, lock=True)
+            job, turn, saved_chat, repo, checked_actor, _ = current(db, job_id, attempt, lock=True)
             # Save the answer, its verified citation targets and terminal status atomically.
             mask = SimpleNamespace(redact=source_redactor(db, checked_actor, repo))
             turn.answer = validate_answer(redacted_context(mask, result), data)
@@ -443,6 +447,11 @@ def perform(job_id, attempt):
             if baseline:
                 job.payload["plan_baseline"] = baseline["filename"]
             job.status, job.lease_until, job.error, job.finished_at = "done", None, None, now()
+            first = db.scalar(select(RepositoryChatTurn.question).where(RepositoryChatTurn.chat_id == saved_chat.id)
+                              .order_by(RepositoryChatTurn.created_at, RepositoryChatTurn.job_id).limit(1))
+            # Replace only the default title from the first question; a title the user chose stays.
+            if title and first is not None and saved_chat.title == first[:100]:
+                saved_chat.title = mask.redact(title)[:100]
 
     if greeting:
         save(greeting.model_dump(mode="json"), {**context, "evidence": {}}, [], "social")
@@ -483,6 +492,7 @@ def perform(job_id, attempt):
             source_kinds.append("pull request or branch changes")
         lookup = call("lookup", {**context, "source_kinds": source_kinds}, LOOKUP, planning.Interaction,
                       validate_interaction)
+        title = lookup.get("title", "")
         if lookup["mode"] == "out_of_scope":
             message = ("Puedo ayudarte con el código, los hallazgos y los cambios de este repositorio."
                        if lookup.get("language") == "es" else

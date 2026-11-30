@@ -176,6 +176,8 @@ class Interaction(StrictModel):
     evidence_kinds: list[EvidenceKind] = Field(default_factory=list, max_length=7)
     trace_code: bool = False
     recent_runs_first: bool = False
+    # A short name for the conversation; it replaces the truncated first question until the user renames the chat.
+    title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] = ""
 
 
 def social_reply(output, question):
