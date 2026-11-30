@@ -932,3 +932,43 @@ test("choose a branch scope before the first message", async ({ page }) => {
   await page.getByRole("option", { name: "#12 Retry failed reviews" }).click();
   await expect(page).toHaveURL(/\?pr=pr-12$/);
 });
+
+test("open all artifacts from a chat without its own artifacts", async ({ page }) => {
+  await mockRepository(page);
+  await page.goto(chatPage);
+  await page.getByRole("button", { name: "Artifacts", exact: true }).click();
+  const popover = page.getByRole("dialog", { name: "Saved artifacts" });
+  await expect(popover).toContainText("This chat has no saved artifacts yet.");
+  await popover.getByRole("link", { name: "View all artifacts" }).click();
+  await expect(page).toHaveURL(new RegExp(chatPage + "/artifacts$"));
+});
+
+test("truncate long chat titles in the history without horizontal scrolling", async ({ page }) => {
+  const server = await mockRepository(page);
+  const title = "Explain why the review queue retries every failed provider call ".repeat(4).trim();
+  server.saved.set(savedId, { ...summary(savedId, title), branch: "feature/a-very-long-branch-name-for-history", turns: [turn(prompt, "done")] });
+  await page.goto(chatPage);
+  await page.getByRole("button", { name: "Previous chats" }).click();
+  const history = page.getByRole("navigation", { name: "Previous chats" });
+  await expect(history.getByRole("link", { name: new RegExp(title.slice(0, 30)) })).toBeVisible();
+  const overflow = await history.locator("ul").evaluate((list) => list.scrollWidth - list.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+  await expect(history.getByRole("button", { name: "Actions for " + title })).toBeInViewport();
+});
+
+test("show a flow diagram at full height without its own vertical scrollbar", async ({ page }) => {
+  const server = await mockRepository(page);
+  const nodes = Array.from({ length: 14 }, (_, index) => "Step " + (index + 1));
+  const diagram: Schema["ChatDiagram"] = { kind: "diagram", title: "Long flow", nodes,
+    edges: nodes.slice(1).map((_, index) => ({ source: index, target: index + 1 })) };
+  server.saved.set(savedId, { ...summary(savedId, "Flow"), turns: [{ ...turn(prompt, "done"),
+    answer: { ...answer, artifacts: [diagram] } }] });
+  await page.goto(chatPage + "?chat=" + savedId);
+  await page.getByRole("button", { name: "Artifacts (1)" }).click();
+  await page.getByRole("dialog", { name: "Saved artifacts" }).getByRole("button", { name: /Long flow/ }).click();
+  const region = page.getByRole("region", { name: "Long flow diagram" });
+  await expect(region).toBeVisible();
+  const { scroll, client } = await region.evaluate((element) => ({ scroll: element.scrollHeight, client: element.clientHeight }));
+  expect(scroll).toBeLessThanOrEqual(client);
+  expect(client).toBeGreaterThan(512);
+});
