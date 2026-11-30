@@ -140,7 +140,7 @@ def test_chat_inference_history_artifacts_and_replay(chat_api, client):
     assert submit(client, path, body) == turn
     assert client.post(path + "/turns", json={**body, "request_id": str(uuid4())}).status_code == 409
     assert client.post(path + "/turns", json={**body, "question": "Different"}).status_code == 409
-    assert jobs.job_queue("repository_chat") == "summaries"
+    assert jobs.job_queue("repository_chat") == "chat"
     jobs.execute_job(turn)
     jobs.execute_job(turn)
     chat = client.get(path).json()
@@ -855,3 +855,29 @@ def test_upgrade_turns_chat_off_for_existing_repositories_only(seed):
             service.require_enabled(db.get(Repository, 22))
         service.require_enabled(db.get(Repository, 24))
     assert ChatSettings().enabled and ChatSettings().max_files is None and ChatSettings().max_question_chars == 50000
+
+
+def test_dispatch_shares_chat_slots_across_repositories(seed, monkeypatch):
+    start = now() - timedelta(minutes=10)
+    with transaction() as db:
+        for index in range(2):
+            db.add(Job(id=f"busy-{index}", kind="repository_chat", payload={"repository_id": 1}, status="running",
+                       lease_until=now() + timedelta(minutes=5)))
+        rows = [("wait-1", 1), ("first-2", 2), ("second-2", 2), ("third-2", 2), ("wait-3", 3)]
+        for index, (job_id, repository_id) in enumerate(rows):
+            db.add(Job(id=job_id, kind="repository_chat", payload={"repository_id": repository_id},
+                       available_at=start + timedelta(seconds=index)))
+        db.add(Job(id="summary", kind="generate_summary", payload={}, available_at=start))
+    sent = []
+    monkeypatch.setattr(jobs.execute_job, "apply_async", lambda **kw: sent.append((kw["args"][0], kw["queue"])))
+    jobs.dispatch()
+    # Repository 1 is full, repository 2 takes its two slots, and the worker then has no free slot for repository 3.
+    assert sorted(sent) == [("first-2", "chat"), ("second-2", "chat"), ("summary", "summaries")]
+    sent.clear()
+    jobs.dispatch()
+    assert sent == []
+    with transaction() as db:
+        db.get(Job, "busy-0").status = "done"
+        db.get(Job, "first-2").status = "done"
+    jobs.dispatch()
+    assert sorted(sent) == [("third-2", "chat"), ("wait-1", "chat")]

@@ -29,6 +29,8 @@ Upgrading from v0.1.2 or earlier turns MCP off, revokes the old grants, and canc
 
 Each API process allows two concurrent MCP transport or OAuth setup requests (`CM_MCP_MAX_CONCURRENT_REQUESTS`). When busy it returns HTTP 429 with `Retry-After: 2`. Its separate database pool defaults to six connections (`CM_MCP_DB_POOL_SIZE`), zero overflow, and a one-second checkout timeout. Include this limit for each API process when sizing PostgreSQL alongside web and worker pools. Browser administration and OAuth endpoint discovery remain available during MCP overload.
 
+Repository chat runs on its own `chat-worker`, so chats do not delay PR summaries. It runs four chats at a time (`CM_CHAT_CONCURRENCY`), with at most two running for each repository. Each chat answers one message at a time. Set it in `.env` so the worker and the dispatcher use the same value.
+
 ## Develop locally
 
 Use Docker Compose and Python 3.12+. Create a [Smee channel](https://smee.io/) to relay GitHub webhooks to your local stack.

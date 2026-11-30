@@ -1,5 +1,6 @@
 import json
 import logging
+from collections import Counter
 from datetime import timedelta
 from typing import Any
 
@@ -630,6 +631,10 @@ def execute_job(job_id: str):
             _mcp.execution_context.reset(_mcp_token)
 
 
+# Running chats per repository, so one project cannot take every chat worker slot.
+CHAT_REPOSITORY_SLOTS = 2
+
+
 def job_queue(kind, payload=None):
     if kind in CODE_GRAPH_KINDS:
         return "code-graph"
@@ -639,7 +644,9 @@ def job_queue(kind, payload=None):
         return "sync"
     if kind == "verify_fixes":
         return "verification"
-    if kind in {"summarize_review", "generate_summary", "repository_chat"}:
+    if kind == "repository_chat":
+        return "chat"
+    if kind in {"summarize_review", "generate_summary"}:
         return "summaries"
     if kind in {"review", "assess_candidates", "test_connection", "generate_background"}:
         return "reviews"
@@ -740,6 +747,13 @@ def dispatch():
                     connection = db.scalar(select(Connection).where(Connection.id == job.payload["connection_id"]).with_for_update())
                     if connection_test_matches(job, connection):
                         connection.last_test, connection.tested_at = job.error, now()
+        # Count claimed and recently sent chats so the broker never queues them behind one busy repository.
+        chat_busy = Counter(db.scalars(select(Job.payload["repository_id"].as_integer()).where(
+            Job.kind == "repository_chat",
+            or_(Job.status == "running",
+                and_(Job.status == "queued", Job.dispatched_at >= now() - timedelta(seconds=45))),
+        )))
+        chat_capacity = max(0, settings().chat_concurrency - sum(chat_busy.values()))
         candidates = list(
             db.scalars(
                 select(Job)
@@ -769,6 +783,12 @@ def dispatch():
             if job.kind == "repository_chat" and job.payload.get("expires_at") and now().timestamp() >= job.payload["expires_at"]:
                 job.status, job.error = "failed", "The queued chat request expired. Send the message again."
                 continue
+            if queue == "chat":
+                repository_id = job.payload["repository_id"]
+                if not chat_capacity or chat_busy[repository_id] >= CHAT_REPOSITORY_SLOTS:
+                    continue
+                chat_capacity -= 1
+                chat_busy[repository_id] += 1
             execute_job.apply_async(
                 args=[job.id], queue=queue
             )
