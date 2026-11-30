@@ -74,15 +74,17 @@ def chat_for(db, repo, actor, chat_id):
     return row
 
 
-def selected_connection(db, repo):
+def selected_connection(db, repo, connection_id=None, model=""):
     override = repo.chat_settings.get("connection_id")
-    identity = override or repo.connection_id
+    default = override or repo.connection_id
+    identity = connection_id or default
     selected = db.get(Connection, identity) if identity else None
     if not selected or selected.kind != "api":
         raise ValueError("Select a shared API connection in repository settings to start a chat.")
     result = connection_snapshot(selected, workflow=True)
-    inherited_model = None if override else repo.settings.get("model")
-    result["model"] = (repo.chat_settings.get("model") or inherited_model or selected.model).strip()
+    if not model and identity == default:
+        model = repo.chat_settings.get("model") or (None if override else repo.settings.get("model"))
+    result["model"] = (model or selected.model or "").strip()
     if not result["model"]:
         raise ValueError("Select a model in repository settings to start a chat.")
     return selected, result
@@ -140,11 +142,12 @@ def submit(db, repo, actor, remote, chat_id, body):
     if not question.strip():
         raise ValueError("Enter a text question.")
     requested = body.finding.model_dump(mode="json") if body.finding else None
+    selection = {"connection_id": body.connection_id, "model": body.model}
     greeting = planning.social_reply(body.output, question) if requested is None else None
     # Resolve a new conversation's revision before taking the per-repository submission lock.
     new_head = None
     if not db.get(RepositoryChat, chat_id):
-        selected_connection(db, repo)
+        selected_connection(db, repo, **selection)
         config = db.get(CodeGraphRepository, repo.id)
         new_head = config.default_sha if config and config.enabled and config.default_sha else graphs.default_head(repo, remote, db=db)
     # Serialize first turns, double submissions and the active-turn check.
@@ -158,7 +161,9 @@ def submit(db, repo, actor, remote, chat_id, body):
         previous = db.execute(turns(db, chat_id).where(RepositoryChatTurn.request_id == str(body.request_id))).first()
         if previous:
             if (previous[0].question != question or previous[0].output != body.output
-                    or previous[1].payload.get("requested_finding") != requested):
+                    or previous[1].payload.get("requested_finding") != requested
+                    or previous[1].payload.get("selection", {"connection_id": None, "model": ""}) != selection
+                    or previous[1].payload.get("effort", "medium") != body.effort):
                 raise HTTPException(409, "This request ID already belongs to a different message.")
             return turn_out(*previous, redact)
         if settings.max_turns and db.scalar(select(func.count()).select_from(RepositoryChatTurn)
@@ -172,7 +177,7 @@ def submit(db, repo, actor, remote, chat_id, body):
     if settings.max_active_turns and db.scalar(select(func.count(Job.id)).join(RepositoryChatTurn).join(RepositoryChat)
             .where(RepositoryChat.repository_id == repo.id, Job.status.in_(ACTIVE))) >= settings.max_active_turns:
         raise HTTPException(409, "The repository has reached its active chat request limit.")
-    _, connection = selected_connection(db, repo)
+    _, connection = selected_connection(db, repo, **selection)
     if not chat:
         config = db.get(CodeGraphRepository, repo.id, populate_existing=True)
         enabled = bool(config and config.enabled)
@@ -187,7 +192,7 @@ def submit(db, repo, actor, remote, chat_id, body):
     job = enqueue(db, "repository_chat", {
         **analysis.new_engine_snapshot(repo.settings), "execution_limits": analysis.EXECUTION_LIMITS,
         "actor_id": actor.id, "repository_id": repo.id, "chat_id": chat_id, "head": chat.commit_sha,
-        "connection": connection, "connection_id": connection["id"],
+        "connection": connection, "connection_id": connection["id"], "selection": selection, "effort": body.effort,
         "requested_finding": requested,
         "limits": settings.model_dump(exclude={"enabled", "connection_id", "model"}),
         "file_policy": file_policy.policy(repo.settings), "expires_at": now().timestamp() + ttl if ttl else None,

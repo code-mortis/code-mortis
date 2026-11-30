@@ -59,8 +59,8 @@ test("chat settings save the connection, model and independent limits", async ({
   await expect(chat.getByRole("spinbutton", { name: "Question length (characters)" })).toHaveValue("50000");
   await expect(chat.getByRole("checkbox", { name: "Unlimited question length (characters)" })).not.toBeChecked();
   await expect(chat.getByRole("checkbox", { name: "Unlimited source files" })).toBeChecked();
-  await chooseOption(page, chat.getByRole("combobox", { name: "Chat AI connection" }), "Team reviews");
-  await chooseOption(page, chat.getByRole("combobox", { name: "Chat model" }), "next-model");
+  await chooseOption(page, chat.getByRole("combobox", { name: "Default connection" }), "Team reviews");
+  await chooseOption(page, chat.getByRole("combobox", { name: "Default model" }), "next-model");
   await chat.getByRole("checkbox", { name: "Unlimited output tokens per call" }).uncheck();
   await chat.getByRole("spinbutton", { name: "Output tokens per call" }).fill("12000");
   await toggle.click();

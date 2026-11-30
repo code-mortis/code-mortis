@@ -154,7 +154,7 @@ def current(db, job_id, attempt, *, lock=False):
         raise ReviewStopped("The conversation no longer owns this message.")
     repo, actor, _ = graphs.local_access(db, chat.repository_id, chat.actor_id, enabled=chat.graph_enabled, initiator=False)
     service.require_enabled(repo)
-    selected, snapshot = service.selected_connection(db, repo)
+    selected, snapshot = service.selected_connection(db, repo, **config.get("selection", {}))
     if snapshot != config["connection"] or chat.policy_digest != service.policy(repo):
         raise ReviewStopped("The repository connection or file policy changed. Start a new chat.")
     if scope := config.get("finding_scope"):
@@ -410,7 +410,7 @@ def perform(job_id, attempt):
             revisions={"head": chat.commit_sha}, instructions=instructions, schema=provider_schema(schema),
             validator=lambda value, supplied: validate(redacted_context(redact, value), supplied),
             authorize=check, stopped=stopped, timeout=max(0.01, deadline - time.monotonic()) if deadline is not None else None,
-            token_budget=config["limits"]["token_budget"], on_text=on_text)
+            token_budget=config["limits"]["token_budget"], effort=config.get("effort", "medium"), on_text=on_text)
         return result
 
     def collect(terms, kinds, *, question=search_question, recent_first=False, cited=()):

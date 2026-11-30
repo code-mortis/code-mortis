@@ -3016,6 +3016,19 @@ export interface components {
              */
             output: "auto" | "chart" | "diagram" | "plan" | "file";
             finding?: components["schemas"]["ChatFindingRef"] | null;
+            /** Connection Id */
+            connection_id?: string | null;
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /**
+             * Effort
+             * @default medium
+             * @enum {string}
+             */
+            effort: "low" | "medium" | "high";
         };
         /** ChatQuestion */
         ChatQuestion: {

@@ -670,14 +670,14 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
               <Switch id={`${id}-chat-enabled`} aria-describedby={`${id}-chat-enabled-hint`} checked={chatSettings.enabled ?? true}
                 onCheckedChange={(value) => setChatSettings((current) => ({ ...current, enabled: value }))} />
             </div>
-            <Field label="Chat AI connection">{(fieldId) =>
+            <Field label="Default connection" hint="New messages use this connection unless the person chooses another model in the chat.">{(fieldId) =>
               <SearchSelect id={fieldId} disabled={connections.isPending} value={chatSettings.connection_id ?? ""}
                 placeholder="Use repository AI connection" options={[
                   { value: "", label: "Use repository AI connection" },
                   ...sharedConnections.map((item) => ({ value: item.id, label: item.name })),
                 ]} onChange={(value) => setChatSettings((current) => ({ ...current, connection_id: value || null, model: "" }))} />
             }</Field>
-            <ModelPicker key={chatConnectionId} label="Chat model" value={chatSettings.model ?? ""}
+            <ModelPicker key={chatConnectionId} label="Default model" value={chatSettings.model ?? ""}
               onChange={(model) => setChatSettings((current) => ({ ...current, model }))}
               path={chatConnectionId ? `/connections/${chatConnectionId}/models?repository_id=${repo.id}` : undefined}
               enabled={!!chatConnectionId && section === "chat"}

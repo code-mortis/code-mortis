@@ -693,6 +693,30 @@ def test_chat_configuration_is_independent_and_survives_disabling(chat_api, clie
     submit(client, path, {**body, "request_id": str(uuid4()), "question": "x" * 3001})
 
 
+def test_message_chooses_connection_and_model(chat_api, client):
+    from code_mortis.models import Connection
+
+    path, body, _, calls = chat_api
+    with transaction() as db:
+        default = db.get(Connection, "connection")
+        db.add(Connection(id="other-api", name="Other API", kind="api", provider=default.provider,
+                          protocol=default.protocol, base_url=default.base_url, model="other-default",
+                          options=default.options, secret=default.secret))
+    assert client.post(path + "/turns", json={**body, "connection_id": "missing"}).status_code == 422
+    assert client.post(path + "/turns", json={**body, "effort": "max"}).status_code == 422
+    chosen = {**body, "connection_id": "other-api", "model": "picked-model", "effort": "high"}
+    turn = submit(client, path, chosen)
+    assert client.post(path + "/turns", json={**chosen, "model": "another"}).status_code == 409
+    assert client.post(path + "/turns", json={**chosen, "effort": "low"}).status_code == 409
+    with transaction() as db:
+        assert db.get(Job, turn).payload["connection_id"] == "other-api"
+    jobs.execute_job(turn)
+    assert calls and all(c["model"] == "picked-model" and c["reasoning_effort"] == "high" for c in calls)
+    calls.clear()
+    jobs.execute_job(submit(client, path, {**body, "request_id": str(uuid4()), "connection_id": "other-api"}))
+    assert calls and all(c["model"] == "other-default" for c in calls)
+
+
 def test_chat_cancel_and_session_boundaries(chat_api, client):
     path, body, _, calls = chat_api
     assert client.post(path + "/turns", json=body, headers={"x-csrf-token": "wrong"}).status_code == 403

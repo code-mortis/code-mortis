@@ -24,6 +24,10 @@ class ChatInput(StrictModel):
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100000)]
     output: OutputKind = "auto"
     finding: ChatFindingRef | None = None
+    # Omit both to use the repository's default chat connection and model.
+    connection_id: str | None = Field(default=None, min_length=1, max_length=36)
+    model: Annotated[str, StringConstraints(strip_whitespace=True, max_length=150)] = ""
+    effort: Literal["low", "medium", "high"] = "medium"
 
 
 class ChatDocument(StrictModel):

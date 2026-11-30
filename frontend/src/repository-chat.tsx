@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, ArrowUp, Braces, Check, ChevronDown, Copy, CopyPlus, Download, FileText, Files, GitCommitHorizontal, Info, Link2, LoaderCircle, MessageSquareOff, Network, PanelRightOpen, Pencil, RotateCcw, Settings2, ShieldCheck, Square, SquarePen, TriangleAlert, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -10,7 +10,8 @@ import { breadcrumbActionsId } from "./components/app-breadcrumb";
 import { ChatArtifact, chatArtifactName } from "./components/repository-chat-artifact";
 import { ChatQuestions } from "./components/repository-chat-questions";
 import { Button } from "./components/ui/button";
-import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger } from "./components/ui/combobox";
+import { Combobox, ComboboxCollection, ComboboxContent, ComboboxEmpty, ComboboxGroup, ComboboxInput, ComboboxItem, ComboboxLabel, ComboboxList, ComboboxTrigger } from "./components/ui/combobox";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "./components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "./components/ui/popover";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./components/ui/sheet";
 import { Skeleton } from "./components/ui/skeleton";
@@ -24,7 +25,9 @@ type ChatTurn = Schema["ChatTurnOut"];
 type ChatSource = Schema["ChatSource"];
 type Artifact = Schema["ChatAnswer"]["artifacts"][number];
 type Output = NonNullable<Schema["ChatInput"]["output"]>;
-type Draft = { question: string; output: Output; requestId?: string; newChatId?: string; finding?: ChatFindingRef | null };
+type ModelChoice = { connection_id: string; model: string };
+type Effort = Schema["ChatInput"]["effort"];
+type Draft = { question: string; output: Output; requestId?: string; requestModel?: string; newChatId?: string; finding?: ChatFindingRef | null };
 type SendInput = { chatId: string; body: Schema["ChatInput"] };
 type CancelInput = { chatId: string; turnId: string };
 type ArtifactEntry = { id: string; artifact: Artifact };
@@ -73,6 +76,84 @@ function OutputPicker({ value, disabled, onChange }: { value: Output; disabled: 
           {mode.label}
         </ComboboxItem>}
       </ComboboxList>
+    </ComboboxContent>
+  </Combobox>;
+}
+
+const efforts: { value: Effort; label: string }[] = [
+  { value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" },
+];
+
+function EffortPicker({ value, disabled, onChange }: { value: Effort; disabled: boolean; onChange: (value: Effort) => void }) {
+  const label = efforts.find((effort) => effort.value === value)?.label ?? "Medium";
+  return <DropdownMenu>
+    <DropdownMenuTrigger asChild disabled={disabled}>
+      <Button type="button" variant="ghost" size="sm" aria-label={`Effort: ${label}`}
+        className="h-8 rounded-full text-xs text-muted-foreground hover:bg-muted aria-expanded:bg-muted pointer-coarse:h-11">{label}</Button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent side="top" align="start" className="w-36">
+      <DropdownMenuLabel>Effort</DropdownMenuLabel>
+      <DropdownMenuRadioGroup value={value} onValueChange={(next) => onChange(next as Effort)}>
+        {efforts.map((effort) => <DropdownMenuRadioItem key={effort.value} value={effort.value} className="pointer-coarse:min-h-11">
+          {effort.label}
+        </DropdownMenuRadioItem>)}
+      </DropdownMenuRadioGroup>
+    </DropdownMenuContent>
+  </DropdownMenu>;
+}
+
+type ModelItem = { key: string; choice: ModelChoice | null; label: string };
+
+function ModelPicker({ repositoryId, value, disabled, onChange }: {
+  repositoryId: string; value: ModelChoice | null; disabled: boolean; onChange: (value: ModelChoice | null) => void;
+}) {
+  const { repository } = useWorkspaceNavigation();
+  const [opened, setOpened] = useState(false);
+  const connectionsPath = "/connections?repository_id=" + repositoryId;
+  const connections = useQuery({ queryKey: [connectionsPath], queryFn: () => api<Schema["ConnectionOut"][]>(connectionsPath), retry: false });
+  const shared = connections.data?.filter((connection) => connection.kind === "api") ?? [];
+  // Catalogs call each provider, so load them only after the person opens the picker.
+  const catalogs = useQueries({ queries: shared.map((connection) => {
+    const path = "/connections/" + connection.id + "/models?repository_id=" + repositoryId;
+    return { queryKey: [path], queryFn: () => api<Schema["ModelCatalog"]>(path), enabled: opened, retry: false, staleTime: 300_000 };
+  }) });
+  const chat = repository?.chat_settings;
+  const defaultId = chat?.connection_id || repository?.connection_id;
+  const defaultModel = chat?.model || (!chat?.connection_id && repository?.settings.model) || shared.find((c) => c.id === defaultId)?.model || "";
+  const fallback: ModelItem = { key: "", choice: null, label: defaultModel ? "Default · " + defaultModel : "Default model" };
+  const groups = [{ value: "Default", items: [fallback] }, ...shared.map((connection, index) => {
+    const models = catalogs[index]?.data?.models?.map((model) => model.id) ?? [];
+    const ids = models.length ? models : connection.model ? [connection.model] : [];
+    return { value: connection.name, items: ids.map((model): ModelItem =>
+      ({ key: connection.id + "\u0000" + model, choice: { connection_id: connection.id, model }, label: model })) };
+  }).filter((group) => group.items.length)];
+  const selected = value
+    ? groups.flatMap((group) => group.items).find((item) => item.choice?.connection_id === value.connection_id && item.choice?.model === value.model)
+      ?? { key: value.connection_id + "\u0000" + value.model, choice: value, label: value.model }
+    : fallback;
+  const label = value ? value.model : defaultModel || "Default model";
+  const loading = catalogs.some((catalog) => catalog.isFetching);
+  return <Combobox items={groups} value={selected} itemToStringLabel={(item: ModelItem) => item.label}
+    isItemEqualToValue={(item: ModelItem, current: ModelItem) => item.key === current.key} autoHighlight disabled={disabled}
+    onOpenChange={(open) => { if (open) setOpened(true); }} onValueChange={(item: ModelItem | null) => { if (item) onChange(item.choice); }}>
+    <ComboboxTrigger render={<Button type="button" variant="ghost" size="sm" />} aria-label={`Model: ${label}`}
+      className="h-8 max-w-48 gap-1.5 rounded-full text-xs text-muted-foreground hover:bg-muted aria-expanded:bg-muted pointer-coarse:h-11">
+      <span className="truncate">{label}</span>
+    </ComboboxTrigger>
+    <ComboboxContent side="top" aria-label="Model" className="w-72 min-w-0">
+      <ComboboxInput aria-label="Find a model" placeholder="Find a model…" showTrigger={false} />
+      <ComboboxEmpty>{loading ? "Loading models…" : "No models found."}</ComboboxEmpty>
+      <ComboboxList>
+        {(group: (typeof groups)[number]) => <ComboboxGroup key={group.value} items={group.items}>
+          <ComboboxLabel>{group.value}</ComboboxLabel>
+          <ComboboxCollection>
+            {(item: ModelItem) => <ComboboxItem key={item.key} value={item} className="min-h-8 pointer-coarse:min-h-11">
+              <span className="truncate">{item.label}</span>
+            </ComboboxItem>}
+          </ComboboxCollection>
+        </ComboboxGroup>}
+      </ComboboxList>
+      {loading && <p role="status" className="px-3 py-2 text-xs text-muted-foreground">Loading models…</p>}
     </ComboboxContent>
   </Combobox>;
 }
@@ -434,6 +515,9 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
     id: artifactId(id, index), artifact,
   })));
   const artifact = entries.find(({ id }) => id === openedArtifact)?.artifact;
+  const [model, setModel] = useState<ModelChoice | null>(null);
+  const [effort, setEffort] = useState<Effort>("medium");
+  const modelKey = (model ? model.connection_id + "\u0000" + model.model : "") + "\u0000" + effort;
   const draftKey = selected ?? "new:" + findingKey(linkedFinding);
   const draft = drafts[draftKey] ?? {
     question: linkedFinding ? "Explain this finding and where it was detected." : "",
@@ -508,10 +592,10 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
     const question = message.trim();
     if (!question || cannotEdit || activeTurn) return;
     const requestId = (!reply && draft.question.trim() === question && draft.output === output
-      && findingKey(finding) === findingKey(draft.finding) ? draft.requestId : undefined) ?? crypto.randomUUID();
+      && findingKey(finding) === findingKey(draft.finding) && draft.requestModel === modelKey ? draft.requestId : undefined) ?? crypto.randomUUID();
     const chatId = selected ?? draft.newChatId ?? crypto.randomUUID();
-    if (!reply) setDrafts((previous) => ({ ...previous, [draftKey]: { question: message, output, finding, requestId, newChatId: chatId } }));
-    send.mutate({ chatId, body: { request_id: requestId, question, output, ...(finding ? { finding } : {}) } }, {
+    if (!reply) setDrafts((previous) => ({ ...previous, [draftKey]: { question: message, output, finding, requestId, requestModel: modelKey, newChatId: chatId } }));
+    send.mutate({ chatId, body: { request_id: requestId, question, output, ...(finding ? { finding } : {}), connection_id: model?.connection_id ?? null, model: model?.model ?? "", effort } }, {
       onSuccess: (turn) => {
         if (!reply) setDrafts((previous) => {
           const next = { ...previous };
@@ -613,6 +697,8 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
         }} />
       <div className="flex min-h-9 items-center justify-between gap-2 px-1">
         <OutputPicker value={draft.output} disabled={cannotEdit} onChange={(output) => editDraft(draft.question, output)} />
+        <ModelPicker repositoryId={repositoryId} value={model} disabled={cannotEdit} onChange={setModel} />
+        <EffortPicker value={effort} disabled={cannotEdit} onChange={setEffort} />
         <div className="ml-auto flex items-center gap-2">
           {activeTurn && <Button type="button" size="icon" variant="outline" className="rounded-full pointer-coarse:size-11"
             aria-label="Cancel answer" title="Cancel answer" disabled={cancel.isPending} onClick={cancelTurn}>

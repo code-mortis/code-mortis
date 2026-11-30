@@ -306,6 +306,10 @@ test("retry a lost send response with the same request and cancel the one queued
   await expect(trigger).toBeFocused();
   expect(server.submissions).toHaveLength(0);
   await trigger.press("Tab");
+  await expect(page.getByRole("combobox", { name: /^Model:/ })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: /^Effort:/ })).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(send(page)).toBeFocused();
   await send(page).click();
   await expect(page.getByText(/Could not reach Code Mortis/)).toBeVisible();
@@ -324,6 +328,41 @@ test("retry a lost send response with the same request and cancel the one queued
   await expect(messages(page).getByText("Answer cancelled.", { exact: true })).toBeVisible();
   await composer(page).fill("Check the review settings.");
   await expect(send(page)).toBeEnabled();
+});
+
+test("choose a model from any shared connection for the next message", async ({ page }) => {
+  const server = await mockRepository(page);
+  const catalogs: string[] = [];
+  await page.route("**/api/v1/connections**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/models")) {
+      catalogs.push(path);
+      const models = path.includes("/second/") ? ["fast-model", "deep-model"] : ["base-model"];
+      return route.fulfill({ json: { models: models.map((id) => ({ id, name: id })) } });
+    }
+    return route.fulfill({ json: [
+      { id: "connection", name: "Team API", kind: "api", model: "base-model" },
+      { id: "second", name: "Second API", kind: "api", model: "fast-model" },
+    ] });
+  });
+  await page.goto(chatPage);
+  const trigger = page.getByRole("combobox", { name: /^Model:/ });
+  await expect(trigger).toHaveAccessibleName("Model: base-model");
+  expect(catalogs).toHaveLength(0);
+  await trigger.click();
+  const options = page.getByRole("listbox");
+  await expect(options.getByRole("option")).toHaveText(["Default · base-model", "base-model", "fast-model", "deep-model"]);
+  await expect(options.getByText("Second API", { exact: true })).toBeVisible();
+  await page.getByRole("combobox", { name: "Find a model" }).fill("deep");
+  await options.getByRole("option", { name: "deep-model" }).click();
+  await expect(trigger).toHaveAccessibleName("Model: deep-model");
+  await page.getByRole("button", { name: "Effort: Medium" }).click();
+  await page.getByRole("menuitemradio", { name: "High" }).click();
+  await expect(page.getByRole("button", { name: "Effort: High" })).toBeVisible();
+  await composer(page).fill("Explain the queue.");
+  await send(page).click();
+  await expect.poll(() => server.submissions.length).toBe(1);
+  expect(server.submissions[0]).toMatchObject({ connection_id: "second", model: "deep-model", effort: "high" });
 });
 
 test("switch saved chats and clear a displayed answer when repository access is revoked", async ({ page }) => {
