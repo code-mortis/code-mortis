@@ -173,6 +173,10 @@ test("open repository chat from Code graph and reopen its saved answer and files
   await composer(page).fill(prompt);
   await composer(page).press("Enter");
   await expect(messages(page).getByText("Answer queued…", { exact: true })).toBeVisible();
+  // A short first thread must use the full column, so the message bubble does not wrap early.
+  const region = (await page.getByRole("region", { name: "Chat messages" }).boundingBox())!;
+  const thread = (await page.getByRole("heading", { name: "Messages" }).locator("..").boundingBox())!;
+  expect(thread.width).toBeGreaterThanOrEqual(Math.min(region.width - 8, 736) - 1);
   await expect(send(page)).toBeDisabled();
   expect(server.submissions).toHaveLength(1);
   const submitted = server.submissions[0];

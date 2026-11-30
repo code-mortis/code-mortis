@@ -621,18 +621,18 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
     {toolbarSlot && createPortal(toolbar, toolbarSlot)}
 
     <div ref={threadLog} aria-label="Chat messages" role="region" className="flex flex-1 flex-col px-1">
-      {invalidChat || invalidFinding ? <div className="mx-auto max-w-[46rem] py-16 text-center">
+      {invalidChat || invalidFinding ? <div className="mx-auto w-full max-w-[46rem] py-16 text-center">
         <h2 className="text-base font-semibold">{invalidFinding ? "Finding link is invalid" : "Chat link is invalid"}</h2>
         <p className="mt-2 text-sm text-muted-foreground">Choose a saved chat or start a new chat.</p>
       </div>
-        : detail.error ? <div className="mx-auto max-w-[46rem] space-y-3 py-6">
+        : detail.error ? <div className="mx-auto w-full max-w-[46rem] space-y-3 py-6">
           <ErrorNotice error={detail.error} title="Could not load this chat" />
           <Button type="button" variant="outline" size="sm" disabled={detail.isFetching} onClick={() => void detail.refetch()}>Retry chat</Button>
-        </div> : selectedUnavailable ? <div aria-label="Loading chat" className="mx-auto max-w-[46rem] space-y-3 py-6">
+        </div> : selectedUnavailable ? <div aria-label="Loading chat" className="mx-auto w-full max-w-[46rem] space-y-3 py-6">
           <Skeleton className="ml-auto h-9 w-5/12 rounded-xl" />
           <Skeleton className="h-3 w-3/4 rounded-sm" />
           <Skeleton className="h-3 w-2/3 rounded-sm" />
-        </div> : chat?.turns.length ? <div className="mx-auto max-w-[46rem] pt-2">
+        </div> : chat?.turns.length ? <div className="mx-auto w-full max-w-[46rem] pt-2">
           <h2 className="sr-only">Messages</h2>
           <p className="mb-6 flex items-center justify-center gap-1.5 text-xs text-muted-foreground" title={chat.commit_sha}>
             <GitCommitHorizontal className="size-3.5" aria-hidden="true" />

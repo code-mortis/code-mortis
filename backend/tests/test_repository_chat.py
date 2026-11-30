@@ -196,6 +196,7 @@ def test_cited_code_is_retrieved_again_even_when_router_suggests_conversation(ch
     assert [(s["path"], s["revision"]) for s in lookup["cited"]] == [("app.py", SHA)]
     turn = client.get(path).json()["turns"][-1]
     assert turn["status"] == "done" and turn["sources"][0]["path"] == "app.py"
+    assert turn["finished_at"] >= turn["created_at"]
 
 
 def test_cited_review_run_does_not_enter_single_finding_flow(chat_api, client):

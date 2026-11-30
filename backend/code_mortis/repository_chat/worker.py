@@ -433,7 +433,7 @@ def perform(job_id, attempt):
                 job.payload["finding_choices"] = choices
             if baseline:
                 job.payload["plan_baseline"] = baseline["filename"]
-            job.status, job.lease_until, job.error = "done", None, None
+            job.status, job.lease_until, job.error, job.finished_at = "done", None, None, now()
 
     if greeting:
         save(greeting.model_dump(mode="json"), {**context, "evidence": {}}, [], "social")
