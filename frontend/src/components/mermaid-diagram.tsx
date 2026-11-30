@@ -4,8 +4,8 @@ import { Code } from "./code";
 
 const MAX_SOURCE = 20_000;
 
-// Fenced blocks without a language that start with a Mermaid diagram type also render.
-export const mermaidStart = /^\s*(?:flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|gantt|pie|journey|mindmap|timeline|gitGraph)\b/;
+// Fenced blocks without a language render only when their first line is a whole Mermaid diagram header.
+export const mermaidStart = /^\s*(?:(?:flowchart|graph)\s+(?:TB|TD|BT|RL|LR)|sequenceDiagram|classDiagram(?:-v2)?|stateDiagram(?:-v2)?|erDiagram|gantt|pie(?:\s+showData)?(?:\s+title\s.*)?|journey|mindmap|timeline|gitGraph)[ \t]*(?:\n|$)/;
 
 export function MermaidDiagram({ source }: { source: string }) {
   const [image, setImage] = useState<{ src: string; width: number }>();

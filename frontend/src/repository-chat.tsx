@@ -477,7 +477,8 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
           {pendingLabel(turn.status, progress?.phase)}
         </p>
         {progress?.text && <div role="region" aria-label="Live answer" className="min-w-0">
-          <Markdown gfm links={false} className="wrap-anywhere text-[0.9375rem] leading-[1.7]">{progress.text}</Markdown>
+          {/* Partial Mermaid source changes on every event; draw diagrams only in the saved answer. */}
+          <Markdown gfm links={false} diagrams={false} className="wrap-anywhere text-[0.9375rem] leading-[1.7]">{progress.text}</Markdown>
         </div>}
       </div> : turn.status === "cancelled" ? <p className="text-sm text-muted-foreground">Answer cancelled.</p>
         : <>

@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import { Code } from "./code";
+import { Code, fileLanguage } from "./code";
 import { ChartNoAxesColumn, Download, FileText, Pencil, Workflow } from "lucide-react";
 import type { Schema } from "../api";
 import { layoutPullDiagram } from "../lib/pr-diagram-layout";
@@ -155,6 +155,9 @@ export function ChatArtifact({ artifact, revise }: { artifact: Artifact; revise?
             ? <Markdown gfm links={false} className="space-y-3 wrap-anywhere text-[0.9375rem] leading-relaxed
               [&_h1]:mt-8 [&_h1]:text-xl [&_h2]:mt-7 [&_h2]:text-lg [&_h3]:mt-5 [&_h3]:text-base"
             >{artifact.content}</Markdown>
+            // Prose and data files wrap; only highlighted source keeps long lines and line numbers.
+            : fileLanguage(artifact.filename) === "text" ? <pre className="whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed" tabIndex={0}
+              aria-label={artifact.filename}>{artifact.content}</pre>
             : <Code path={artifact.filename} label={artifact.filename} startLine={1}>{artifact.content}</Code>}
     </div>
   </section>;

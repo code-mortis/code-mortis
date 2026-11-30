@@ -26,30 +26,7 @@ function loadRenderer() {
   });
 }
 
-function shapeBounds(root: Element): [number, number, number, number] | null {
-  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-  const add = (px: number, py: number) => {
-    if (!Number.isFinite(px) || !Number.isFinite(py)) return;
-    left = Math.min(left, px); top = Math.min(top, py); right = Math.max(right, px); bottom = Math.max(bottom, py);
-  };
-  const walk = (node: Element, dx: number, dy: number) => {
-    if (node.localName === "defs" || node.localName === "marker" || node.localName === "style") return;
-    const move = node.getAttribute("transform")?.match(/translate\(\s*(-?[\d.]+)[\s,]+(-?[\d.]+)/);
-    const ox = dx + (move ? Number(move[1]) : 0), oy = dy + (move ? Number(move[2]) : 0);
-    const n = (name: string) => Number(node.getAttribute(name) ?? 0);
-    if (node.localName === "rect") { add(ox + n("x"), oy + n("y")); add(ox + n("x") + n("width"), oy + n("y") + n("height")); }
-    if (node.localName === "circle" || node.localName === "ellipse") {
-      const rx = n("r") || n("rx"), ry = n("r") || n("ry");
-      add(ox + n("cx") - rx, oy + n("cy") - ry); add(ox + n("cx") + rx, oy + n("cy") + ry);
-    }
-    const points = node.localName === "path" ? node.getAttribute("d") : node.localName === "polygon" ? node.getAttribute("points") : null;
-    const numbers = points?.match(/-?\d*\.?\d+(?:e-?\d+)?/gi)?.map(Number) ?? [];
-    for (let index = 0; index + 1 < numbers.length; index += 2) add(ox + numbers[index], oy + numbers[index + 1]);
-    for (const child of node.children) walk(child, ox, oy);
-  };
-  walk(root, 0, 0);
-  return right > left && bottom > top ? [left, top, right - left, bottom - top] : null;
-}
+const flowchartStart = /^(?:\s*---\n[\s\S]*?\n---[ \t]*\n)?\s*(?:flowchart|graph)\b/;
 
 /** Quote plain node labels, A[text] -> A["text"]; other shapes such as [(db)] or [/io/] stay as written. */
 export function quoteLabels(source: string) {
@@ -64,33 +41,40 @@ export async function renderMermaid(source: string) {
   host.setAttribute("aria-hidden", "true");
   host.style.cssText = "position:fixed;inset:0;visibility:hidden;overflow:hidden;pointer-events:none";
   document.body.append(host);
-  let svg: string;
   try {
     // An SVG image cannot load web fonts, so measure and draw with a system font.
-    const font = '%%{init: {"fontFamily": "Arial, Helvetica, sans-serif"}}%%\n';
+    // The directive goes last so YAML frontmatter stays first and error line numbers match the source.
+    const font = '\n%%{init: {"fontFamily": "Arial, Helvetica, sans-serif"}}%%';
+    let svg: string;
     try {
-      ({ svg } = await mermaid.render(`markdown-diagram-${++renderId}`, font + source, host));
+      ({ svg } = await mermaid.render(`markdown-diagram-${++renderId}`, source + font, host));
     } catch (error) {
-      // Models often leave punctuation such as {} or () unquoted in [label]; retry once with those labels quoted.
+      // Models often leave punctuation such as {} or () unquoted in flowchart [label]s; retry once with those labels quoted.
       const quoted = quoteLabels(source);
-      if (quoted === source) throw error;
-      ({ svg } = await mermaid.render(`markdown-diagram-${++renderId}`, font + quoted, host));
+      if (quoted === source || !flowchartStart.test(source)) throw error;
+      try {
+        ({ svg } = await mermaid.render(`markdown-diagram-${++renderId}`, quoted + font, host));
+      } catch {
+        throw error;
+      }
     }
+    // An image needs a fixed size; Mermaid writes width="100%" and keeps the real size in the viewBox.
+    const element = new DOMParser().parseFromString(svg, "image/svg+xml").documentElement;
+    if (element.localName !== "svg") throw new Error("Invalid diagram markup");
+    // Mermaid's viewBox can be misplaced in the hidden host; measure everything drawn, text included.
+    // Mermaid already put this sanitized (strict) markup in the same hidden host while it rendered.
+    const measured = host.appendChild(document.importNode(element, true)) as unknown as SVGSVGElement;
+    const { x, y, width, height } = measured.getBBox();
+    if (!(width > 0 && height > 0)) throw new Error("Invalid diagram markup");
+    const margin = 8;
+    element.setAttribute("viewBox", [x - margin, y - margin, width + 2 * margin, height + 2 * margin].join(" "));
+    element.setAttribute("width", String(Math.ceil(width + 2 * margin)));
+    element.setAttribute("height", String(Math.ceil(height + 2 * margin)));
+    element.removeAttribute("style");
+    return { svg: new XMLSerializer().serializeToString(element), width: Math.ceil(width + 2 * margin) };
   } finally {
     host.remove();
   }
-  // An image needs a fixed size; Mermaid writes width="100%" and keeps the real size in the viewBox.
-  const element = new DOMParser().parseFromString(svg, "image/svg+xml").documentElement;
-  if (element.localName !== "svg") throw new Error("Invalid diagram markup");
-  // Mermaid measures inside a hidden host, which can misplace the viewBox; use the drawn shapes instead.
-  const [x, y, width, height] = shapeBounds(element) ?? (element.getAttribute("viewBox") ?? "").split(/\s+/).map(Number);
-  if (!(width > 0 && height > 0)) throw new Error("Invalid diagram markup");
-  const margin = 8;
-  element.setAttribute("viewBox", [x - margin, y - margin, width + 2 * margin, height + 2 * margin].join(" "));
-  element.setAttribute("width", String(Math.ceil(width + 2 * margin)));
-  element.setAttribute("height", String(Math.ceil(height + 2 * margin)));
-  element.removeAttribute("style");
-  return { svg: new XMLSerializer().serializeToString(element), width: Math.ceil(width + 2 * margin) };
 }
 
 export async function layoutPullDiagram(diagram: Diagram) {

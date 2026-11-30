@@ -214,8 +214,9 @@ export function Field({
     </div>
   );
 }
-export function Markdown({ children, gfm = false, links = true, citations, className }: {
+export function Markdown({ children, gfm = false, links = true, citations, className, diagrams = true }: {
   children: string;
+  diagrams?: boolean;
   gfm?: boolean;
   links?: boolean;
   citations?: ReadonlyMap<string, string>;
@@ -233,7 +234,7 @@ export function Markdown({ children, gfm = false, links = true, citations, class
             if (!isValidElement<{ children?: ReactNode; className?: string }>(children)) return <pre>{children}</pre>;
             const language = children.props.className?.match(/\blanguage-([\w+-]+)/)?.[1];
             const text = String(children.props.children ?? "");
-            if (language === "mermaid" || (!language && mermaidStart.test(text))) return <MermaidDiagram source={text} />;
+            if (diagrams && (language === "mermaid" || (!language && mermaidStart.test(text)))) return <MermaidDiagram source={text} />;
             return <Code language={language}>{text}</Code>;
           },
           a: ({ href, children }) => {

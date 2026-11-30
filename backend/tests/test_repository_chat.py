@@ -1153,7 +1153,9 @@ def test_artifacts_are_paged_one_artifact_at_a_time(chat_api, client):
             chart = {"kind": "chart", "title": f"Chart {index}", "unit": "Runs", "points": [{"label": "A", "value": 1}]}
             db.add(RepositoryChatTurn(job_id=job.id, chat_id=chat_id, request_id=str(uuid4()), question="q", output="auto",
                                       answer={"message": "m", "citations": [], "questions": [], "artifacts": [
-                                          chart, {"kind": "file", "filename": f"f{index}.txt", "content": "x"}]},
+                                          chart, {"kind": "file", "filename": f"f{index}.txt", "content": "x"},
+                                          # Malformed saved elements are skipped, not a failed page.
+                                          *(["junk", None, {"title": "no kind"}, {"kind": "video"}] if index == 0 else [])]},
                                       sources=[], created_at=now() + timedelta(seconds=index)))
     url = "/api/v1/repositories/22/chat-artifacts"
     first = client.get(url).json()

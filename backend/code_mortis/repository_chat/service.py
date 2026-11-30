@@ -336,6 +336,7 @@ def submit(db, repo, actor, remote, chat_id, body):
 
 
 ARTIFACT_PAGE = 25
+ARTIFACT_KINDS = ("plan", "file", "chart", "diagram")
 
 
 def artifacts(db, repo, actor, redact, kind=None, page=1):
@@ -351,7 +352,9 @@ def artifacts(db, repo, actor, redact, kind=None, page=1):
              .join(chats, chats.c.id == RepositoryChatTurn.chat_id)
              .join(Job, Job.id == RepositoryChatTurn.job_id)
              .join(element, true())
-             .where(Job.status == "done", func.json_typeof(RepositoryChatTurn.answer["artifacts"]) == "array"))
+             .where(Job.status == "done", func.json_typeof(RepositoryChatTurn.answer["artifacts"]) == "array",
+                    # Skip malformed saved elements instead of failing the whole page.
+                    func.json_typeof(value) == "object", value.op("->>")("kind").in_(ARTIFACT_KINDS)))
     if kind:
         query = query.where(value.op("->>")("kind") == kind)
     total = db.scalar(select(func.count()).select_from(query.subquery()))

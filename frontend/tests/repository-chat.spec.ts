@@ -978,7 +978,7 @@ test("show a flow diagram at full height without its own vertical scrollbar", as
 
 test("draw mermaid blocks in a markdown file as images and keep the source", async ({ page }) => {
   const server = await mockRepository(page);
-  const content = "# Architecture\n\n```mermaid\nflowchart TB\n  Browser --> API\n  API --> Worker\n```\n\nUnlabeled:\n\n```\ngraph LR\n  A --> B\n```\n\n```mermaid\nflowchart TB\n  API --> Dist[fallback<br/>/{path:path} -> index.html]\n  API --> DB[(Postgres)]\n```\n\n```mermaid\nflowchart TB\n  A -->\n```\n";
+  const content = "# Architecture\n\n```mermaid\nflowchart TB\n  Browser --> API\n  API --> Worker\n```\n\nUnlabeled:\n\n```\ngraph LR\n  A --> B\n```\n\n```mermaid\nflowchart TB\n  API --> Dist[fallback<br/>/{path:path} -> index.html]\n  API --> DB[(Postgres)]\n```\n\n```mermaid\nflowchart TB\n  A -->\n```\n\n```mermaid\n---\ntitle: Flow\n---\nflowchart TB\n  A --> B\n```\n\n```mermaid\npie title Pets\n  \"Dogs\" : 386\n  \"Cats\" : 85\n```\n\n```\ngraph traversal is O(n)\n```\n";
   server.saved.set(savedId, { ...summary(savedId, "Architecture"), turns: [{ ...turn(prompt, "done"),
     answer: { ...answer, artifacts: [{ kind: "file", filename: "architecture.md", content }] } }] });
   await page.goto(chatPage + "?chat=" + savedId);
@@ -986,7 +986,8 @@ test("draw mermaid blocks in a markdown file as images and keep the source", asy
   await page.getByRole("dialog", { name: "Saved artifacts" }).getByRole("button", { name: /architecture\.md/ }).click();
   const sheet = page.getByRole("dialog").filter({ has: page.getByRole("heading", { name: "Architecture" }) });
   const images = sheet.getByAltText(/^Diagram\./);
-  await expect(images).toHaveCount(3);
+  await expect(images).toHaveCount(5);
+  await expect(sheet.getByText("graph traversal is O(n)")).toBeVisible();
   for (const image of await images.all()) {
     expect(await image.getAttribute("src")).toMatch(/^data:image\/svg\+xml/);
     await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
