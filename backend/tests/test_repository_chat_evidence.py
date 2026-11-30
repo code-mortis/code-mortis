@@ -268,3 +268,21 @@ def test_analytics_evidence_covers_only_the_chat_repository_without_a_github_lis
     assert record["security"]["scans"] == 1
     assert not {"repositories", "categories"} & record["overview"].keys() and "scope" not in record["usage"]
     assert all(r["label"] != "Repository analytics" for r in default.values())
+
+
+def test_overview_uses_saved_context_alone_and_falls_back_to_code_without_it(seed, monkeypatch):
+    loaded = []
+    monkeypatch.setattr(evidence, "add_graph", lambda *a, **kw: loaded.append("code"))
+    chat = SimpleNamespace(repository_id=22, graph_enabled=False, commit_sha="a" * 40)
+    with transaction() as db:
+        repo = db.get(Repository, 22)
+        repo.settings = {**repo.settings, "project_summary": ""}
+        db.flush()
+        evidence.collect(db, chat, db.get(User, 7), [], "What is this repository about?", kinds={"context"})
+        assert loaded == ["code"]
+        repo.settings = {**repo.settings, "project_summary": "A review service."}
+        db.flush()
+        items, _ = evidence.collect(db, chat, db.get(User, 7), [], "What is this repository about?", kinds={"context"})
+    assert loaded == ["code"]
+    assert next(r for r in items.values() if r["label"] == "Configured project context")["project_summary"] == "A review service."
+    assert all(r["kind"] == "context" for r in items.values())
