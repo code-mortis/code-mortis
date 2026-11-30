@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { ArrowUpRight, Bot, Check, Copy, FolderGit2, GitPullRequest, Github, KeyRound, MessagesSquare, MoreHorizontal, Network, Palette, Plug, Plus, Shield, Users } from "lucide-react";
+import { ArrowUpRight, Bot, Check, Copy, FolderGit2, GitPullRequest, Github, KeyRound, Sparkles, MoreHorizontal, Network, Palette, Plug, Plus, Shield, Users } from "lucide-react";
 import {
   api,
   useAction,
@@ -229,7 +229,7 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
   const sections = [
     { value: "reviews", label: "Pull request reviews", icon: GitPullRequest },
     { value: "scan-limits", label: "Security scans", icon: Shield },
-    { value: "chat", label: "Chat", icon: MessagesSquare },
+    { value: "chat", label: "Chat", icon: Sparkles },
     { value: "connection", label: "AI defaults", icon: Plug },
     { value: "context", label: "Project context", icon: FolderGit2 },
     { value: "code-graph", label: "Code graph", icon: Network },

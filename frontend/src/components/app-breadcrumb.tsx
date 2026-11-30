@@ -14,7 +14,9 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
 
-type Crumb = { label: string; to: string; state?: { inbox: string | null; repository: string | null } };
+export const breadcrumbActionsId = "breadcrumb-actions";
+
+type Crumb ={ label: string; to: string; state?: { inbox: string | null; repository: string | null } };
 
 export function AppBreadcrumb({ admin }: { admin: boolean }) {
   const { repository } = useWorkspaceNavigation();
@@ -136,5 +138,7 @@ export function AppBreadcrumb({ admin }: { admin: boolean }) {
         </BreadcrumbItem>
       </BreadcrumbList>
     </Breadcrumb>
+    {/* Pages render their own toolbar here with createPortal. */}
+    <div id={breadcrumbActionsId} className="flex shrink-0 items-center gap-1 empty:hidden" />
   </div>;
 }

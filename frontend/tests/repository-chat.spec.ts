@@ -628,6 +628,15 @@ test("explain disabled chat to members", async ({ page }) => {
   await expect(composer(page)).toHaveCount(0);
 });
 
+test("show admins how to turn on disabled chat", async ({ page }) => {
+  await mockRepository(page, { enabled: false });
+  await page.route("**/api/v1/auth/me", (route) => route.fulfill({ json: { id: 7, login: "admin", role: "admin", csrf: "csrf", avatar_url: "" } }));
+  await page.goto(chatPage);
+  await expect(page.getByRole("heading", { name: "Repository chat is disabled" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open chat settings" })).toHaveAttribute("href", repository + "/settings?tab=chat");
+  await expect(composer(page)).toHaveCount(0);
+});
+
 test("question answers follow the configured limit and a failed reply keeps the composer", async ({ page }) => {
   const server = await mockRepository(page, { max_question_chars: 60 });
   server.saved.set(savedId, { ...summary(savedId, "Plan retries"), turns: [{ ...turn("Plan retries", "done", "plan"), answer: {

@@ -1,11 +1,12 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, ArrowUp, Braces, ChevronDown, FileText, Files, GitCommitHorizontal, History, LoaderCircle, Network, Plus, ShieldCheck, Square, X } from "lucide-react";
+import { ArrowRight, ArrowUp, Braces, ChevronDown, FileText, Files, GitCommitHorizontal, LoaderCircle, MessageSquareOff, Network, PanelRightOpen, Settings2, ShieldCheck, Square, SquarePen, TriangleAlert, X } from "lucide-react";
 import { useCallback, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type Schema } from "./api";
 import { active, Empty, ErrorNotice, ListDate, Markdown } from "./components/common";
+import { breadcrumbActionsId } from "./components/app-breadcrumb";
 import { ChatArtifact, chatArtifactName } from "./components/repository-chat-artifact";
-import { RepositorySettingsShortcut } from "./components/repository-header";
 import { ChatQuestions } from "./components/repository-chat-questions";
 import { Button } from "./components/ui/button";
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger } from "./components/ui/combobox";
@@ -41,6 +42,11 @@ const prompts = [
   { label: "Map a feature flow", question: "Draw a flow diagram for the main workflow in this repository. Use evidence from the code.", output: "diagram", icon: Network },
   { label: "Plan a feature", question: "Help me plan this feature: ", output: "plan", icon: FileText },
 ] satisfies { label: string; question: string; output: Output; icon: typeof Network }[];
+const capabilities = [
+  { label: "Ask about the code with cited sources", icon: Braces },
+  { label: "Discuss review and scan findings", icon: ShieldCheck },
+  { label: "Create plans, diagrams, and charts", icon: Network },
+];
 
 const authError = (error?: ApiError | null) => [401, 403, 404, 409].includes(error?.status ?? 0);
 const pendingLabel = (status: string, phase?: keyof typeof chatPhases) => phase
@@ -227,12 +233,29 @@ export default function RepositoryChat({ admin }: { admin: boolean }) {
   if (!repositoryId || !/^[1-9][0-9]*$/.test(repositoryId)) {
     return <Empty title="Repository unavailable">Choose a repository from the navigation.</Empty>;
   }
-  if (repository?.chat_settings?.enabled === false) {
-    return <Empty title="Repository chat is disabled">{admin
-      ? <Link className="underline" to={`/repositories/${repositoryId}/settings?tab=chat`}>Chat settings</Link>
-      : "An administrator has turned off chat for this repository."}</Empty>;
-  }
+  if (repository?.chat_settings?.enabled === false) return <ChatDisabled repositoryId={repositoryId} admin={admin} />;
   return <ChatWorkspace key={repositoryId} repositoryId={repositoryId} admin={admin} />;
+}
+
+function ChatDisabled({ repositoryId, admin }: { repositoryId: string; admin: boolean }) {
+  return <section aria-labelledby="repository-chat-disabled" className="mx-auto flex min-h-[max(24rem,calc(100dvh-14rem))] max-w-xl flex-col items-center justify-center pb-[10vh] text-center">
+    <h1 className="sr-only">Repository chat</h1>
+    <span className="flex size-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
+      <MessageSquareOff aria-hidden="true" className="size-5" />
+    </span>
+    <h2 id="repository-chat-disabled" className="mt-5 text-2xl font-semibold tracking-tight">Repository chat is disabled</h2>
+    <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{admin
+      ? "Turn on chat to ask about this repository. Saved chats become available again when you turn it on."
+      : "An administrator has turned off chat for this repository."}</p>
+    {admin && <Button asChild className="mt-6 rounded-full pointer-coarse:min-h-11">
+      <Link to={`/repositories/${repositoryId}/settings?tab=chat`}><Settings2 aria-hidden="true" />Open chat settings</Link>
+    </Button>}
+    <ul aria-label="Repository chat features" className="mt-10 flex flex-wrap justify-center gap-2">
+      {capabilities.map(({ label, icon: Icon }) => <li key={label} className="inline-flex items-center gap-2 rounded-full bg-muted/50 px-3.5 py-2 text-sm text-muted-foreground">
+        <Icon aria-hidden="true" className="size-4 shrink-0 text-primary" />{label}
+      </li>)}
+    </ul>
+  </section>;
 }
 
 function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: boolean }) {
@@ -258,6 +281,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   const [artifactsOpen, setArtifactsOpen] = useState(false);
   const [openedArtifact, setOpenedArtifact] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
   const path = "/repositories/" + repositoryId + "/chats";
   const historyKey = ["repository-chat", scope, path, "history"] as const;
   const detailKey = (id: string | null) => ["repository-chat", scope, path, id] as const;
@@ -319,6 +343,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   const detailDenied = authError(detail.error) || live?.blocked;
   const savedChats = history.error || detailDenied ? [] : history.data?.pages.flat() ?? [];
 
+  useLayoutEffect(() => setToolbarSlot(document.getElementById(breadcrumbActionsId)), []);
   useLayoutEffect(() => {
     follow.current = true;
   }, [selected, lastTurn?.id]);
@@ -417,155 +442,169 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
     : activeTurn ? pendingLabel(activeTurn.status, live?.progress?.phase)
       : lastTurn?.status === "done" ? "Answer ready." : lastTurn?.status === "cancelled" ? "Answer cancelled." : "";
 
+  const empty = !invalidChat && !invalidFinding && !detail.error && !selectedUnavailable && !chat?.turns.length;
+  const toolbar = <>
+    {admin && <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
+      <Link to={`/repositories/${repositoryId}/settings?tab=chat`} aria-label="Chat settings" title="Chat settings"><Settings2 aria-hidden="true" /></Link>
+    </Button>}
+    {entries.length > 0 && <Popover open={artifactsOpen} onOpenChange={setArtifactsOpen}>
+      <PopoverTrigger asChild>
+        <Button ref={artifactsButton} type="button" size="icon" variant="ghost" aria-label={"Artifacts (" + entries.length + ")"} title="Saved artifacts"
+          className="pointer-coarse:size-11"><Files aria-hidden="true" /></Button>
+      </PopoverTrigger>
+      <PopoverContent aria-label="Saved artifacts" align="end" className="max-w-[calc(100vw-2rem)] p-2"
+        onCloseAutoFocus={(event) => { if (openedArtifact) event.preventDefault(); }}>
+        <h2 className="px-2 py-1.5 text-xs font-semibold">Saved artifacts</h2>
+        <div className="max-h-80 overflow-auto"><ChatArtifactList entries={entries} open={openArtifact} /></div>
+      </PopoverContent>
+    </Popover>}
+    <Button type="button" size="icon" variant="ghost" aria-label="New chat" title="New chat" className="pointer-coarse:size-11"
+      disabled={send.isPending} onClick={() => {
+        selectChat(null);
+        requestAnimationFrame(() => messageInput.current?.focus());
+      }}><SquarePen aria-hidden="true" /></Button>
+    <Button type="button" size="icon" variant="ghost" aria-label="Previous chats" title="Previous chats" aria-expanded={historyOpen}
+      className="pointer-coarse:size-11" onClick={() => setHistoryOpen(true)}><PanelRightOpen aria-hidden="true" /></Button>
+  </>;
+
+  const composerForm = <form className="grid w-full gap-2" onSubmit={submit}>
+    {needsConnection && <div className="flex gap-2.5 rounded-xl bg-warning/8 px-3.5 py-3 text-sm text-warning">
+      <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+      <p>Select a shared AI connection for this repository to send a message.
+        {admin && <> <Link className="font-medium underline underline-offset-4" to={"/repositories/" + repositoryId + "/settings?tab=chat"}>Chat settings</Link></>}</p>
+    </div>}
+    <ErrorNotice error={send.error} title="Could not send message" />
+    <ErrorNotice error={cancel.error} title="Could not cancel the answer" />
+    <div className="rounded-3xl bg-muted/70 p-2.5 transition-shadow focus-within:ring-2 focus-within:ring-ring/30 dark:bg-muted/50">
+      {attachedFinding && <div className="px-1.5 pt-0.5">
+        <FindingContext finding={attachedFinding} {...findingMetadata}
+          remove={send.isPending ? undefined : () => {
+            if (!linkedFinding) editDraft(draft.question, draft.output, null);
+            else selectChat(null);
+          }} />
+      </div>}
+      <label className="sr-only" htmlFor={scope + "-message"}>Message</label>
+      <Textarea id={scope + "-message"} ref={messageInput} className="min-h-11 max-h-48 resize-none border-0 bg-transparent px-2.5 py-2 text-[0.9375rem] leading-relaxed shadow-none focus-visible:ring-0 dark:bg-transparent [field-sizing:content]"
+        rows={1} placeholder="Ask about this repository…" value={draft.question} maxLength={questionLimit} disabled={cannotEdit}
+        onChange={(event) => editDraft(event.currentTarget.value, draft.output)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            sendMessage(draft.question, draft.output);
+          }
+        }} />
+      <div className="flex min-h-9 items-center justify-between gap-2 px-1">
+        <OutputPicker value={draft.output} disabled={cannotEdit} onChange={(output) => editDraft(draft.question, output)} />
+        <div className="ml-auto flex items-center gap-2">
+          {activeTurn && <Button type="button" size="icon" variant="outline" className="rounded-full pointer-coarse:size-11"
+            aria-label="Cancel answer" title="Cancel answer" disabled={cancel.isPending} onClick={cancelTurn}>
+            <Square aria-hidden="true" className="size-3 fill-current" />
+          </Button>}
+          <Button type="submit" size="icon" aria-label="Send" title="Send (⌘/Ctrl + Enter)" className="rounded-full pointer-coarse:size-11"
+            disabled={cannotEdit || !draft.question.trim() || Boolean(activeTurn)}>
+            <ArrowUp aria-hidden="true" />
+          </Button>
+        </div>
+      </div>
+    </div>
+    <p role="status" aria-live="polite" className="sr-only">{status}</p>
+  </form>;
+
   return <section aria-labelledby={scope + "-heading"}
-    className="mx-auto flex h-[max(28rem,calc(100dvh-13rem))] max-w-4xl min-w-0 flex-col lg:h-[max(32rem,calc(100dvh-9.5rem))]">
-    <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b pb-3 sm:pb-4">
-      <div className="min-w-0">
-        <h1 id={scope + "-heading"} className="text-xl font-semibold tracking-tight sm:text-2xl">Repository chat</h1>
-        {chat && <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground" title={chat.commit_sha}>
-          <GitCommitHorizontal className="size-3.5" aria-hidden="true" />
-          {lastTurn?.finding ? "Repository context" : "Revision"} <code>{chat.commit_sha.slice(0, 7)}</code>
-        </p>}
-      </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        {admin && <RepositorySettingsShortcut repositoryId={repositoryId} section="chat" />}
-        <Popover open={historyOpen} onOpenChange={setHistoryOpen}>
-          <PopoverTrigger asChild>
-            <Button type="button" size="icon" variant="ghost" aria-label="Previous chats" title="Previous chats" className="pointer-coarse:size-11">
-              <History aria-hidden="true" />
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent align="end" className="max-w-[calc(100vw-2rem)] p-2" aria-label="Previous chats">
-            <nav aria-label="Previous chats" className="space-y-1">
-              <h2 className="px-2 py-1.5 text-xs font-semibold">Previous chats</h2>
-              {history.isPending && <p className="px-2 text-sm text-muted-foreground">Loading chats…</p>}
-              {history.error && <div className="space-y-2">
-                <ErrorNotice error={history.error} title="Could not load chats" />
-                <Button type="button" size="sm" variant="outline" onClick={() => void history.refetch()}>Retry history</Button>
-              </div>}
-              {!history.isPending && !history.error && savedChats.length === 0 && !detailDenied &&
-                <p className="px-2 pb-1.5 text-xs text-muted-foreground">Saved chats will appear here.</p>}
-              {savedChats.length > 0 && <ul className="max-h-80 space-y-0.5 overflow-auto">
-                {savedChats.map((saved) => <li key={saved.id}>
-                  <Link to={{ pathname: location.pathname, search: "?" + new URLSearchParams({ chat: saved.id }) }}
-                    state={location.state} aria-current={selected === saved.id ? "page" : undefined}
-                    aria-disabled={send.isPending || undefined}
-                    className="grid min-h-11 gap-1 rounded-md px-2 py-1.5 text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:bg-accent"
-                    onClick={(event) => {
-                      if (send.isPending) { event.preventDefault(); return; }
-                      setHistoryOpen(false);
-                      setOpenedArtifact(null);
-                      send.reset();
-                      cancel.reset();
-                    }}>
-                    <span className="truncate font-medium" title={saved.title}>{saved.title}</span>
-                    <ListDate value={saved.created_at} />
-                  </Link>
-                </li>)}
-              </ul>}
-              {history.hasNextPage && !detailDenied && <Button type="button" size="sm" variant="ghost"
-                disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>Load more chats</Button>}
-            </nav>
-          </PopoverContent>
-        </Popover>
-        {entries.length > 0 && <Popover open={artifactsOpen} onOpenChange={setArtifactsOpen}>
-          <PopoverTrigger asChild>
-            <Button ref={artifactsButton} type="button" size="icon" variant="ghost" aria-label={"Artifacts (" + entries.length + ")"} title="Saved artifacts"
-              className="pointer-coarse:size-11"><Files aria-hidden="true" /></Button>
-          </PopoverTrigger>
-          <PopoverContent aria-label="Saved artifacts" align="end" className="max-w-[calc(100vw-2rem)] p-2"
-            onCloseAutoFocus={(event) => { if (openedArtifact) event.preventDefault(); }}>
-            <h2 className="px-2 py-1.5 text-xs font-semibold">Saved artifacts</h2>
-            <div className="max-h-80 overflow-auto"><ChatArtifactList entries={entries} open={openArtifact} /></div>
-          </PopoverContent>
-        </Popover>}
-        <Button type="button" variant="outline" size="sm" aria-label="New chat" title="New chat"
-          className="max-sm:px-3 pointer-coarse:min-h-11" disabled={send.isPending} onClick={() => {
-          selectChat(null);
-          requestAnimationFrame(() => messageInput.current?.focus());
-        }}><Plus aria-hidden="true" /><span className="hidden sm:inline">New chat</span></Button>
-      </div>
-    </header>
+    className="-mt-2 flex h-[max(28rem,calc(100dvh-14rem))] min-w-0 flex-col lg:h-[max(32rem,calc(100dvh-10rem))]">
+    <h1 id={scope + "-heading"} className="sr-only">Repository chat</h1>
+    {toolbarSlot && createPortal(toolbar, toolbarSlot)}
 
     <div ref={threadLog} aria-label="Chat messages" role="region" tabIndex={chat?.turns.length ? 0 : undefined}
-      className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 py-5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-2"
+      className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
       onScroll={() => {
         const log = threadLog.current;
         if (log) follow.current = log.scrollHeight - log.scrollTop - log.clientHeight < 72;
       }}>
-      {invalidChat || invalidFinding ? <Empty title={invalidFinding ? "Finding link is invalid" : "Chat link is invalid"}>Choose a saved chat or start a new chat.</Empty>
-        : detail.error ? <div className="space-y-3">
+      {invalidChat || invalidFinding ? <div className="mx-auto max-w-[46rem] py-16 text-center">
+        <h2 className="text-base font-semibold">{invalidFinding ? "Finding link is invalid" : "Chat link is invalid"}</h2>
+        <p className="mt-2 text-sm text-muted-foreground">Choose a saved chat or start a new chat.</p>
+      </div>
+        : detail.error ? <div className="mx-auto max-w-[46rem] space-y-3 py-6">
           <ErrorNotice error={detail.error} title="Could not load this chat" />
           <Button type="button" variant="outline" size="sm" disabled={detail.isFetching} onClick={() => void detail.refetch()}>Retry chat</Button>
-        </div> : selectedUnavailable ? <div aria-label="Loading chat" className="mx-auto max-w-[46rem] space-y-3 py-2">
+        </div> : selectedUnavailable ? <div aria-label="Loading chat" className="mx-auto max-w-[46rem] space-y-3 py-6">
           <Skeleton className="ml-auto h-9 w-5/12 rounded-xl" />
           <Skeleton className="h-3 w-3/4 rounded-sm" />
           <Skeleton className="h-3 w-2/3 rounded-sm" />
-        </div> : chat?.turns.length ? <div className="mx-auto max-w-[46rem]">
+        </div> : chat?.turns.length ? <div className="mx-auto max-w-[46rem] pt-2">
           <h2 className="sr-only">Messages</h2>
+          <p className="mb-6 flex items-center justify-center gap-1.5 text-xs text-muted-foreground" title={chat.commit_sha}>
+            <GitCommitHorizontal className="size-3.5" aria-hidden="true" />
+            {lastTurn?.finding ? "Repository context" : "Revision"} <code>{chat.commit_sha.slice(0, 7)}</code>
+          </p>
           {chat.turns.map((turn) => <Turn key={turn.id} repositoryId={repositoryId} repositoryName={repository?.full_name}
             locationState={repository ? location.state : undefined} turn={turn}
             progress={turn.id === streamingId ? live?.progress : undefined}
             interactive={turn.id === lastTurn?.id && !activeTurn} busy={cannotEdit} questionLimit={questionLimit}
             openArtifact={openArtifact} reply={(message, output) => sendMessage(message, output, null, true)}
             retry={() => reuseQuestion(turn.question, turn.output, turn.finding ?? null)} />)}
-        </div> : <div className="mx-auto flex min-h-full max-w-[36rem] flex-col justify-center py-1 sm:py-4">
-          <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">{linkedFinding ? "Ask about this finding" : "Explore this repository"}</h2>
-          <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{linkedFinding
-            ? "Ask about the saved evidence at the commit where the finding was recorded."
-            : "Ask about the code, review and scan findings, or a feature you want to build."}</p>
-          {!linkedFinding && <div className="mt-4 grid gap-x-5 sm:mt-5 sm:grid-cols-2">
-            {prompts.map(({ label, question, output, icon: Icon }) => <Button key={label} type="button" variant="ghost"
-              className="min-h-10 justify-start gap-2 rounded-none border-b px-0 text-left text-sm hover:bg-transparent hover:text-primary pointer-coarse:min-h-11"
+        </div> : <div className="mx-auto flex min-h-full max-w-[46rem] flex-col justify-center pb-[12vh]">
+          <div className="text-center">
+            <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">{linkedFinding ? "Ask about this finding" : "Explore this repository"}</h2>
+            <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{linkedFinding
+              ? "Ask about the saved evidence at the commit where the finding was recorded."
+              : "Ask about the code, review and scan findings, or a feature you want to build."}</p>
+          </div>
+          <div className="mt-7">{composerForm}</div>
+          {!linkedFinding && <div className="mt-4 flex flex-wrap justify-center gap-2">
+            {prompts.map(({ label, question, output, icon: Icon }) => <button key={label} type="button"
+              className="inline-flex min-h-9 items-center gap-2 rounded-full bg-muted/50 px-3.5 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 pointer-coarse:min-h-11"
               disabled={cannotEdit} onClick={() => reuseQuestion(question, output)}>
-              <Icon aria-hidden="true" className="text-muted-foreground" />{label}
-            </Button>)}
+              <Icon aria-hidden="true" className="size-4 text-primary" />{label}
+            </button>)}
           </div>}
         </div>}
     </div>
 
-    <form className="mx-auto grid w-full max-w-[46rem] shrink-0 gap-2 bg-background pt-1 pb-[env(safe-area-inset-bottom)]" onSubmit={submit}>
-      {needsConnection && <p className="text-sm text-muted-foreground">
-        Select a shared AI connection for this repository to send a message.
-        {admin && <> <Link className="font-medium underline underline-offset-4" to={"/repositories/" + repositoryId + "/settings?tab=chat"}>Chat settings</Link></>}
-      </p>}
-      <ErrorNotice error={send.error} title="Could not send message" />
-      <ErrorNotice error={cancel.error} title="Could not cancel the answer" />
-      <div className="rounded-xl border bg-card p-2 shadow-xs focus-within:border-ring sm:rounded-2xl sm:p-2.5">
-        {attachedFinding && <div className="px-1.5 pt-0.5">
-          <FindingContext finding={attachedFinding} {...findingMetadata}
-            remove={send.isPending ? undefined : () => {
-              if (!linkedFinding) editDraft(draft.question, draft.output, null);
-              else selectChat(null);
-            }} />
-        </div>}
-        <label className="sr-only" htmlFor={scope + "-message"}>Message</label>
-        <Textarea id={scope + "-message"} ref={messageInput} className="min-h-11 max-h-32 resize-none border-0 bg-transparent px-2 py-2 leading-relaxed shadow-none focus-visible:ring-0 dark:bg-transparent [field-sizing:content]"
-          rows={1} placeholder="Ask about this repository…" value={draft.question} maxLength={questionLimit} disabled={cannotEdit}
-          onChange={(event) => editDraft(event.currentTarget.value, draft.output)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              sendMessage(draft.question, draft.output);
-            }
-          }} />
-        <div className="flex min-h-9 items-center justify-between gap-2 px-1">
-          <OutputPicker value={draft.output} disabled={cannotEdit} onChange={(output) => editDraft(draft.question, output)} />
-          <div className="ml-auto flex items-center gap-2">
-            {activeTurn && <Button type="button" size="icon" variant="outline" className="rounded-full pointer-coarse:size-11"
-              aria-label="Cancel answer" title="Cancel answer" disabled={cancel.isPending} onClick={cancelTurn}>
-              <Square aria-hidden="true" className="size-3 fill-current" />
-            </Button>}
-            <Button type="submit" size="icon" aria-label="Send" title="Send" className="rounded-full pointer-coarse:size-11"
-              disabled={cannotEdit || !draft.question.trim() || Boolean(activeTurn)}>
-              <ArrowUp aria-hidden="true" />
-            </Button>
-          </div>
-        </div>
-      </div>
-      <p role="status" aria-live="polite" className="sr-only">{status}</p>
-    </form>
+    {!empty && <div className="mx-auto w-full max-w-[46rem] shrink-0 pt-2 pb-[env(safe-area-inset-bottom)]">{composerForm}</div>}
 
+    <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
+      <SheetContent side="right" className="w-full gap-0 sm:max-w-sm">
+        <SheetHeader className="border-b-0 pb-2">
+          <SheetTitle>Previous chats</SheetTitle>
+          <SheetDescription className="sr-only">Saved chats for this repository</SheetDescription>
+        </SheetHeader>
+        <nav aria-label="Previous chats" className="flex min-h-0 flex-1 flex-col gap-1 px-2 pb-4">
+          <Button type="button" variant="ghost" className="justify-start gap-2 px-3" disabled={send.isPending} onClick={() => {
+            selectChat(null);
+            requestAnimationFrame(() => messageInput.current?.focus());
+          }}><SquarePen aria-hidden="true" />New chat</Button>
+          {history.isPending && <p className="px-3 py-2 text-sm text-muted-foreground">Loading chats…</p>}
+          {history.error && <div className="space-y-2 px-1">
+            <ErrorNotice error={history.error} title="Could not load chats" />
+            <Button type="button" size="sm" variant="outline" onClick={() => void history.refetch()}>Retry history</Button>
+          </div>}
+          {!history.isPending && !history.error && savedChats.length === 0 && !detailDenied &&
+            <p className="px-3 py-2 text-sm text-muted-foreground">Saved chats will appear here.</p>}
+          {savedChats.length > 0 && <ul className="min-h-0 flex-1 space-y-0.5 overflow-auto">
+            {savedChats.map((saved) => <li key={saved.id}>
+              <Link to={{ pathname: location.pathname, search: "?" + new URLSearchParams({ chat: saved.id }) }}
+                state={location.state} aria-current={selected === saved.id ? "page" : undefined}
+                aria-disabled={send.isPending || undefined}
+                className="flex min-h-10 items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:bg-accent aria-[current=page]:text-accent-foreground pointer-coarse:min-h-11"
+                onClick={(event) => {
+                  if (send.isPending) { event.preventDefault(); return; }
+                  setHistoryOpen(false);
+                  setOpenedArtifact(null);
+                  send.reset();
+                  cancel.reset();
+                }}>
+                <span className="min-w-0 truncate" title={saved.title}>{saved.title}</span>
+                <span className="shrink-0 whitespace-nowrap"><ListDate value={saved.created_at} /></span>
+              </Link>
+            </li>)}
+          </ul>}
+          {history.hasNextPage && !detailDenied && <Button type="button" size="sm" variant="ghost" className="justify-start"
+            disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>Load more chats</Button>}
+        </nav>
+      </SheetContent>
+    </Sheet>
     <Sheet open={Boolean(artifact)} onOpenChange={(open) => { if (!open) setOpenedArtifact(null); }}>
       <SheetContent className="w-full max-w-[min(100%,53rem)] gap-0 sm:max-w-[53rem] [&>button]:z-20" onCloseAutoFocus={(event) => {
         event.preventDefault();
