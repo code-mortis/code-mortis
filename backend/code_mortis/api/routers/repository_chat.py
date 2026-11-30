@@ -38,9 +38,9 @@ def turn_events(repository_id: int, chat_id: UUID, turn_id: UUID, request: Reque
                              headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"})
 
 
-def context(db, repository_id, user, response):
+def context(db, repository_id, user, response, *, fresh=False):
     response.headers["Cache-Control"] = "private, no-store"
-    return service.access(db, repository_id, user.id)
+    return service.access(db, repository_id, user.id, fresh=fresh)
 
 
 @router.get("", response_model=list[ChatSummary])
@@ -72,7 +72,7 @@ def revision(repository_id: int, chat_id: UUID, db: DB, user: SESSION_USER, resp
 
 @router.patch("/{chat_id}", response_model=ChatSummary)
 def rename(repository_id: int, chat_id: UUID, body: ChatRename, db: DB, user: SESSION_USER, response: Response):
-    repo, _ = context(db, repository_id, user, response)
+    repo, _ = context(db, repository_id, user, response, fresh=True)
     chat = service.chat_for(db, repo, user, str(chat_id))
     redact = source_redactor(db, user, repo)
     chat.title = redact(body.title)
@@ -82,7 +82,7 @@ def rename(repository_id: int, chat_id: UUID, body: ChatRename, db: DB, user: SE
 
 @router.delete("/{chat_id}", status_code=204)
 def delete(repository_id: int, chat_id: UUID, db: DB, user: SESSION_USER, response: Response):
-    repo, _ = context(db, repository_id, user, response)
+    repo, _ = context(db, repository_id, user, response, fresh=True)
     # Take the submission lock so a message sent at the same time is either cancelled here or refused.
     db.scalar(select(Repository).where(Repository.id == repo.id).with_for_update(key_share=True))
     chat = service.chat_for(db, repo, user, str(chat_id))
@@ -94,7 +94,7 @@ def delete(repository_id: int, chat_id: UUID, db: DB, user: SESSION_USER, respon
 
 @router.post("/{chat_id}/turns", response_model=ChatTurnOut, status_code=202)
 def send(repository_id: int, chat_id: UUID, body: ChatInput, db: DB, user: SESSION_USER, response: Response):
-    repo, remote = context(db, repository_id, user, response)
+    repo, remote = context(db, repository_id, user, response, fresh=True)
     try:
         result = service.submit(db, repo, user, remote, str(chat_id), body)
         db.commit()
@@ -117,7 +117,7 @@ def start_dispatch():
 
 @router.post("/{chat_id}/turns/{turn_id}/cancel", response_model=ChatTurnOut)
 def cancel(repository_id: int, chat_id: UUID, turn_id: UUID, db: DB, user: SESSION_USER, response: Response):
-    repo, _ = context(db, repository_id, user, response)
+    repo, _ = context(db, repository_id, user, response, fresh=True)
     chat = service.chat_for(db, repo, user, str(chat_id))
     row = db.execute(service.turns(db, chat.id).where(Job.id == str(turn_id)).with_for_update(of=Job)).first()
     if not row:

@@ -75,12 +75,15 @@ def search(db, repo, actor, query, redact, offset):
         for chat_id, question in db.execute(select(RepositoryChatTurn.chat_id, RepositoryChatTurn.question)
                                             .where(RepositoryChatTurn.chat_id.in_([row.id for row in rows]))):
             questions.setdefault(chat_id, []).append(question)
-        for row in rows:
+        for index, row in enumerate(rows):
             offset += 1
             if needle in redact(row.title).casefold() or any(
                     needle in redact(question).casefold() for question in questions.get(row.id, ())):
                 found.append(row)
                 if len(found) == SEARCH_PAGE:
+                    # Unread rows in a short batch still belong to a later page.
+                    if index + 1 < len(rows):
+                        return found, offset
                     break
         if len(rows) < SEARCH_PAGE:
             return found, None
@@ -100,9 +103,10 @@ def visible(db, repo, actor):
     return select(RepositoryChat).where(*conditions)
 
 
-def access(db, repository_id, actor_id):
+def access(db, repository_id, actor_id, *, fresh=True):
     try:
-        _, remote = graphs.authorize_in_session(db, repository_id, actor_id, enabled=False, initiator=False)
+        # Reads share the short GitHub permission cache; changes check GitHub again.
+        _, remote = graphs.authorize_in_session(db, repository_id, actor_id, enabled=False, initiator=False, fresh=fresh)
         # The permission round trip can outlast a local revocation or policy update.
         db.expire_all()
         repo, _, _ = graphs.local_access(db, repository_id, actor_id, enabled=False, initiator=False)

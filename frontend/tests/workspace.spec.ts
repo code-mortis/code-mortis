@@ -45,7 +45,7 @@ const repo = {
   },
   // The API returns the chat defaults for a repository without saved chat limits.
   chat_settings: { enabled: true, model: "", token_budget: 1000000, timeout_seconds: 1800, max_active_turns: 5,
-    max_question_chars: 50000, max_evidence_bytes: 600000 },
+    max_question_chars: 50000, max_history_turns: 20, max_evidence_bytes: 600000 },
   open_prs: 2,
   has_running_review: false,
 };

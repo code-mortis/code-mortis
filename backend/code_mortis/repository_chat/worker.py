@@ -12,7 +12,7 @@ from sqlalchemy import Text, cast, func, or_, select
 
 from code_mortis.code_graph import service as graphs
 from code_mortis.code_graph.explorer import source_redactor
-from code_mortis.core import analysis, file_policy, workflow_inference
+from code_mortis.core import analysis, workflow_inference
 from code_mortis.core.db import now, transaction
 from code_mortis.core.errors import InferenceOutputError, ReviewStopped
 from code_mortis.core.security import unseal
@@ -175,6 +175,10 @@ def current(db, job_id, attempt, *, lock=False):
     return job, turn, chat, repo, actor, selected
 
 
+# Any cited source id; an answer without evidence must cite none, including source-0.
+CITED = re.compile(r"\bsource-[0-9]+\b")
+
+
 def recent_history(db, chat_id, limit=None, *, question=""):
     rows = db.execute(service.turns(db, chat_id).where(
         Job.status == "done", func.coalesce(Job.payload["interaction"].as_string(), "").not_in(("social", "out_of_scope")))
@@ -263,7 +267,7 @@ def validate_answer(value, context):
     available = context["evidence"]
     # Inline references and the source drawer describe the same evidence. Reconcile
     # a missing list entry locally, but reject every ID outside the current turn.
-    cited = list(dict.fromkeys([*answer.citations, *re.findall(r"\bsource-[0-9]+\b", answer.message)]))
+    cited = list(dict.fromkeys([*answer.citations, *CITED.findall(answer.message)]))
     unknown = [identity for identity in cited if identity not in available]
     if unknown or len(cited) > 32 or (available and not cited):
         raise ResultValidationError("Invalid evidence citation.", {
@@ -339,8 +343,6 @@ def expand_finding_graph(db, chat, actor, repo, observation, records, sources, t
     row, files, status = evidence.indexed(db, pinned, actor)
     if not row:
         return records, sources
-    scan_policy = file_policy.policy(repo.scan_settings)
-    files = {path: file for path, file in files.items() if not file_policy.excluded(path, scan_policy)}
     graph = evidence.Evidence(source_redactor(db, actor, repo), settings)
     requested_terms = [name for name in (path, observation.path, *terms) if name]
     evidence.add_graph(db, graph, pinned, row, files, status, evidence.search_terms(question, requested_terms), stopped)
@@ -368,8 +370,7 @@ def perform(job_id, attempt):
         redact = SimpleNamespace(redact=source_redactor(db, actor, repo))
         requested = config.get("requested_finding")
         output = planning.requested_output(turn.output, turn.question)
-        greeting = planning.social_reply(turn.output, turn.question) if requested is None else None
-        history = [] if greeting else recent_history(db, chat.id, settings.max_history_turns, question=turn.question)
+        history = recent_history(db, chat.id, settings.max_history_turns, question=turn.question)
         context = {"repository": repo.full_name, "revision": chat.commit_sha, "question": turn.question,
                    **({"chat_focus": evidence.scope_label(chat) + " changes"} if chat.base_sha else {}),
                    "output": output, "output_limits": {k: v for k, v in config["limits"].items()
@@ -377,7 +378,7 @@ def perform(job_id, attempt):
                        {key: value for key, value in item.items() if key not in {"turn_id", "finding_scope"}}
                        for item in history]}
         baseline = (selected_plan(db, chat.id, turn.question, history)
-                    if not greeting and output in {"auto", "plan"} else None)
+                    if output in {"auto", "plan"} else None)
         if baseline:
             context["saved_plan"] = baseline
         elif planning.EDIT_PLAN.search(turn.question):
@@ -453,10 +454,6 @@ def perform(job_id, attempt):
             if title and first is not None and saved_chat.title == first[:100]:
                 saved_chat.title = mask.redact(title)[:100]
 
-    if greeting:
-        save(greeting.model_dump(mode="json"), {**context, "evidence": {}}, [], "social")
-        return
-
     preparing_plan = planning.wants_plan(output, turn.question, history, saved_plan=baseline)
     prior_source = finding_selection.stated_source(turn.question, history)
     cited = []
@@ -503,7 +500,7 @@ def perform(job_id, attempt):
         terms, intent, finding_followup = lookup["terms"], lookup["finding_intent"], lookup["finding_followup"]
         trace_code = lookup["trace_code"]
         if (lookup["mode"] == "conversation" and not force_research and intent == "none" and not finding_followup
-                and not finding_selection.CITATIONS.search(lookup["message"])):
+                and not CITED.search(lookup["message"])):
             save({"message": lookup["message"], "questions": lookup["questions"], "citations": [], "artifacts": []},
                  {**context, "evidence": {}}, [], "conversation")
             return

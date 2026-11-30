@@ -3213,8 +3213,11 @@ export interface components {
              * @default 50000
              */
             max_question_chars: number | null;
-            /** Max History Turns */
-            max_history_turns?: number | null;
+            /**
+             * Max History Turns
+             * @default 20
+             */
+            max_history_turns: number | null;
             /** Max Answer Chars */
             max_answer_chars?: number | null;
             /** Max Document Chars */

@@ -1081,6 +1081,24 @@ def test_search_reads_past_masked_matches_and_reports_the_next_offset(chat_api, 
     assert len(rest["items"]) == 6 and rest["next_offset"] is None
 
 
+def test_search_keeps_unread_rows_of_a_short_batch_after_a_full_page(chat_api, client, monkeypatch):
+    from code_mortis.api.routers import repository_chat as routes
+    from code_mortis.repository_chat import service
+
+    titles = ["secret-ab"] + [f"ab {index}" for index in range(32)]
+    with transaction() as db:
+        digest, start = service.policy(db.get(Repository, 22)), now()
+        db.add_all(RepositoryChat(id=str(uuid4()), repository_id=22, actor_id=7, title=title, commit_sha=SHA,
+                                  graph_enabled=False, policy_digest=digest, created_at=start - timedelta(seconds=index))
+                   for index, title in enumerate(titles))
+    monkeypatch.setattr(routes, "source_redactor", lambda *args: lambda text: text.replace("secret-ab", "[REDACTED]"))
+    url = "/api/v1/repositories/22/chat-search"
+    first = client.get(url, params={"query": "ab"}).json()
+    assert len(first["items"]) == 25 and first["next_offset"] == 26
+    rest = client.get(url, params={"query": "ab", "offset": 26}).json()
+    assert [row["title"] for row in rest["items"]] == [f"ab {index}" for index in range(25, 32)] and rest["next_offset"] is None
+
+
 def test_scope_input_rejects_invalid_branches_and_foreign_pull_requests(chat_api, client):
     from code_mortis.models import PullRequest
 

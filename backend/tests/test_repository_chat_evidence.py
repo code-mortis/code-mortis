@@ -303,6 +303,27 @@ def test_unlimited_file_setting_reads_one_bounded_search(graph):
     assert summary["source_files_requested"] == evidence.SEARCH_FILES
 
 
+def test_code_evidence_withholds_files_excluded_from_scans(graph):
+    (graph["source"] / "vault").mkdir()
+    (graph["source"] / "vault" / "keys.py").write_text("def rotate_vault_keys():\n    return 'vault-body'\n")
+    fixture_git(graph["source"], "add", ".")
+    fixture_git(graph["source"], "commit", "-qm", "vault")
+    sha = fixture_git(graph["source"], "rev-parse", "HEAD")
+    run(graphs.enqueue_snapshot(22, sha))
+
+    def code():
+        with transaction() as db:
+            chat = SimpleNamespace(base_sha=None, pr_id=None, repository_id=22, graph_enabled=True, commit_sha=sha)
+            items, _ = evidence.collect(db, chat, db.get(User, 7), ["rotate_vault_keys"], "Where is rotate_vault_keys?",
+                                        kinds={"code"})
+        return json.dumps(items)
+
+    assert "vault-body" in code()
+    with transaction() as db:
+        db.get(Repository, 22).scan_settings = {"exclusions": "vault/**"}
+    assert "vault-body" not in code() and "vault/keys.py" not in code()
+
+
 def test_diff_evidence_applies_the_file_policy_masks_patches_and_reports_truncation(seed, monkeypatch):
     from code_mortis.integrations import comparison
     from code_mortis.schemas.pr_code import CodeFileInfo

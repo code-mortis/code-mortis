@@ -160,7 +160,8 @@ class ChatSettings(StrictModel):
     max_active_turns: ChatLimit | None = 5
     max_turns: ChatLimit | None = None
     max_question_chars: ChatLimit | None = 50000
-    max_history_turns: ChatLimit | None = None
+    # Bounded by default: every model call resends this history, so an unbounded chat grows without limit.
+    max_history_turns: ChatLimit | None = 20
     max_answer_chars: ChatLimit | None = None
     max_document_chars: ChatLimit | None = None
     max_files: ChatLimit | None = None

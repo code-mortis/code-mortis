@@ -312,7 +312,7 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
   const [chatSettings, setChatSettings] = useState<Schema["ChatSettings"]>(repo.chat_settings ?? {
     // Mirrors the API defaults for a repository without saved chat limits.
     enabled: true, model: "", token_budget: 1000000, timeout_seconds: 1800, max_active_turns: 5,
-    max_question_chars: 50000, max_evidence_bytes: 600000,
+    max_question_chars: 50000, max_history_turns: 20, max_evidence_bytes: 600000,
   });
   const chatConnectionId = chatSettings.connection_id || connection;
   const saveBar = useRef<HTMLElement>(null);

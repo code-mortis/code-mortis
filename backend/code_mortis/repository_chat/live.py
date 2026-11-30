@@ -79,8 +79,14 @@ class ChatProgress:
     def on_text(self, raw):
         if self.state["text"] and time.monotonic() - self.written < 0.15:
             return
-        draft = message_preview(raw, self.redact)
-        if draft != self.state["text"]:
+        try:
+            draft = message_preview(raw, self.redact)
+        except Exception:
+            # The preview is display only; it must never fail the paid inference that feeds it.
+            log.warning("chat_preview_failed", exc_info=True)
+            return
+        # An empty draft means the preview cannot grow safely; keep the text already shown.
+        if draft and draft != self.state["text"]:
             self.state["text"] = draft
             self.publish()
 
@@ -89,7 +95,7 @@ def snapshot(request, repository_id, chat_id, turn_id, *, fresh):
     with transaction() as db:
         user = current_user(request, db)
         if fresh:
-            repo, _ = service.access(db, repository_id, user.id)
+            repo, _ = service.access(db, repository_id, user.id, fresh=False)
         else:
             repo, _, _ = graphs.local_access(db, repository_id, user.id, enabled=False, initiator=False)
         service.chat_for(db, repo, user, chat_id)

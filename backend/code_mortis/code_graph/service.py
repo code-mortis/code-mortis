@@ -73,10 +73,10 @@ def authorize(repository_id, actor_id, *, enabled=True, initiator=True):
         return authorize_in_session(db, repository_id, actor_id, enabled=enabled, initiator=initiator)
 
 
-def authorize_in_session(db, repository_id, actor_id, *, enabled=True, initiator=True):
+def authorize_in_session(db, repository_id, actor_id, *, enabled=True, initiator=True, fresh=True):
     repo, actor, _ = local_access(db, repository_id, actor_id, enabled=enabled, initiator=initiator)
     try:
-        remote = github.authorize_repo(db, actor, repo.full_name, fresh=True)
+        remote = github.authorize_repo(db, actor, repo.full_name, fresh=fresh)
     except github.GitHubError as exc:
         if exc.status in {401, 403, 404} and not exc.rate_limited:
             raise AccessLost("Graph repository access was revoked.") from exc

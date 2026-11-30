@@ -62,6 +62,22 @@ def test_first_safe_preview_arrives_immediately_after_phase_change(monkeypatch):
     assert saved[-1][1]["text"] == "The source contains a queue and worker"
 
 
+def test_preview_keeps_shown_text_and_never_raises(monkeypatch):
+    now = [10.0]
+    saved = []
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(live, "preview_cache", lambda: SimpleNamespace(set=lambda key, state, *, ex: saved.append(json.loads(state))))
+    progress = live.ChatProgress("job", 1, Redact())
+    progress.on_text('{"message":"A long answer",')
+    now[0] += 1
+    progress.on_text('{"message":"' + "x" * 12001)
+    assert progress.state["text"] == "A long answer" and len(saved) == 1
+    now[0] += 1
+    monkeypatch.setattr(live, "message_preview", lambda *args: 1 / 0)
+    progress.on_text('{"message":"More')
+    assert progress.state["text"] == "A long answer"
+
+
 def test_events_refresh_access_and_close_without_sending_later_text(monkeypatch):
     now = [10.0]
     calls = []

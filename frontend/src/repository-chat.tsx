@@ -22,6 +22,7 @@ import { chatPhases, useRepositoryChatProgress } from "./hooks/use-repository-ch
 import { useWorkspaceNavigation } from "./hooks/use-workspace-navigation";
 import { ReviewFindingSheet } from "./reviews";
 import { findingFromQuery, findingKey, githubFindingBlob, matchFindingMetadata, type ChatFindingRef } from "./lib/repository-chat-finding";
+import { downloadTextFile } from "./lib/text-download";
 
 type ChatTurn = Schema["ChatTurnOut"];
 type ChatSource = Schema["ChatSource"];
@@ -405,13 +406,6 @@ function answerWithSources(repositoryId: string, repositoryName: string | undefi
   return (turn.answer?.message ?? "") + (lines.length ? "\n\n## Sources\n\n" + lines.join("\n") : "") + "\n";
 }
 
-function download(filename: string, text: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: "text/markdown" }));
-  const link = Object.assign(document.createElement("a"), { href: url, download: filename });
-  link.click();
-  URL.revokeObjectURL(url);
-}
-
 function Turn({ repositoryId, repositoryName, locationState, turn, progress, interactive, busy, questionLimit, openArtifact, openFinding, reply, retry, resend, retryable }: {
   repositoryId: string;
   repositoryName?: string;
@@ -464,7 +458,7 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
           <CopyAction text={() => turn.answer?.message ?? ""} label="answer" />
           <CopyAction text={() => answerWithSources(repositoryId, repositoryName, turn)} label="answer with sources" icon={CopyPlus} />
           <Action label="Download answer" icon={Download}
-            onClick={() => download("chat-answer-" + turn.id.slice(0, 8) + ".md", answerWithSources(repositoryId, repositoryName, turn))} />
+            onClick={() => downloadTextFile("chat-answer-" + turn.id.slice(0, 8) + ".md", answerWithSources(repositoryId, repositoryName, turn), "text/markdown")} />
           <Action label="Retry" icon={RotateCcw} disabled={busy || !retryable} onClick={resend} />
           <RunDetails turn={turn} />
         </MessageActions>
@@ -677,8 +671,8 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
     }
   }, [selected, lastTurn?.id, lastTurn?.status, live?.progress?.text]);
 
-  function selectChat(id: string | null) {
-    setParams(id ? { chat: id } : {}, { state: location.state });
+  function selectChat(id: string | null, scope: Record<string, string> = {}) {
+    setParams(id ? { chat: id } : scope, { state: location.state });
     setHistoryOpen(false);
     setArtifactsOpen(false);
     setOpenedArtifact(null);
@@ -690,8 +684,8 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
     const question = lastTurn?.question ?? "";
     const output = lastTurn?.output ?? "auto";
     const next: ChatScope = chat?.pr_id ? { pr: chat.pr_id } : chat?.branch ? { branch: chat.branch } : {};
-    selectChat(null);
-    setParams(scopeParams(next), { state: location.state });
+    // One navigation, so Back returns to the chat this one replaced.
+    selectChat(null, scopeParams(next));
     // The new chat pins the latest revision at its first message; old answers stay with their revision.
     const key = "new::" + (next.pr ? "pr:" + next.pr : next.branch ? "branch:" + next.branch : "");
     setDrafts((previous) => ({ ...previous, [key]: { question, output, finding: null } }));

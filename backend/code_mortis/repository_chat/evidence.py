@@ -208,7 +208,10 @@ def indexed(db, chat, actor):
     row = retrieval.snapshot(db, request, actor.id)
     if not row or row.status not in service.USABLE:
         return None, {}, row.status if row else "unavailable"
-    return row, retrieval.visible_files(db, row), row.status
+    # Scan exclusions withhold source from chat evidence, as they do for the diff and findings.
+    scan_policy = file_policy.policy(db.get(Repository, chat.repository_id).scan_settings)
+    files = {path: file for path, file in retrieval.visible_files(db, row).items() if not file_policy.excluded(path, scan_policy)}
+    return row, files, row.status
 
 
 def priority(path):
