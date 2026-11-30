@@ -286,3 +286,18 @@ def test_overview_uses_saved_context_alone_and_falls_back_to_code_without_it(see
     assert loaded == ["code"]
     assert next(r for r in items.values() if r["label"] == "Configured project context")["project_summary"] == "A review service."
     assert all(r["kind"] == "context" for r in items.values())
+
+
+def test_unlimited_file_setting_reads_one_bounded_search(graph):
+    for index in range(evidence.SEARCH_FILES + 3):
+        (graph["source"] / f"readme_{index:02}.md").write_text(f"Section {index}\n")
+    fixture_git(graph["source"], "add", ".")
+    fixture_git(graph["source"], "commit", "-qm", "many entry documents")
+    sha = fixture_git(graph["source"], "rev-parse", "HEAD")
+    run(graphs.enqueue_snapshot(22, sha))
+    with transaction() as db:
+        chat = SimpleNamespace(repository_id=22, graph_enabled=True, commit_sha=sha)
+        items, _ = evidence.collect(db, chat, db.get(User, 7), [], "What is documented?", kinds={"code"},
+                                    settings=evidence.ChatSettings(max_files=None))
+    summary = next(r for r in items.values() if r["label"] == "Code graph")
+    assert summary["source_files_requested"] == evidence.SEARCH_FILES

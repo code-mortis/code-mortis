@@ -121,6 +121,9 @@ def allowed_path(path, rules, *, dependency=False):
             and not any(file_policy.additionally_excluded(path, policy) for policy in rules))
 
 
+SEARCH_FILES = 12
+
+
 def evidence_capacity(settings):
     return min(settings.max_evidence_bytes or MAX_REQUEST_BYTES, MAX_REQUEST_BYTES)
 
@@ -329,7 +332,9 @@ def add_graph(db, evidence, chat, row, files, status, terms, stopped, *, cited=(
     if not row:
         evidence.add("graph", "Code graph availability", summary, revision=chat.commit_sha)
         return
-    paths, symbols = graph_matches(db, row, files, terms, evidence.redact, evidence.settings.max_files)
+    # "No limit" keeps the total open across the research pass, but one search reads at most SEARCH_FILES.
+    limit = evidence.settings.max_files or SEARCH_FILES
+    paths, symbols = graph_matches(db, row, files, terms, evidence.redact, limit)
     if passages:
         file_names = {path.casefold() for path in paths} & passages.keys()
         needles = {needle for name in file_names for needle in passages[name]}
@@ -361,7 +366,7 @@ def add_graph(db, evidence, chat, row, files, status, terms, stopped, *, cited=(
         # Use one excerpt for a verified neighbor of the strongest result when possible.
         neighbor = next((path for path in related if any(
             {link["from"], link["to"]} == {paths[0], path} for link in links)), None)
-        if (neighbor and len(paths) == evidence.settings.max_files and paths[-1] not in cited_lines
+        if (neighbor and len(paths) == limit and paths[-1] not in cited_lines
                 and not matches(paths[-1], terms) and not symbols.get(paths[-1])):
             paths[-1] = neighbor
     try:
