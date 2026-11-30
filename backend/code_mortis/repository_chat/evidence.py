@@ -686,6 +686,9 @@ def collect(db, chat, actor, terms, question, *, stopped=lambda: False, settings
         })
     # Analytics loads only on request so default turns keep their evidence budget for code and findings.
     kinds = set(get_args(EvidenceKind)) - {"analytics"} if kinds is None else set(kinds)
+    if "context" in kinds and not settings_context:
+        # Without a saved summary, an overview question still needs the README and manifests.
+        kinds.add("code")
     if "finding_counts" in kinds:
         evidence.add("context", "Current finding counts", {
             "scope": "repository findings under the current file exclusions; counts with truncated=true are lower bounds. "
