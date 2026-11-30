@@ -34,13 +34,6 @@ type ArtifactEntry = { id: string; artifact: Artifact };
 
 const pageSize = 25;
 
-const outputModes: { value: Output; label: string }[] = [
-  { value: "auto", label: "Ask" },
-  { value: "plan", label: "Plan" },
-  { value: "chart", label: "Chart" },
-  { value: "diagram", label: "Diagram" },
-  { value: "file", label: "Text file" },
-];
 const prompts = [
   { label: "Explain the architecture", question: "Explain this repository's architecture and main entry points.", output: "auto", icon: Braces },
   { label: "Summarize recent findings", question: "Summarize recent review and scan findings. Explain their current status and the scope of the results.", output: "auto", icon: ShieldCheck },
@@ -58,27 +51,6 @@ const pendingLabel = (status: string, phase?: keyof typeof chatPhases) => phase
   ? chatPhases[phase] : status === "queued" ? chatPhases.queued : "Thinking…";
 const artifactId = (turnId: string, index: number) => turnId + "-" + index;
 const artifactType = { plan: "Plan", file: "File", chart: "Chart", diagram: "Diagram" } as const;
-
-function OutputPicker({ value, disabled, onChange }: { value: Output; disabled: boolean; onChange: (value: Output) => void }) {
-  const selected = outputModes.find((mode) => mode.value === value) ?? outputModes[0];
-  return <Combobox items={outputModes} value={selected} itemToStringLabel={(mode) => mode.label} autoHighlight
-    disabled={disabled} onValueChange={(mode) => { if (mode) onChange(mode.value); }}>
-    <ComboboxTrigger render={<Button type="button" variant="outline" size="sm" />}
-      aria-label={`Create: ${selected.label}`}
-      className="h-8 gap-2 rounded-full bg-muted/35 text-xs hover:bg-muted aria-expanded:bg-muted pointer-coarse:h-11">
-      {selected.label}
-    </ComboboxTrigger>
-    <ComboboxContent side="top" aria-label="Create" className="w-40 min-w-0">
-      <ComboboxInput aria-label="Find a mode" placeholder="Find a mode…" showTrigger={false} />
-      <ComboboxEmpty>No modes found.</ComboboxEmpty>
-      <ComboboxList>
-        {(mode: (typeof outputModes)[number]) => <ComboboxItem key={mode.value} value={mode} className="min-h-8 pointer-coarse:min-h-11">
-          {mode.label}
-        </ComboboxItem>}
-      </ComboboxList>
-    </ComboboxContent>
-  </Combobox>;
-}
 
 const efforts: { value: Effort; label: string }[] = [
   { value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" },
@@ -521,7 +493,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   const draftKey = selected ?? "new:" + findingKey(linkedFinding);
   const draft = drafts[draftKey] ?? {
     question: linkedFinding ? "Explain this finding and where it was detected." : "",
-    output: lastTurn?.output ?? "auto",
+    output: "auto",
     finding: linkedFinding,
   };
   const attachedFinding = draft.finding;
@@ -696,7 +668,6 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
           else sendMessage(draft.question, draft.output);
         }} />
       <div className="flex min-h-9 items-center justify-between gap-2 px-1">
-        <OutputPicker value={draft.output} disabled={cannotEdit} onChange={(output) => editDraft(draft.question, output)} />
         <ModelPicker repositoryId={repositoryId} value={model} disabled={cannotEdit} onChange={setModel} />
         <EffortPicker value={effort} disabled={cannotEdit} onChange={setEffort} />
         <div className="ml-auto flex items-center gap-2">

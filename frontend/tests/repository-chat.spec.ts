@@ -281,31 +281,7 @@ test("retry a lost send response with the same request and cancel the one queued
   server.loseNextSend = true;
   await page.goto(chatPage);
   await composer(page).fill("Draw a review flowchart.");
-  const trigger = page.getByRole("combobox", { name: /^Create:/ });
-  const search = page.getByRole("combobox", { name: "Find a mode" });
-  const options = page.getByRole("listbox");
-  await expect(trigger).toHaveAccessibleName("Create: Ask");
-  await trigger.press("Enter");
-  await expect(search).toBeFocused();
-  await expect(options.getByRole("option")).toHaveText(["Ask", "Plan", "Chart", "Diagram", "Text file"]);
-  if (process.env.REPOSITORY_CHAT_SCREENSHOTS) {
-    await page.screenshot({ path: process.env.REPOSITORY_CHAT_SCREENSHOTS + "/code-mortis-chat-combobox-" + info.project.name + ".png" });
-  }
-  await search.fill("unknown");
-  await expect(page.getByText("No modes found.")).toBeVisible();
-  await search.press("Escape");
-  await expect(options).toBeHidden();
-  await expect(trigger).toBeFocused();
-  await expect(trigger).toHaveAccessibleName("Create: Ask");
-
-  await trigger.press("Enter");
-  await search.fill("dia");
-  await expect(options.getByRole("option")).toHaveText(["Diagram"]);
-  await search.press("Enter");
-  await expect(trigger).toHaveAccessibleName("Create: Diagram");
-  await expect(trigger).toBeFocused();
-  expect(server.submissions).toHaveLength(0);
-  await trigger.press("Tab");
+  await composer(page).press("Tab");
   await expect(page.getByRole("combobox", { name: /^Model:/ })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(page.getByRole("button", { name: /^Effort:/ })).toBeFocused();
@@ -318,7 +294,7 @@ test("retry a lost send response with the same request and cancel the one queued
   await expect(cancel(page)).toBeVisible();
   expect(server.submissions).toHaveLength(2);
   expect(server.submissions[1]).toEqual(server.submissions[0]);
-  expect(server.submissions[1].output).toBe("diagram");
+  expect(server.submissions[1].output).toBe("auto");
   const chat = server.saved.get(server.submissions[0].chatId)!;
   expect(chat.turns).toHaveLength(1);
 
@@ -415,8 +391,10 @@ test("reuse a failed message with its requested artifact type", async ({ page })
   await page.getByRole("button", { name: "Use message" }).click();
   await expect(composer(page)).toBeFocused();
   await expect(composer(page)).toHaveValue("Plan a smaller review queue.");
-  await expect(page.getByRole("combobox", { name: "Create: Plan", exact: true })).toBeVisible();
   expect(server.submissions).toHaveLength(0);
+  await send(page).click();
+  await expect.poll(() => server.submissions.length).toBe(1);
+  expect(server.submissions[0].output).toBe("plan");
 });
 
 async function eventServer(page: Page) {
@@ -462,9 +440,6 @@ test("stream a plan, answer its questions, and reopen and revise a saved plan", 
     await page.goto(chatPage);
     if (clip) await page.screenshot({ path: clip + "/code-mortis-chat-empty-" + info.project.name + ".png" });
     await composer(page).fill("Plan a retry option for the review queue.");
-    await page.getByRole("combobox", { name: "Create: Ask", exact: true }).click();
-    await page.getByRole("option", { name: "Plan", exact: true }).click();
-    await expect(page.getByRole("combobox", { name: "Create: Plan", exact: true })).toBeVisible();
     await send(page).click();
     await expect.poll(() => events.clients.has(turnId)).toBe(true);
     events.emit(turnId, "progress", { phase: "planning", text: "I found the worker and queue entry points." });
@@ -507,7 +482,7 @@ test("stream a plan, answer its questions, and reopen and revise a saved plan", 
     if (clip) await page.screenshot({ path: clip + "/code-mortis-chat-questions-" + info.project.name + ".png" });
     await questions.getByRole("button", { name: "Send answers" }).click();
     await expect.poll(() => server.submissions.length).toBe(2);
-    expect(server.submissions[1]).toMatchObject({ output: "plan", chatId: saved.id });
+    expect(server.submissions[1]).toMatchObject({ output: "auto", chatId: saved.id });
     expect(server.submissions[1].question).toContain("When should retries run?\nManually");
     expect(server.submissions[1].question).toContain("What limit should the first release use?\nTwo attempts");
 
@@ -527,11 +502,11 @@ test("stream a plan, answer its questions, and reopen and revise a saved plan", 
     await planDialog.getByRole("button", { name: "Revise plan" }).click();
     await expect(composer(page)).toBeFocused();
     await expect(composer(page)).toHaveValue("Revise " + plan.filename + "\n\n");
-    await expect(page.getByRole("combobox", { name: "Create: Plan", exact: true })).toBeVisible();
     await composer(page).fill("Revise " + plan.filename + "\n\nMake the retry limit configurable.");
     await send(page).click();
     await expect.poll(() => server.submissions.length).toBe(3);
     expect(server.submissions[2].question).toBe("Revise " + plan.filename + "\n\nMake the retry limit configurable.");
+    expect(server.submissions[2].output).toBe("plan");
 
     const revised = saved.turns[2];
     await expect.poll(() => events.clients.has(revised.id)).toBe(true);
