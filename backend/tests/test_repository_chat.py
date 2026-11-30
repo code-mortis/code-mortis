@@ -971,12 +971,13 @@ def test_artifacts_page_lists_saved_artifacts_of_visible_chats(chat_api, client)
     jobs.execute_job(turn)
     page = client.get(artifacts).json()
     chat_id = path.rsplit("/", 1)[-1]
-    assert page["next_offset"] is None
-    assert [(item["chat_id"], item["turn_id"], item["index"], item["kind"]) for item in page["items"]] == [
-        (chat_id, turn, 0, "plan")]
+    assert (page["total"], page["page"], page["page_size"]) == (1, 1, 25)
+    assert [(item["id"], item["chat_id"], item["turn_id"], item["index"], item["kind"]) for item in page["items"]] == [
+        (f"{turn}-0", chat_id, turn, 0, "plan")]
     assert page["items"][0]["name"].endswith(".md") and "content" not in page["items"][0]
     assert queued not in json.dumps(page)
-    assert client.get(artifacts, params={"kind": "chart"}).json()["items"] == []
+    assert client.get(artifacts, params={"kind": "chart"}).json() == {"items": [], "total": 0, "page": 1, "page_size": 25}
+    assert client.get(artifacts, params={"page": 0}).status_code == 422
     assert client.get(artifacts, params={"kind": "other"}).status_code == 422
     # A file policy change hides older chats and their artifacts.
     with transaction() as db:
@@ -1135,3 +1136,30 @@ def test_first_answer_names_the_chat_until_the_user_renames_it(chat_api, client,
     assert client.patch(other, json={"title": "My queue notes"}).status_code == 200
     jobs.execute_job(third)
     assert client.get(other).json()["title"] == "My queue notes"
+
+
+def test_artifacts_are_paged_one_artifact_at_a_time(chat_api, client):
+    from code_mortis.repository_chat import service
+
+    with transaction() as db:
+        digest = service.policy(db.get(Repository, 22))
+        chat_id = str(uuid4())
+        db.add(RepositoryChat(id=chat_id, repository_id=22, actor_id=7, title="Charts", commit_sha=SHA,
+                              graph_enabled=False, policy_digest=digest))
+        for index in range(14):
+            job = Job(kind="repository_chat", status="done", payload={})
+            db.add(job)
+            db.flush()
+            chart = {"kind": "chart", "title": f"Chart {index}", "unit": "Runs", "points": [{"label": "A", "value": 1}]}
+            db.add(RepositoryChatTurn(job_id=job.id, chat_id=chat_id, request_id=str(uuid4()), question="q", output="auto",
+                                      answer={"message": "m", "citations": [], "questions": [], "artifacts": [
+                                          chart, {"kind": "file", "filename": f"f{index}.txt", "content": "x"}]},
+                                      sources=[], created_at=now() + timedelta(seconds=index)))
+    url = "/api/v1/repositories/22/chat-artifacts"
+    first = client.get(url).json()
+    assert first["total"] == 28 and len(first["items"]) == 25
+    assert [item["name"] for item in first["items"][:2]] == ["Chart 13", "f13.txt"]
+    last = client.get(url, params={"page": 2}).json()
+    assert [item["name"] for item in last["items"]] == ["f1.txt", "Chart 0", "f0.txt"]
+    charts = client.get(url, params={"kind": "chart", "page": 1}).json()
+    assert charts["total"] == 14 and {item["kind"] for item in charts["items"]} == {"chart"}

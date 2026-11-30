@@ -4,7 +4,7 @@ from urllib.parse import quote
 
 from fastapi import HTTPException
 from pydantic import TypeAdapter
-from sqlalchemy import func, literal_column, select, true
+from sqlalchemy import func, select, true
 
 from code_mortis.code_graph import service as graphs
 from code_mortis.code_graph import store
@@ -338,25 +338,27 @@ def submit(db, repo, actor, remote, chat_id, body):
 ARTIFACT_PAGE = 25
 
 
-def artifacts(db, repo, actor, redact, kind=None, offset=0):
-    """Saved artifacts from the owner's visible chats, newest answer first, without their content."""
+def artifacts(db, repo, actor, redact, kind=None, page=1):
+    """One page of saved artifacts from the owner's visible chats, newest first, without their content."""
     chats = visible(db, repo, actor).subquery()
-    has_kind = (select(1).select_from(func.json_array_elements(RepositoryChatTurn.answer["artifacts"]).alias("artifact"))
-                .where(literal_column("artifact.value").op("->>")("kind") == kind).exists()) if kind else true()
-    rows = db.execute(
-        select(RepositoryChatTurn, chats.c.title, chats.c.commit_sha, chats.c.pull_number, chats.c.branch)
-        .join(chats, chats.c.id == RepositoryChatTurn.chat_id)
-        .join(Job, Job.id == RepositoryChatTurn.job_id)
-        .where(Job.status == "done", func.json_array_length(RepositoryChatTurn.answer["artifacts"]) > 0, has_kind)
-        .order_by(RepositoryChatTurn.created_at.desc(), RepositoryChatTurn.job_id.desc())
-        .offset(offset).limit(ARTIFACT_PAGE)).all()
-    items = [
-        ChatArtifactSummary(chat_id=turn.chat_id, chat_title=redact(title), turn_id=turn.job_id, index=index,
-                            kind=artifact["kind"], name=redact(artifact.get("filename") or artifact.get("title") or ""),
-                            commit_sha=sha, created_at=turn.created_at, pull_number=number,
-                            branch=redact(branch) if branch else None)
-        for turn, title, sha, number, branch in rows
-        for index, artifact in enumerate(turn.answer["artifacts"])
-        if isinstance(artifact, dict) and (kind is None or artifact.get("kind") == kind)
-    ]
-    return ChatArtifactPage(items=items, next_offset=offset + ARTIFACT_PAGE if len(rows) == ARTIFACT_PAGE else None)
+    element = (func.json_array_elements(RepositoryChatTurn.answer["artifacts"])
+               .table_valued("value", with_ordinality="ordinality").lateral())
+    value = element.c.value
+    query = (select(RepositoryChatTurn.chat_id, RepositoryChatTurn.job_id, RepositoryChatTurn.created_at, element.c.ordinality,
+                    chats.c.title, chats.c.commit_sha, chats.c.pull_number, chats.c.branch,
+                    value.op("->>")("kind").label("kind"),
+                    func.coalesce(value.op("->>")("filename"), value.op("->>")("title"), "").label("name"))
+             .join(chats, chats.c.id == RepositoryChatTurn.chat_id)
+             .join(Job, Job.id == RepositoryChatTurn.job_id)
+             .join(element, true())
+             .where(Job.status == "done", func.json_typeof(RepositoryChatTurn.answer["artifacts"]) == "array"))
+    if kind:
+        query = query.where(value.op("->>")("kind") == kind)
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = db.execute(query.order_by(RepositoryChatTurn.created_at.desc(), RepositoryChatTurn.job_id.desc(), element.c.ordinality)
+                      .offset((page - 1) * ARTIFACT_PAGE).limit(ARTIFACT_PAGE)).all()
+    items = [ChatArtifactSummary(
+        id=f"{row.job_id}-{row.ordinality - 1}", chat_id=row.chat_id, chat_title=redact(row.title), turn_id=row.job_id,
+        index=row.ordinality - 1, kind=row.kind, name=redact(row.name), commit_sha=row.commit_sha, created_at=row.created_at,
+        pull_number=row.pull_number, branch=redact(row.branch) if row.branch else None) for row in rows]
+    return ChatArtifactPage(items=items, total=total, page=page, page_size=ARTIFACT_PAGE)

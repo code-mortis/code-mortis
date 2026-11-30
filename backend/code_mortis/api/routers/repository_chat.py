@@ -131,10 +131,10 @@ def cancel(repository_id: int, chat_id: UUID, turn_id: UUID, db: DB, user: SESSI
 
 
 @repository_router.get("/chat-artifacts", response_model=ChatArtifactPage)
-def artifacts(repository_id: int, db: DB, user: SESSION_USER, response: Response, offset: int = Query(0, ge=0),
+def artifacts(repository_id: int, db: DB, user: SESSION_USER, response: Response, page: int = Query(1, ge=1, le=1000000),
               kind: Literal["plan", "file", "chart", "diagram"] | None = None):
     repo, _ = context(db, repository_id, user, response)
-    return service.artifacts(db, repo, user, source_redactor(db, user, repo), kind, offset)
+    return service.artifacts(db, repo, user, source_redactor(db, user, repo), kind, page)
 
 
 @repository_router.get("/chat-branches", response_model=list[str])

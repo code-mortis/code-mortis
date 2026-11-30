@@ -1,9 +1,11 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, ChartNoAxesColumn, FileText, Workflow } from "lucide-react";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, type ApiError, type Schema } from "./api";
 import { Empty, ErrorNotice, ListDate } from "./components/common";
+import { Pagination } from "./components/pagination";
+import { usePagedList } from "./hooks/use-paged-list";
 import { ChatArtifact } from "./components/repository-chat-artifact";
 import { Button } from "./components/ui/button";
 import { Combobox, ComboboxCollection, ComboboxContent, ComboboxGroup, ComboboxItem, ComboboxList, ComboboxTrigger } from "./components/ui/combobox";
@@ -36,19 +38,8 @@ function ArtifactList({ repositoryId }: { repositoryId: string }) {
   const [kind, setKind] = useState<Kind | "">("");
   const [opened, setOpened] = useState<Item | null>(null);
   const base = "/repositories/" + repositoryId;
-  const list = useInfiniteQuery<Schema["ChatArtifactPage"], ApiError>({
-    queryKey: ["repository-chat-artifacts", repositoryId, kind],
-    queryFn: ({ pageParam, signal }) => {
-      const query = new URLSearchParams();
-      if (pageParam) query.set("offset", String(pageParam));
-      if (kind) query.set("kind", kind);
-      return api(base + "/chat-artifacts" + (query.size ? "?" + query : ""), "GET", undefined, undefined, signal);
-    },
-    initialPageParam: 0,
-    getNextPageParam: (page) => page.next_offset ?? undefined,
-    retry: false,
-    gcTime: 0,
-  });
+  // A new kind is a new path, so the list returns to its first page.
+  const { query: list, items, pagination } = usePagedList<Item>(base + "/chat-artifacts" + (kind ? "?kind=" + kind : ""), false);
   const detail = useQuery<Schema["ChatDetail"], ApiError>({
     queryKey: ["repository-chat-artifact", repositoryId, opened?.chat_id],
     queryFn: ({ signal }) => api(base + "/chats/" + opened!.chat_id, "GET", undefined, undefined, signal),
@@ -56,7 +47,6 @@ function ArtifactList({ repositoryId }: { repositoryId: string }) {
     retry: false,
     gcTime: 0,
   });
-  const items = list.data?.pages.flatMap((page) => page.items) ?? [];
   const artifact = opened && detail.data?.turns.find((turn) => turn.id === opened.turn_id)?.answer?.artifacts[opened.index];
 
   return <section className="mx-auto w-full max-w-[52rem]">
@@ -70,7 +60,7 @@ function ArtifactList({ repositoryId }: { repositoryId: string }) {
     <ErrorNotice error={list.error} title="Could not load artifacts" />
     {list.isPending ? <div aria-label="Loading artifacts" className="space-y-2">
       {[0, 1, 2].map((row) => <Skeleton key={row} className="h-14 rounded-lg" />)}
-    </div> : !list.error && items.length === 0 && !list.hasNextPage ? <Empty title="No artifacts yet">
+    </div> : !list.error && items.length === 0 ? <Empty title={kind ? "No artifacts of this kind" : "No artifacts yet"}>
       Ask the chat for a plan, file, chart, or diagram. <Link className="underline" to={base + "/chat"}>Open repository chat</Link>
     </Empty> : <ul aria-label="Artifacts" className="divide-y rounded-lg border">
       {items.map((item) => {
@@ -94,8 +84,7 @@ function ArtifactList({ repositoryId }: { repositoryId: string }) {
         </li>;
       })}
     </ul>}
-    {list.hasNextPage && <Button type="button" variant="ghost" size="sm" className="mt-2" disabled={list.isFetchingNextPage}
-      onClick={() => void list.fetchNextPage()}>Load more artifacts</Button>}
+    <Pagination {...pagination} label="artifacts" />
     <Sheet open={Boolean(opened)} onOpenChange={(open) => { if (!open) setOpened(null); }}>
       <SheetContent className="w-full max-w-[min(100%,53rem)] gap-0 sm:max-w-[53rem] [&>button]:z-20">
         <SheetHeader className="sr-only">

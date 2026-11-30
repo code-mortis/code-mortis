@@ -167,6 +167,7 @@ class ChatRevision(StrictModel):
 
 
 class ChatArtifactSummary(StrictModel):
+    id: str
     chat_id: str
     chat_title: str
     turn_id: str
@@ -186,7 +187,9 @@ class ChatSummaryPage(StrictModel):
 
 class ChatArtifactPage(StrictModel):
     items: list[ChatArtifactSummary]
-    next_offset: int | None
+    total: int
+    page: int
+    page_size: int
 
 
 class ChatDetail(ChatSummary):

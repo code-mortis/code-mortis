@@ -116,10 +116,11 @@ async function mockRepository(page: Page, chatSettings?: Partial<Schema["ChatSet
     if (path === repository + "/chat-artifacts") {
       const kind = url.searchParams.get("kind");
       const items = [...saved.values()].flatMap((chat) => chat.turns.flatMap((turn) => (turn.answer?.artifacts ?? [])
-        .map((artifact, index) => ({ chat_id: chat.id, chat_title: chat.title, turn_id: turn.id, index, kind: artifact.kind,
+        .map((artifact, index) => ({ id: turn.id + "-" + index, chat_id: chat.id, chat_title: chat.title, turn_id: turn.id, index, kind: artifact.kind,
           name: "filename" in artifact ? artifact.filename : artifact.title, commit_sha: chat.commit_sha, created_at: createdAt }))))
         .filter((item) => !kind || item.kind === kind);
-      return route.fulfill({ json: { items, next_offset: null } satisfies Schema["ChatArtifactPage"] });
+      const page = Number(url.searchParams.get("page") ?? "1");
+      return route.fulfill({ json: { items: items.slice((page - 1) * 25, page * 25), total: items.length, page, page_size: 25 } satisfies Schema["ChatArtifactPage"] });
     }
     if (!path.startsWith(chatsApi + "/")) return route.fulfill({ json: [] });
 
@@ -973,4 +974,55 @@ test("show a flow diagram at full height without its own vertical scrollbar", as
   const { scroll, client } = await region.evaluate((element) => ({ scroll: element.scrollHeight, client: element.clientHeight }));
   expect(scroll).toBeLessThanOrEqual(client);
   expect(client).toBeGreaterThan(512);
+});
+
+test("draw mermaid blocks in a markdown file as images and keep the source", async ({ page }) => {
+  const server = await mockRepository(page);
+  const content = "# Architecture\n\n```mermaid\nflowchart TB\n  Browser --> API\n  API --> Worker\n```\n\nUnlabeled:\n\n```\ngraph LR\n  A --> B\n```\n\n```mermaid\nflowchart TB\n  API --> Dist[fallback<br/>/{path:path} -> index.html]\n  API --> DB[(Postgres)]\n```\n\n```mermaid\nflowchart TB\n  A -->\n```\n";
+  server.saved.set(savedId, { ...summary(savedId, "Architecture"), turns: [{ ...turn(prompt, "done"),
+    answer: { ...answer, artifacts: [{ kind: "file", filename: "architecture.md", content }] } }] });
+  await page.goto(chatPage + "?chat=" + savedId);
+  await page.getByRole("button", { name: "Artifacts (1)" }).click();
+  await page.getByRole("dialog", { name: "Saved artifacts" }).getByRole("button", { name: /architecture\.md/ }).click();
+  const sheet = page.getByRole("dialog").filter({ has: page.getByRole("heading", { name: "Architecture" }) });
+  const images = sheet.getByAltText(/^Diagram\./);
+  await expect(images).toHaveCount(3);
+  for (const image of await images.all()) {
+    expect(await image.getAttribute("src")).toMatch(/^data:image\/svg\+xml/);
+    await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
+  }
+  await expect(sheet.getByText(/This diagram could not be drawn \(Parse error on line \d+:?\)\. Its Mermaid source is below\./)).toBeVisible();
+  for (const image of await images.all()) await expect(image).toBeVisible();
+  await expect(page.locator("svg[id^=markdown-diagram]")).toHaveCount(0);
+});
+
+test("page through saved artifacts", async ({ page }) => {
+  const server = await mockRepository(page);
+  const files = Array.from({ length: 27 }, (_, index) => ({ kind: "file" as const, filename: `note-${index + 1}.txt`, content: "x" }));
+  server.saved.set(savedId, { ...summary(savedId, "Notes"), turns: files.map((file, index) => ({ ...turn(prompt, "done"),
+    id: crypto.randomUUID(), answer: { ...answer, artifacts: [file] } })) });
+  await page.goto(chatPage + "/artifacts");
+  const list = page.getByRole("list", { name: "Artifacts" });
+  await expect(list.getByRole("listitem")).toHaveCount(25);
+  const pages = page.getByRole("navigation", { name: "artifacts pagination" });
+  await expect(pages).toContainText("Page 1 of 2 · 27 total");
+  await pages.getByRole("button", { name: "Next artifacts" }).click();
+  await expect(list.getByRole("listitem")).toHaveCount(2);
+  await expect(list).toContainText("note-27.txt");
+  await expect(pages).toContainText("Page 2 of 2");
+  await page.getByRole("combobox", { name: "Kind: All kinds" }).click();
+  await page.getByRole("option", { name: "Charts" }).click();
+  await expect(page.getByText("No artifacts of this kind")).toBeVisible();
+});
+
+test("highlight code files in the artifact sheet", async ({ page }) => {
+  const server = await mockRepository(page);
+  server.saved.set(savedId, { ...summary(savedId, "Code"), turns: [{ ...turn(prompt, "done"),
+    answer: { ...answer, artifacts: [{ kind: "file", filename: "retry.py", content: "def retry(attempts):\n    return attempts + 1\n" }] } }] });
+  await page.goto(chatPage + "?chat=" + savedId);
+  await page.getByRole("button", { name: "Artifacts (1)" }).click();
+  await page.getByRole("dialog", { name: "Saved artifacts" }).getByRole("button", { name: /retry\.py/ }).click();
+  const code = page.getByRole("region", { name: "retry.py" });
+  await expect(code.locator("code.language-python .hljs-keyword").first()).toHaveText("def");
+  await expect(code.locator("[data-slot=code-line-numbers]")).toHaveText("1\n2");
 });

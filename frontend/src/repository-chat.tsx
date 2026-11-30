@@ -470,7 +470,7 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
         </MessageActions>
         {questions.length > 0 && <ChatQuestions questions={questions} interactive={interactive} busy={busy} limit={questionLimit}
           submit={(message) => reply(message, turn.output)} />}
-        {entries.length > 0 && <div className="rounded-lg border px-1.5"><ChatArtifactList entries={entries} open={openArtifact} /></div>}
+        {entries.length > 0 && <div className="overflow-hidden rounded-lg border [&_button]:rounded-none [&_button]:px-3"><ChatArtifactList entries={entries} open={openArtifact} /></div>}
       </> : active(turn.status) ? <div className="space-y-3">
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <LoaderCircle aria-hidden="true" className="size-4 shrink-0 text-primary motion-safe:animate-spin" />

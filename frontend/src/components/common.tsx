@@ -1,4 +1,5 @@
 import { isValidElement, useId, useState, type ComponentProps, type ReactNode } from "react";
+import { MermaidDiagram, mermaidStart } from "./mermaid-diagram";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Link } from "react-router-dom";
@@ -231,7 +232,9 @@ export function Markdown({ children, gfm = false, links = true, citations, class
           pre: ({ children }) => {
             if (!isValidElement<{ children?: ReactNode; className?: string }>(children)) return <pre>{children}</pre>;
             const language = children.props.className?.match(/\blanguage-([\w+-]+)/)?.[1];
-            return <Code language={language}>{String(children.props.children ?? "")}</Code>;
+            const text = String(children.props.children ?? "");
+            if (language === "mermaid" || (!language && mermaidStart.test(text))) return <MermaidDiagram source={text} />;
+            return <Code language={language}>{text}</Code>;
           },
           a: ({ href, children }) => {
             const citation = href ? citations?.get(href) : undefined;

@@ -81,7 +81,7 @@ ANSWER = BOUNDARY + (
     "For a missing symbol, describe what was searched without claiming it cannot exist. "
     "Separate observed behavior from proposed changes. Findings describe past observations and current saved state. "
     "An absent finding is not observed, never proof of a fix. "
-    "Use artifacts for requested deliverables. For charts use supported numbers and label the unit and scope. "
+    "Use artifacts for requested deliverables. Inside a Markdown file, draw diagrams as fenced mermaid code blocks and quote node and edge labels that contain punctuation, as in A[\"api/router.py\"]. For charts use supported numbers and label the unit and scope. "
     "Chart verified zero counts as zeros in the supplied categories. Never turn unknown counts into zeros. "
     "For commands, use the runner and working directory shown in source. A script name alone does not "
     "identify its package manager. Omit an unverified invocation instead of guessing. "

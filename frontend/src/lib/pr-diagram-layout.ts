@@ -26,6 +26,73 @@ function loadRenderer() {
   });
 }
 
+function shapeBounds(root: Element): [number, number, number, number] | null {
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  const add = (px: number, py: number) => {
+    if (!Number.isFinite(px) || !Number.isFinite(py)) return;
+    left = Math.min(left, px); top = Math.min(top, py); right = Math.max(right, px); bottom = Math.max(bottom, py);
+  };
+  const walk = (node: Element, dx: number, dy: number) => {
+    if (node.localName === "defs" || node.localName === "marker" || node.localName === "style") return;
+    const move = node.getAttribute("transform")?.match(/translate\(\s*(-?[\d.]+)[\s,]+(-?[\d.]+)/);
+    const ox = dx + (move ? Number(move[1]) : 0), oy = dy + (move ? Number(move[2]) : 0);
+    const n = (name: string) => Number(node.getAttribute(name) ?? 0);
+    if (node.localName === "rect") { add(ox + n("x"), oy + n("y")); add(ox + n("x") + n("width"), oy + n("y") + n("height")); }
+    if (node.localName === "circle" || node.localName === "ellipse") {
+      const rx = n("r") || n("rx"), ry = n("r") || n("ry");
+      add(ox + n("cx") - rx, oy + n("cy") - ry); add(ox + n("cx") + rx, oy + n("cy") + ry);
+    }
+    const points = node.localName === "path" ? node.getAttribute("d") : node.localName === "polygon" ? node.getAttribute("points") : null;
+    const numbers = points?.match(/-?\d*\.?\d+(?:e-?\d+)?/gi)?.map(Number) ?? [];
+    for (let index = 0; index + 1 < numbers.length; index += 2) add(ox + numbers[index], oy + numbers[index + 1]);
+    for (const child of node.children) walk(child, ox, oy);
+  };
+  walk(root, 0, 0);
+  return right > left && bottom > top ? [left, top, right - left, bottom - top] : null;
+}
+
+/** Quote plain node labels, A[text] -> A["text"]; other shapes such as [(db)] or [/io/] stay as written. */
+export function quoteLabels(source: string) {
+  return source.replace(/(\b[\w-]+)\[(?![[(/\\"])([^\]\n"]*?)\](?!\])/g, (_, id: string, label: string) => `${id}["${label}"]`);
+}
+
+/** Render untrusted Mermaid source to SVG text. Show it only as an image, never as page markup. */
+export async function renderMermaid(source: string) {
+  const mermaid = await loadRenderer();
+  await document.fonts.ready;
+  const host = document.createElement("div");
+  host.setAttribute("aria-hidden", "true");
+  host.style.cssText = "position:fixed;inset:0;visibility:hidden;overflow:hidden;pointer-events:none";
+  document.body.append(host);
+  let svg: string;
+  try {
+    // An SVG image cannot load web fonts, so measure and draw with a system font.
+    const font = '%%{init: {"fontFamily": "Arial, Helvetica, sans-serif"}}%%\n';
+    try {
+      ({ svg } = await mermaid.render(`markdown-diagram-${++renderId}`, font + source, host));
+    } catch (error) {
+      // Models often leave punctuation such as {} or () unquoted in [label]; retry once with those labels quoted.
+      const quoted = quoteLabels(source);
+      if (quoted === source) throw error;
+      ({ svg } = await mermaid.render(`markdown-diagram-${++renderId}`, font + quoted, host));
+    }
+  } finally {
+    host.remove();
+  }
+  // An image needs a fixed size; Mermaid writes width="100%" and keeps the real size in the viewBox.
+  const element = new DOMParser().parseFromString(svg, "image/svg+xml").documentElement;
+  if (element.localName !== "svg") throw new Error("Invalid diagram markup");
+  // Mermaid measures inside a hidden host, which can misplace the viewBox; use the drawn shapes instead.
+  const [x, y, width, height] = shapeBounds(element) ?? (element.getAttribute("viewBox") ?? "").split(/\s+/).map(Number);
+  if (!(width > 0 && height > 0)) throw new Error("Invalid diagram markup");
+  const margin = 8;
+  element.setAttribute("viewBox", [x - margin, y - margin, width + 2 * margin, height + 2 * margin].join(" "));
+  element.setAttribute("width", String(Math.ceil(width + 2 * margin)));
+  element.setAttribute("height", String(Math.ceil(height + 2 * margin)));
+  element.removeAttribute("style");
+  return { svg: new XMLSerializer().serializeToString(element), width: Math.ceil(width + 2 * margin) };
+}
+
 export async function layoutPullDiagram(diagram: Diagram) {
   const ids = new Map(diagram.nodes.map((node, index) => [node.id, `n${index}`]));
   const definitions = diagram.nodes.map(({ id, label }) => {

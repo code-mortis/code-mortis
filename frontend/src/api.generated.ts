@@ -2999,11 +2999,17 @@ export interface components {
         ChatArtifactPage: {
             /** Items */
             items: components["schemas"]["ChatArtifactSummary"][];
-            /** Next Offset */
-            next_offset: number | null;
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
         };
         /** ChatArtifactSummary */
         ChatArtifactSummary: {
+            /** Id */
+            id: string;
             /** Chat Id */
             chat_id: string;
             /** Chat Title */
@@ -7389,7 +7395,7 @@ export interface operations {
     artifacts_api_v1_repositories__repository_id__chat_artifacts_get: {
         parameters: {
             query?: {
-                offset?: number;
+                page?: number;
                 kind?: ("plan" | "file" | "chart" | "diagram") | null;
             };
             header?: never;
