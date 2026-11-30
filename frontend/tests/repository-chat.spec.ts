@@ -166,7 +166,12 @@ test("open repository chat from Code graph and reopen its saved answer and files
   if (mobile) await page.getByRole("button", { name: "Close navigation" }).click();
 
   await composer(page).fill(prompt);
-  await send(page).click();
+  await composer(page).press("Shift+Enter");
+  await composer(page).press("ControlOrMeta+Enter");
+  await expect(composer(page)).toHaveValue(prompt + "\n\n");
+  expect(server.submissions).toHaveLength(0);
+  await composer(page).fill(prompt);
+  await composer(page).press("Enter");
   await expect(messages(page).getByText("Answer queued…", { exact: true })).toBeVisible();
   await expect(send(page)).toBeDisabled();
   expect(server.submissions).toHaveLength(1);

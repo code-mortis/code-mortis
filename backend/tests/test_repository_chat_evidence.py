@@ -245,3 +245,26 @@ def test_overview_does_not_search_every_path_containing_the_repository_name():
                                            "code-mortis/code-mortis")
     assert "mortis" not in terms and ".github/workflows/ci.yml" in terms
     assert passages == {".github/workflows/ci.yml": ["build"]}
+
+
+def test_analytics_evidence_covers_only_the_chat_repository_without_a_github_listing(seed, monkeypatch):
+    from test_analytics import run as review_run
+
+    from code_mortis.integrations import github
+
+    monkeypatch.setattr(github, "visible_repositories", lambda *a, **kw: pytest.fail("Listed GitHub repositories"))
+    with transaction() as db:
+        review_run(db, created_at=now() - timedelta(days=1))
+        db.add(SecurityScan(id="scan", repository_id=22, actor_id=7, request_key="scan", branch="main",
+                            head_sha="a" * 40, config={}, status="completed", created_at=now() - timedelta(days=1)))
+        db.flush()
+        chat = SimpleNamespace(repository_id=22, graph_enabled=False, commit_sha="a" * 40)
+        items, _ = evidence.collect(db, chat, db.get(User, 7), [], "How many tokens did reviews use?",
+                                    kinds={"analytics"})
+        default, _ = evidence.collect(db, chat, db.get(User, 7), [], "What changed?")
+    record = next(r for r in items.values() if r["label"] == "Repository analytics")
+    assert record["overview"]["reviewed_prs"] == 1
+    assert record["reviews"]["runs"] == 1
+    assert record["security"]["scans"] == 1
+    assert not {"repositories", "categories"} & record["overview"].keys() and "scope" not in record["usage"]
+    assert all(r["label"] != "Repository analytics" for r in default.values())

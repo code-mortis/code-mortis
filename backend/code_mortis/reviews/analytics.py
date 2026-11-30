@@ -59,9 +59,11 @@ class Scope:
     def counts(self, values, order=()):
         return counts(values, order, self.filters.ordering)
 
-    def __init__(self, db, user, filters, models=(ReviewRun, Finding)):
+    def __init__(self, db, user, filters, models=(ReviewRun, Finding), repositories=None):
         self.db, self.filters = db, filters
-        repositories = github.visible_repositories(db, user)
+        # Callers that pass repositories have already revalidated the user's GitHub access to them.
+        if repositories is None:
+            repositories = github.visible_repositories(db, user)
         permitted = {repo.id for repo in repositories}
         if set(filters.repo) - permitted:
             raise HTTPException(404, "Repository not available.")

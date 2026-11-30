@@ -162,7 +162,7 @@ class Lookups(StrictModel):
     terms: LookupTerms = Field(max_length=4)
 
 
-EvidenceKind = Literal["code", "review_runs", "scan_runs", "finding_counts", "finding_observations"]
+EvidenceKind = Literal["code", "review_runs", "scan_runs", "finding_counts", "finding_observations", "analytics"]
 
 
 class Interaction(StrictModel):
@@ -173,7 +173,7 @@ class Interaction(StrictModel):
     message: str = Field(max_length=1800)
     questions: list[ChatQuestion] = Field(max_length=3)
     terms: LookupTerms = Field(max_length=4)
-    evidence_kinds: list[EvidenceKind] = Field(default_factory=list, max_length=5)
+    evidence_kinds: list[EvidenceKind] = Field(default_factory=list, max_length=6)
     trace_code: bool = False
     recent_runs_first: bool = False
 

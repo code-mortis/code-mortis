@@ -27,9 +27,12 @@ from code_mortis.models import (
     SecurityScan,
 )
 from code_mortis.repository_chat.planning import EvidenceKind
+from code_mortis.reviews import analytics
+from code_mortis.schemas.analytics import AnalyticsFilters
 from code_mortis.schemas.code_graph import CodeGraphLimits
 from code_mortis.schemas.common import ChatSettings
 from code_mortis.schemas.repository_chat import ChatSource
+from code_mortis.security_scans.analytics import security
 
 TERMS = re.compile(r"[\w./-]+")
 PULL_NUMBERS = re.compile(r"(?:#|\b(?:pr|pull(?: request)?)\s+)([1-9][0-9]{0,8})\b", re.I)
@@ -634,6 +637,22 @@ def current_findings(db, model, repository_id, scope, limit=None):
     return {"by_severity": dict(tallies), "total": sum(tallies.values()), "truncated": truncated}
 
 
+def repository_analytics(db, actor, repo):
+    """Summarize the Analytics page data for the chat repository only."""
+    filters = AnalyticsFilters(repo=[repo.id])
+    scope = analytics.Scope(db, actor, filters, repositories=[repo])
+    reports = {"overview": analytics.overview(scope), "reviews": analytics.reviews(scope),
+               "usage": analytics.usage(scope), "security": security(db, actor, filters, repositories=[repo])}
+    return {
+        "scope": "saved analytics for this repository from from_at to to_at; counts ignore chat file exclusions "
+                 "and tokens are null when no usage report was recorded",
+        "from_at": scope.start.isoformat(), "to_at": scope.end.isoformat(), "bucket": scope.bucket,
+        # Categories are model-written text that can come from excluded paths, so only counts leave.
+        **{key: report.model_dump(mode="json", exclude={"scope", "repositories", "categories"})
+           for key, report in reports.items()},
+    }
+
+
 def collect(db, chat, actor, terms, question, *, stopped=lambda: False, settings=None, kinds=None,
             recent_first=False, cited=()):
     repo = db.get(Repository, chat.repository_id)
@@ -665,7 +684,8 @@ def collect(db, chat, actor, terms, question, *, stopped=lambda: False, settings
             "scope": "saved repository settings; this description can predate the pinned code revision",
             **settings_context,
         })
-    kinds = set(get_args(EvidenceKind)) if kinds is None else set(kinds)
+    # Analytics loads only on request so default turns keep their evidence budget for code and findings.
+    kinds = set(get_args(EvidenceKind)) - {"analytics"} if kinds is None else set(kinds)
     if "finding_counts" in kinds:
         evidence.add("context", "Current finding counts", {
             "scope": "repository findings under the current file exclusions; counts with truncated=true are lower bounds. "
@@ -674,6 +694,8 @@ def collect(db, chat, actor, terms, question, *, stopped=lambda: False, settings
             "open_review_findings": current_findings(db, Finding, repo.id, allowed, settings.max_findings),
             "open_or_accepted_risk_scan_findings": current_findings(db, SecurityFinding, repo.id, scan_allowed, settings.max_findings),
         })
+    if "analytics" in kinds:
+        evidence.add("context", "Repository analytics", repository_analytics(db, actor, repo))
     engine_stopped(stopped)
     search = search_terms(question, terms)
     if "code" in kinds:

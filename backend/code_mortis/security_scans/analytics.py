@@ -9,8 +9,8 @@ from code_mortis.reviews.analytics import SEVERITIES, Scope
 from code_mortis.schemas.analytics import AnalyticsSecurity
 
 
-def security(db, user, filters):
-    scope = Scope(db, user, filters, models=(SecurityScan, SecurityFinding))
+def security(db, user, filters, repositories=None):
+    scope = Scope(db, user, filters, models=(SecurityScan, SecurityFinding), repositories=repositories)
     trend = scope.trend()
     outcomes, severities, kinds, states = (defaultdict(int) for _ in range(4))
     scan_date = func.date_trunc(scope.bucket, func.timezone(filters.timezone, SecurityScan.created_at))

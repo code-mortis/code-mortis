@@ -592,10 +592,11 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
         rows={1} placeholder="Ask about this repository…" value={draft.question} maxLength={questionLimit} disabled={cannotEdit}
         onChange={(event) => editDraft(event.currentTarget.value, draft.output)}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
-            event.preventDefault();
-            sendMessage(draft.question, draft.output);
-          }
+          if (event.key !== "Enter" || event.nativeEvent.isComposing || event.altKey || event.shiftKey) return;
+          event.preventDefault();
+          // Browsers insert nothing for ⌘/Ctrl + Enter; insertText keeps the controlled value and undo history.
+          if (event.metaKey || event.ctrlKey) document.execCommand("insertText", false, "\n");
+          else sendMessage(draft.question, draft.output);
         }} />
       <div className="flex min-h-9 items-center justify-between gap-2 px-1">
         <OutputPicker value={draft.output} disabled={cannotEdit} onChange={(output) => editDraft(draft.question, output)} />
@@ -604,7 +605,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
             aria-label="Cancel answer" title="Cancel answer" disabled={cancel.isPending} onClick={cancelTurn}>
             <Square aria-hidden="true" className="size-3 fill-current" />
           </Button>}
-          <Button type="submit" size="icon" aria-label="Send" title="Send (⌘/Ctrl + Enter)" className="rounded-full pointer-coarse:size-11"
+          <Button type="submit" size="icon" aria-label="Send" title="Send (Enter)" className="rounded-full pointer-coarse:size-11"
             disabled={cannotEdit || !draft.question.trim() || Boolean(activeTurn)}>
             <ArrowUp aria-hidden="true" />
           </Button>
