@@ -560,6 +560,25 @@ export interface paths {
         get: operations["detail_api_v1_repositories__repository_id__chats__chat_id__get"];
         put?: never;
         post?: never;
+        /** Delete */
+        delete: operations["delete_api_v1_repositories__repository_id__chats__chat_id__delete"];
+        options?: never;
+        head?: never;
+        /** Rename */
+        patch: operations["rename_api_v1_repositories__repository_id__chats__chat_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/repositories/{repository_id}/chats/{chat_id}/revision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Revision */
+        get: operations["revision_api_v1_repositories__repository_id__chats__chat_id__revision_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -594,6 +613,57 @@ export interface paths {
         put?: never;
         /** Cancel */
         post: operations["cancel_api_v1_repositories__repository_id__chats__chat_id__turns__turn_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repositories/{repository_id}/chat-artifacts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Artifacts */
+        get: operations["artifacts_api_v1_repositories__repository_id__chat_artifacts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repositories/{repository_id}/chat-branches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Branches */
+        get: operations["branches_api_v1_repositories__repository_id__chat_branches_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repositories/{repository_id}/chat-search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Search */
+        get: operations["search_api_v1_repositories__repository_id__chat_search_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2925,6 +2995,42 @@ export interface components {
             /** Questions */
             questions?: components["schemas"]["ChatQuestion"][];
         };
+        /** ChatArtifactPage */
+        ChatArtifactPage: {
+            /** Items */
+            items: components["schemas"]["ChatArtifactSummary"][];
+            /** Next Offset */
+            next_offset: number | null;
+        };
+        /** ChatArtifactSummary */
+        ChatArtifactSummary: {
+            /** Chat Id */
+            chat_id: string;
+            /** Chat Title */
+            chat_title: string;
+            /** Turn Id */
+            turn_id: string;
+            /** Index */
+            index: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "plan" | "file" | "chart" | "diagram";
+            /** Name */
+            name: string;
+            /** Commit Sha */
+            commit_sha: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Pull Number */
+            pull_number?: number | null;
+            /** Branch */
+            branch?: string | null;
+        };
         /** ChatChart */
         ChatChart: {
             /**
@@ -2959,6 +3065,12 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Pr Id */
+            pr_id?: string | null;
+            /** Pull Number */
+            pull_number?: number | null;
+            /** Branch */
+            branch?: string | null;
             /** Turns */
             turns: components["schemas"]["ChatTurnOut"][];
         };
@@ -3029,6 +3141,10 @@ export interface components {
              * @enum {string}
              */
             effort: "low" | "medium" | "high";
+            /** Pull Request Id */
+            pull_request_id?: string | null;
+            /** Branch */
+            branch?: string | null;
         };
         /** ChatQuestion */
         ChatQuestion: {
@@ -3038,6 +3154,18 @@ export interface components {
             options: components["schemas"]["ChatChoice"][];
             /** Recommended Index */
             recommended_index?: number | null;
+        };
+        /** ChatRename */
+        ChatRename: {
+            /** Title */
+            title: string;
+        };
+        /** ChatRevision */
+        ChatRevision: {
+            /** Pinned Sha */
+            pinned_sha: string;
+            /** Latest Sha */
+            latest_sha: string | null;
         };
         /** ChatSettings */
         ChatSettings: {
@@ -3109,7 +3237,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "code" | "graph" | "scan" | "review" | "context";
+            kind: "code" | "graph" | "scan" | "review" | "context" | "diff";
             /** Path */
             path?: string | null;
             /** Revision */
@@ -3140,6 +3268,19 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Pr Id */
+            pr_id?: string | null;
+            /** Pull Number */
+            pull_number?: number | null;
+            /** Branch */
+            branch?: string | null;
+        };
+        /** ChatSummaryPage */
+        ChatSummaryPage: {
+            /** Items */
+            items: components["schemas"]["ChatSummary"][];
+            /** Next Offset */
+            next_offset: number | null;
         };
         /** ChatTurnOut */
         ChatTurnOut: {
@@ -7078,6 +7219,104 @@ export interface operations {
             };
         };
     };
+    delete_api_v1_repositories__repository_id__chats__chat_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repository_id: number;
+                chat_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rename_api_v1_repositories__repository_id__chats__chat_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repository_id: number;
+                chat_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatRename"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revision_api_v1_repositories__repository_id__chats__chat_id__revision_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repository_id: number;
+                chat_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatRevision"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     send_api_v1_repositories__repository_id__chats__chat_id__turns_post: {
         parameters: {
             query?: never;
@@ -7134,6 +7373,105 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChatTurnOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    artifacts_api_v1_repositories__repository_id__chat_artifacts_get: {
+        parameters: {
+            query?: {
+                offset?: number;
+                kind?: ("plan" | "file" | "chart" | "diagram") | null;
+            };
+            header?: never;
+            path: {
+                repository_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatArtifactPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    branches_api_v1_repositories__repository_id__chat_branches_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repository_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    search_api_v1_repositories__repository_id__chat_search_get: {
+        parameters: {
+            query: {
+                query: string;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                repository_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatSummaryPage"];
                 };
             };
             /** @description Validation Error */

@@ -4,12 +4,23 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import AfterValidator, Field, StringConstraints, model_validator
 
 from code_mortis.schemas.common import StrictModel
 
 OutputKind = Literal["auto", "chart", "diagram", "plan", "file"]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+# Git ref rules: no control characters, spaces or ref syntax, and no leading dash.
+def git_ref_name(value):
+    # git check-ref-format rules that the character class cannot express; dot segments would also change the API path.
+    if (".." in value or "@{" in value or "//" in value or value.endswith((".lock", "/", "."))
+            or any(part.startswith(".") for part in value.split("/"))):
+        raise ValueError("Enter a valid branch name.")
+    return value
+
+
+BranchName = Annotated[str, StringConstraints(pattern=r"^[^\x00-\x20\x7f~^:?*\[\\/-][^\x00-\x20\x7f~^:?*\[\\]{0,254}$"),
+                       AfterValidator(git_ref_name)]
 
 
 class ChatFindingRef(StrictModel):
@@ -28,6 +39,15 @@ class ChatInput(StrictModel):
     connection_id: str | None = Field(default=None, min_length=1, max_length=36)
     model: Annotated[str, StringConstraints(strip_whitespace=True, max_length=150)] = ""
     effort: Literal["low", "medium", "high"] = "medium"
+    # A new chat can focus on one pull request or one branch; later messages keep the chat's choice.
+    pull_request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,36}$")
+    branch: BranchName | None = None
+
+    @model_validator(mode="after")
+    def one_change_set(self):
+        if self.pull_request_id and self.branch:
+            raise ValueError("Choose a pull request or a branch, not both.")
+        return self
 
 
 class ChatDocument(StrictModel):
@@ -95,7 +115,7 @@ class ChatAnswer(StrictModel):
 class ChatSource(StrictModel):
     id: str
     label: str
-    kind: Literal["code", "graph", "scan", "review", "context"]
+    kind: Literal["code", "graph", "scan", "review", "context", "diff"]
     path: str | None = None
     revision: str | None = None
     record_id: str | None = None
@@ -106,11 +126,18 @@ class ChatSource(StrictModel):
     start_byte: int | None = Field(default=None, ge=0)
 
 
+class ChatRename(StrictModel):
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
 class ChatSummary(StrictModel):
     id: str
     title: str
     commit_sha: str
     created_at: datetime
+    pr_id: str | None = None
+    pull_number: int | None = None
+    branch: str | None = None
 
 
 class ChatUsage(StrictModel):
@@ -131,6 +158,35 @@ class ChatTurnOut(StrictModel):
     created_at: datetime
     finished_at: datetime | None = None
     usage: ChatUsage | None = None
+
+
+class ChatRevision(StrictModel):
+    pinned_sha: str
+    # The revision a new chat would use now; None when GitHub cannot report it.
+    latest_sha: str | None
+
+
+class ChatArtifactSummary(StrictModel):
+    chat_id: str
+    chat_title: str
+    turn_id: str
+    index: int
+    kind: Literal["plan", "file", "chart", "diagram"]
+    name: str
+    commit_sha: str
+    created_at: datetime
+    pull_number: int | None = None
+    branch: str | None = None
+
+
+class ChatSummaryPage(StrictModel):
+    items: list[ChatSummary]
+    next_offset: int | None
+
+
+class ChatArtifactPage(StrictModel):
+    items: list[ChatArtifactSummary]
+    next_offset: int | None
 
 
 class ChatDetail(ChatSummary):

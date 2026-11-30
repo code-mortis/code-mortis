@@ -95,7 +95,7 @@ function DiagramPreview({ diagram }: { diagram: Schema["ChatDiagram"] }) {
   if (!layout) return <p className="text-xs text-muted-foreground">Drawing flowchart…</p>;
   return <>
     <div aria-label={diagram.title + " diagram"} role="region" tabIndex={0}
-      className="max-h-[32rem] overflow-auto rounded-md border bg-muted/30 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
+      className="overflow-x-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
       <div aria-hidden="true" className="relative mx-auto" style={{ width: layout.width, height: layout.height }}>
         <svg className="pointer-events-none absolute inset-0 size-full text-muted-foreground" viewBox={layout.viewBox}>
           <defs>

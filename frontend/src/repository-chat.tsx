@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, ArrowUp, Braces, Check, ChevronDown, Copy, CopyPlus, Download, FileText, Files, Gauge, GitCommitHorizontal, Info, Link2, LoaderCircle, MessageSquareOff, Network, PanelRightOpen, Pencil, RotateCcw, Settings2, ShieldCheck, Square, SquarePen, TriangleAlert, X } from "lucide-react";
+import { ArrowRight, ArrowUp, Braces, Check, ChevronDown, Copy, CopyPlus, Download, FileText, Files, Gauge, GitBranch, GitCommitHorizontal, GitPullRequest, Info, Link2, LoaderCircle, MessageSquareOff, MoreHorizontal, Network, PanelRightOpen, Pencil, RotateCcw, Search, Settings2, ShieldCheck, Square, SquarePen, Trash2, TriangleAlert, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
@@ -11,6 +11,9 @@ import { ChatArtifact, chatArtifactName } from "./components/repository-chat-art
 import { ChatQuestions } from "./components/repository-chat-questions";
 import { Button } from "./components/ui/button";
 import { Combobox, ComboboxCollection, ComboboxContent, ComboboxEmpty, ComboboxGroup, ComboboxInput, ComboboxItem, ComboboxLabel, ComboboxList, ComboboxTrigger } from "./components/ui/combobox";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./components/ui/dropdown-menu";
+import { Input } from "./components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "./components/ui/popover";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./components/ui/sheet";
 import { Skeleton } from "./components/ui/skeleton";
@@ -30,6 +33,8 @@ type Draft = { question: string; output: Output; requestId?: string; requestMode
 type SendInput = { chatId: string; body: Schema["ChatInput"] };
 type CancelInput = { chatId: string; turnId: string };
 type ArtifactEntry = { id: string; artifact: Artifact };
+type ChatSummary = Schema["ChatSummary"];
+type ManageInput = { chatId: string; title?: string };
 
 const pageSize = 25;
 
@@ -38,7 +43,32 @@ const prompts = [
   { label: "Summarize recent findings", question: "Summarize recent review and scan findings. Explain their current status and the scope of the results.", output: "auto", icon: ShieldCheck },
   { label: "Map a feature flow", question: "Draw a flow diagram for the main workflow in this repository. Use evidence from the code.", output: "diagram", icon: Network },
   { label: "Plan a feature", question: "Help me plan this feature: ", output: "plan", icon: FileText },
-] satisfies { label: string; question: string; output: Output; icon: typeof Network }[];
+] satisfies Prompt[];
+type Prompt = { label: string; question: string; output: Output; icon: typeof Network };
+
+// At most two prompts from data the workspace already loaded; no extra request.
+function dataPrompts(repository?: Schema["RepositoryOut"]): Prompt[] {
+  const result: Prompt[] = [];
+  const counts = repository?.security?.counts ?? {};
+  const severe = (counts.critical ?? 0) + (counts.high ?? 0);
+  if (severe > 0) result.push({
+    label: `Explain ${severe} high-severity security finding${severe === 1 ? "" : "s"}`, output: "auto", icon: ShieldCheck,
+    question: `Explain the ${severe} critical and high security finding${severe === 1 ? "" : "s"} that are still unresolved. Say where each one is and how to fix it.`,
+  });
+  const review = repository?.latest_completed_review;
+  if (review) result.push({
+    label: `Explain the review of PR #${review.number}`, output: "auto", icon: FileText,
+    question: `Explain the findings from the latest review of PR #${review.number}. Say which ones matter most.`,
+  });
+  return result;
+}
+function scopePrompts(kind: "pr" | "branch"): Prompt[] {
+  return [
+    { label: "Summarize these changes", question: "Summarize these changes and explain why each part matters.", output: "auto", icon: FileText },
+    { label: "What are the risks?", question: "What are the risks in these changes? Say what could break and how to check it.", output: "auto", icon: TriangleAlert },
+    ...(kind === "pr" ? [{ label: "Explain the review findings", question: "Explain the review findings for this pull request and which ones matter most.", output: "auto" as Output, icon: ShieldCheck }] : []),
+  ];
+}
 const capabilities = [
   { label: "Ask about the code with cited sources", icon: Braces },
   { label: "Discuss review and scan findings", icon: ShieldCheck },
@@ -74,6 +104,64 @@ function EffortPicker({ value, disabled, onChange }: { value: Effort; disabled: 
             </ComboboxItem>}
           </ComboboxCollection>
         </ComboboxGroup>
+      </ComboboxList>
+    </ComboboxContent>
+  </Combobox>;
+}
+
+type ChatScope = { pr?: string; branch?: string };
+type ScopeItem = { key: string; scope: ChatScope; label: string };
+
+function scopeParams(scope: ChatScope): Record<string, string> {
+  return scope.pr ? { pr: scope.pr } : scope.branch ? { branch: scope.branch } : {};
+}
+
+function ScopePicker({ repositoryId, value, label, disabled, onChange }: {
+  repositoryId: string; value: ChatScope; label: string; disabled: boolean; onChange: (value: ChatScope) => void;
+}) {
+  const [opened, setOpened] = useState(false);
+  const [typed, setTyped] = useState("");
+  const [search, setSearch] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setSearch(typed.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [typed]);
+  // The pull request list is paginated, so the typed text searches on the server.
+  const pullsPath = "/pulls?" + new URLSearchParams({ repo: repositoryId, state: "open", ...(search ? { q: search } : {}) });
+  // Lists load only after the person opens the picker.
+  const pulls = useQuery({ queryKey: [pullsPath], queryFn: () => api<Schema["InboxOut"]>(pullsPath), enabled: opened, retry: false, staleTime: 60_000 });
+  const branchesPath = "/repositories/" + repositoryId + "/chat-branches";
+  const branches = useQuery({ queryKey: [branchesPath], queryFn: () => api<string[]>(branchesPath), enabled: opened, retry: false, staleTime: 60_000 });
+  const fallback: ScopeItem = { key: "", scope: {}, label: "Default branch" };
+  const groups = [
+    { value: "Repository", items: [fallback] },
+    { value: "Open pull requests", items: (pulls.data?.groups.flatMap((group) => group.items) ?? [])
+      .map((pull): ScopeItem => ({ key: "pr:" + pull.id, scope: { pr: pull.id }, label: "#" + pull.number + " " + pull.title })) },
+    { value: (branches.data?.length ?? 0) >= 100 ? "Branches (first 100)" : "Branches", items: (branches.data ?? []).map((name): ScopeItem => ({ key: "branch:" + name, scope: { branch: name }, label: name })) },
+  ].filter((group) => group.items.length);
+  const key = value.pr ? "pr:" + value.pr : value.branch ? "branch:" + value.branch : "";
+  const selected = groups.flatMap((group) => group.items).find((item) => item.key === key) ?? { key, scope: value, label };
+  const Icon = value.pr ? GitPullRequest : GitBranch;
+  return <Combobox items={groups} value={selected} itemToStringLabel={(item: ScopeItem) => item.label}
+    isItemEqualToValue={(item: ScopeItem, current: ScopeItem) => item.key === current.key} autoHighlight disabled={disabled}
+    onOpenChange={(open) => { if (open) setOpened(true); }} onValueChange={(item: ScopeItem | null) => { if (item) onChange(item.scope); }}
+    onInputValueChange={(value) => setTyped(value)}>
+    <ComboboxTrigger render={<Button type="button" variant="ghost" size="sm" />} aria-label={`Scope: ${label}`}
+      className="h-8 max-w-48 gap-1 px-2.5 rounded-full text-xs text-muted-foreground hover:bg-muted aria-expanded:bg-muted pointer-coarse:h-11">
+      <Icon aria-hidden="true" className="size-3.5 shrink-0" /><span className="truncate">{label}</span>
+    </ComboboxTrigger>
+    <ComboboxContent side="top" aria-label="Scope" className="w-80 min-w-0">
+      <ComboboxInput aria-label="Find a pull request or branch" placeholder="Find a pull request or branch…" showTrigger={false} />
+      <ComboboxEmpty>{pulls.isFetching || branches.isFetching ? "Loading…" : "No pull requests or branches found."}</ComboboxEmpty>
+      <ComboboxList>
+        {(group: (typeof groups)[number]) => <ComboboxGroup key={group.value} items={group.items}>
+          <ComboboxLabel>{group.value}</ComboboxLabel>
+          <ComboboxCollection>
+            {(item: ScopeItem) => <ComboboxItem key={item.key} value={item} className="min-h-8 pointer-coarse:min-h-11">
+              <span className="truncate">{item.label}</span>
+            </ComboboxItem>}
+          </ComboboxCollection>
+        </ComboboxGroup>}
       </ComboboxList>
     </ComboboxContent>
   </Combobox>;
@@ -170,7 +258,7 @@ function AnswerText({ repositoryId, repositoryName, turn }: { repositoryId: stri
     return ["[" + id + "]: " + marker];
   });
   const content = [turn.answer.message, references.join("\n")].join("\n\n");
-  const sourceTypes = { code: "Code", graph: "Code graph", scan: "Security scan", review: "Review", context: "Repository context" };
+  const sourceTypes = { code: "Code", graph: "Code graph", scan: "Security scan", review: "Review", context: "Repository context", diff: "Change" };
   return <>
     <Markdown gfm links={false} citations={links} className="wrap-anywhere text-[0.9375rem] leading-[1.7] [&_p]:max-w-[72ch] [&_h1]:text-xl [&_h2]:text-lg [&_h3]:text-base">{content}</Markdown>
     {sources.length > 0 && <details className="group">
@@ -410,7 +498,7 @@ export default function RepositoryChat({ admin }: { admin: boolean }) {
   return <ChatWorkspace key={repositoryId} repositoryId={repositoryId} admin={admin} />;
 }
 
-function ChatDisabled({ repositoryId, admin }: { repositoryId: string; admin: boolean }) {
+export function ChatDisabled({ repositoryId, admin }: { repositoryId: string; admin: boolean }) {
   return <>
     <h1 className="sr-only">Repository chat</h1>
     <FeatureOff id="repository-chat-disabled" name="Repository chat" icon={MessageSquareOff} title="Repository chat is disabled" features={capabilities}
@@ -429,6 +517,9 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   const selected = chatUuid(requestedChat);
   const invalidChat = requestedChat !== null && selected === null;
   const linkedFinding = !selected ? findingFromQuery(params) : null;
+  // A new chat takes its pull request or branch from the URL; a saved chat keeps its own.
+  const requestedScope: ChatScope = selected || linkedFinding ? {}
+    : params.get("pr") ? { pr: params.get("pr")! } : params.get("branch") ? { branch: params.get("branch")! } : {};
   const invalidFinding = !linkedFinding
     && ["finding_type", "finding_id", "record_id"].some((key) => params.has(key));
   const cache = useQueryClient();
@@ -441,21 +532,36 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   const focusComposerOnClose = useRef(false);
   const follow = useRef(true);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historySearch, setHistorySearch] = useState("");
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
+  const [deleting, setDeleting] = useState<ChatSummary | null>(null);
   const [artifactsOpen, setArtifactsOpen] = useState(false);
   const [openedArtifact, setOpenedArtifact] = useState<string | null>(null);
   const [openedFinding, setOpenedFinding] = useState<OpenedFinding | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
   const path = "/repositories/" + repositoryId + "/chats";
-  const historyKey = ["repository-chat", scope, path, "history"] as const;
+  const historyRoot = ["repository-chat", scope, path, "history"] as const;
+  const historyKey = [...historyRoot, historyQuery] as const;
   const detailKey = (id: string | null) => ["repository-chat", scope, path, id] as const;
 
   const history = useInfiniteQuery({
     queryKey: historyKey,
-    queryFn: ({ pageParam, signal }) => api<Schema["ChatSummary"][]>(path + (pageParam ? "?offset=" + pageParam : ""), "GET", undefined, undefined, signal),
+    queryFn: async ({ pageParam, signal }): Promise<Schema["ChatSummaryPage"]> => {
+      const query = new URLSearchParams();
+      if (pageParam) query.set("offset", String(pageParam));
+      if (!historyQuery) {
+        const items = await api<ChatSummary[]>(path + (query.size ? "?" + query : ""), "GET", undefined, undefined, signal);
+        return { items, next_offset: items.length === pageSize ? pageParam + pageSize : null };
+      }
+      // Search skips matches that only exist in masked text, so the server reports where the next page starts.
+      query.set("query", historyQuery);
+      return api("/repositories/" + repositoryId + "/chat-search?" + query, "GET", undefined, undefined, signal);
+    },
     enabled: historyOpen,
     initialPageParam: 0,
-    getNextPageParam: (page, _pages, offset) => page.length === pageSize ? offset + pageSize : undefined,
+    getNextPageParam: (page) => page.next_offset ?? undefined,
     retry: false,
     gcTime: 0,
   });
@@ -468,10 +574,32 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
     refetchInterval: ({ state }) => !authError(state.error) && state.data?.turns.some((turn) => active(turn.status))
       ? 3000 : false,
   });
+  const revision = useQuery<Schema["ChatRevision"], ApiError>({
+    queryKey: [...detailKey(selected), "revision"],
+    queryFn: ({ signal }) => api(path + "/" + selected + "/revision", "GET", undefined, undefined, signal),
+    enabled: selected !== null && Boolean(detail.data?.turns.length),
+    staleTime: 300_000,
+    retry: false,
+  });
   const send = useMutation({
     mutationFn: ({ chatId, body }: SendInput) => api<ChatTurn>(path + "/" + chatId + "/turns", "POST", body),
     gcTime: 0,
   });
+  const manage = useMutation({
+    mutationFn: ({ chatId, title }: ManageInput) => title === undefined
+      ? api<null>(path + "/" + chatId, "DELETE") : api<ChatSummary>(path + "/" + chatId, "PATCH", { title }),
+    onSuccess: (_result, { chatId, title }) => {
+      void cache.invalidateQueries({ queryKey: historyRoot });
+      if (title !== undefined) { setRenaming(null); return; }
+      setDeleting(null);
+      cache.removeQueries({ queryKey: detailKey(chatId), exact: true });
+      if (selected === chatId) setParams({}, { state: location.state });
+    },
+  });
+  useEffect(() => {
+    const timer = setTimeout(() => setHistoryQuery(historySearch.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [historySearch]);
   const cancel = useMutation({
     mutationFn: ({ chatId, turnId }: CancelInput) => api<ChatTurn>(path + "/" + chatId + "/turns/" + turnId + "/cancel", "POST"),
     gcTime: 0,
@@ -496,7 +624,8 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   const [model, setModel] = useState<ModelChoice | null>(null);
   const [effort, setEffort] = useState<Effort>("medium");
   const modelKey = (model ? model.connection_id + "\u0000" + model.model : "") + "\u0000" + effort;
-  const draftKey = selected ?? "new:" + findingKey(linkedFinding);
+  const scopeKey = requestedScope.pr ? "pr:" + requestedScope.pr : requestedScope.branch ? "branch:" + requestedScope.branch : "";
+  const draftKey = selected ?? "new:" + findingKey(linkedFinding) + ":" + scopeKey;
   const draft = drafts[draftKey] ?? {
     question: linkedFinding ? "Explain this finding and where it was detected." : "",
     output: "auto",
@@ -506,9 +635,20 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   const findingMetadata = repository ? matchFindingMetadata(location.state, repositoryId, attachedFinding) : undefined;
   const needsConnection = repository && !repository.chat_settings?.connection_id && (!repository.connection_id || repository.connection_requires_setup);
   const selectedUnavailable = selected !== null && !chat;
+  const requestedPull = useQuery<Schema["PRDetail"], ApiError>({
+    queryKey: ["/pulls/" + requestedScope.pr],
+    queryFn: ({ signal }) => api("/pulls/" + requestedScope.pr, "GET", undefined, undefined, signal),
+    enabled: Boolean(requestedScope.pr), retry: false, staleTime: 60_000,
+  });
+  const pullTitle = requestedPull.data?.pull_request.title;
+  const scopeLabel = chat ? (chat.pull_number != null ? "PR #" + chat.pull_number : chat.branch ?? null)
+    : requestedScope.pr ? (requestedPull.data ? "PR #" + requestedPull.data.pull_request.number : "Pull request")
+      : requestedScope.branch ?? null;
+  const scopeKind = chat ? (chat.pull_number != null ? "pr" : chat.branch ? "branch" : null)
+    : requestedScope.pr ? "pr" : requestedScope.branch ? "branch" : null;
   const cannotEdit = Boolean(invalidChat || invalidFinding || selectedUnavailable || needsConnection || send.isPending);
   const detailDenied = authError(detail.error) || live?.blocked;
-  const savedChats = history.error || detailDenied ? [] : history.data?.pages.flat() ?? [];
+  const savedChats = history.error || detailDenied ? [] : history.data?.pages.flatMap((page) => page.items) ?? [];
 
   // A copied message link opens at that message once; later answers scroll as usual.
   const linkedTurn = useRef(location.hash.startsWith("#chat-turn-") ? location.hash.slice(1) : "");
@@ -545,6 +685,18 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
     cancel.reset();
   }
 
+  function startOnLatest() {
+    const question = lastTurn?.question ?? "";
+    const output = lastTurn?.output ?? "auto";
+    const next: ChatScope = chat?.pr_id ? { pr: chat.pr_id } : chat?.branch ? { branch: chat.branch } : {};
+    selectChat(null);
+    setParams(scopeParams(next), { state: location.state });
+    // The new chat pins the latest revision at its first message; old answers stay with their revision.
+    const key = "new::" + (next.pr ? "pr:" + next.pr : next.branch ? "branch:" + next.branch : "");
+    setDrafts((previous) => ({ ...previous, [key]: { question, output, finding: null } }));
+    requestAnimationFrame(() => messageInput.current?.focus());
+  }
+
   function editDraft(question: string, output: Output, finding = draft.finding) {
     send.reset();
     setDrafts((previous) => ({ ...previous, [draftKey]: { question, output, finding, newChatId: previous[draftKey]?.newChatId } }));
@@ -573,7 +725,8 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
       && findingKey(finding) === findingKey(draft.finding) && draft.requestModel === modelKey ? draft.requestId : undefined) ?? crypto.randomUUID();
     const chatId = selected ?? draft.newChatId ?? crypto.randomUUID();
     if (!reply) setDrafts((previous) => ({ ...previous, [draftKey]: { question: message, output, finding, requestId, requestModel: modelKey, newChatId: chatId } }));
-    send.mutate({ chatId, body: { request_id: requestId, question, output, ...(finding ? { finding } : {}), connection_id: model?.connection_id ?? null, model: model?.model ?? "", effort } }, {
+    const scopeBody = selected ? {} : requestedScope.pr ? { pull_request_id: requestedScope.pr } : requestedScope.branch ? { branch: requestedScope.branch } : {};
+    send.mutate({ chatId, body: { request_id: requestId, question, output, ...(finding ? { finding } : {}), ...scopeBody, connection_id: model?.connection_id ?? null, model: model?.model ?? "", effort } }, {
       onSuccess: (turn) => {
         if (!reply) setDrafts((previous) => {
           const next = { ...previous };
@@ -628,17 +781,19 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
     {admin && <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
       <Link to={`/repositories/${repositoryId}/settings?tab=chat`} aria-label="Chat settings" title="Chat settings"><Settings2 aria-hidden="true" /></Link>
     </Button>}
-    {entries.length > 0 && <Popover open={artifactsOpen} onOpenChange={setArtifactsOpen}>
+    <Popover open={artifactsOpen} onOpenChange={setArtifactsOpen}>
       <PopoverTrigger asChild>
-        <Button ref={artifactsButton} type="button" size="icon" variant="ghost" aria-label={"Artifacts (" + entries.length + ")"} title="Saved artifacts"
+        <Button ref={artifactsButton} type="button" size="icon" variant="ghost" aria-label={entries.length ? "Artifacts (" + entries.length + ")" : "Artifacts"} title="Saved artifacts"
           className="pointer-coarse:size-11"><Files aria-hidden="true" /></Button>
       </PopoverTrigger>
       <PopoverContent aria-label="Saved artifacts" align="end" className="max-w-[calc(100vw-2rem)] p-2"
         onCloseAutoFocus={(event) => { if (openedArtifact) event.preventDefault(); }}>
         <h2 className="px-2 py-1.5 text-xs font-semibold">Saved artifacts</h2>
-        <div className="max-h-80 overflow-auto"><ChatArtifactList entries={entries} open={openArtifact} /></div>
+        {entries.length ? <div className="max-h-80 overflow-auto"><ChatArtifactList entries={entries} open={openArtifact} /></div>
+          : <p className="px-2 py-1.5 text-sm text-muted-foreground">This chat has no saved artifacts yet.</p>}
+        <Link to={`/repositories/${repositoryId}/chat/artifacts`} className="mt-1 block rounded-md px-2 py-1.5 text-xs font-medium text-primary hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring">View all artifacts</Link>
       </PopoverContent>
-    </Popover>}
+    </Popover>
     <Button type="button" size="icon" variant="ghost" aria-label="New chat" title="New chat" className="pointer-coarse:size-11"
       disabled={send.isPending} onClick={() => {
         selectChat(null);
@@ -681,9 +836,14 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
           else sendMessage(draft.question, draft.output);
         }} />
       <div ref={toolbarRow} className="flex min-h-9 items-center gap-1 px-1">
+        {/* The pickers wrap on narrow screens so the send button always keeps its place. */}
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+        {!selected && !linkedFinding && <ScopePicker repositoryId={repositoryId} value={requestedScope} label={scopeLabel ?? "Default branch"}
+          disabled={cannotEdit} onChange={(next) => setParams(scopeParams(next), { state: location.state })} />}
         <ModelPicker repositoryId={repositoryId} value={model} disabled={cannotEdit} onChange={setModel} />
         <EffortPicker value={effort} disabled={cannotEdit} onChange={setEffort} />
-        <div className="ml-auto flex items-center gap-2">
+        </div>
+        <div className="ml-auto flex shrink-0 items-center gap-2">
           {nearLimit && <span id={scope + "-count"} className={"text-xs tabular-nums " + (draft.question.length >= questionLimit ? "text-destructive" : "text-muted-foreground")}>
             {draft.question.length.toLocaleString()} / {questionLimit.toLocaleString()}
           </span>}
@@ -722,8 +882,14 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
           <h2 className="sr-only">Messages</h2>
           <p className="mb-6 flex items-center justify-center gap-1.5 text-xs text-muted-foreground" title={chat.commit_sha}>
             <GitCommitHorizontal className="size-3.5" aria-hidden="true" />
-            {lastTurn?.finding ? "Repository context" : "Revision"} <code>{chat.commit_sha.slice(0, 7)}</code>
+            {lastTurn?.finding ? "Repository context" : scopeLabel ? (scopeKind === "branch" ? "Branch " : "") + scopeLabel + " · head" : "Revision"} <code>{chat.commit_sha.slice(0, 7)}</code>
           </p>
+          {!lastTurn?.finding && revision.data?.latest_sha && revision.data.latest_sha !== chat.commit_sha &&
+            <div role="status" className="-mt-3 mb-6 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+              <span>This chat uses <code>{chat.commit_sha.slice(0, 7)}</code>. The repository is now at <code title={revision.data.latest_sha}>{revision.data.latest_sha.slice(0, 7)}</code>.</span>
+              <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs pointer-coarse:min-h-11" disabled={cannotEdit}
+                onClick={startOnLatest}>New chat on latest revision</Button>
+            </div>}
           {chat.turns.map((turn) => <Turn key={turn.id} repositoryId={repositoryId} repositoryName={repository?.full_name}
             locationState={repository ? location.state : undefined} turn={turn}
             progress={turn.id === streamingId ? live?.progress : undefined}
@@ -733,14 +899,18 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
             resend={() => sendMessage(turn.question, turn.output, turn.finding ?? null, true)} />)}
         </div> : <div className="mx-auto flex w-full max-w-[46rem] flex-1 flex-col justify-center pb-[12vh]">
           <div className="text-center">
-            <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">{linkedFinding ? "Ask about this finding" : "Explore this repository"}</h2>
+            <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">{linkedFinding ? "Ask about this finding"
+              : scopeLabel ? "Ask about " + (scopeKind === "branch" ? "branch " : "") + scopeLabel : "Explore this repository"}</h2>
             <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{linkedFinding
               ? "Ask about the saved evidence at the commit where the finding was recorded."
-              : "Ask about the code, review and scan findings, or a feature you want to build."}</p>
+              : scopeKind === "pr" ? (pullTitle ? pullTitle + " · " : "") + "Answers use the changes in this pull request."
+                : scopeKind === "branch" ? "Answers use the changes in this branch against the default branch."
+                  : "Ask about the code, review and scan findings, or a feature you want to build."}</p>
+            <ErrorNotice error={requestedPull.error} title="Could not load the pull request" />
           </div>
           <div className="mt-7">{composerForm}</div>
           {!linkedFinding && <div className="mt-4 flex flex-wrap justify-center gap-2">
-            {prompts.map(({ label, question, output, icon: Icon }) => <button key={label} type="button"
+            {(scopeKind ? scopePrompts(scopeKind) : [...dataPrompts(repository), ...prompts]).map(({ label, question, output, icon: Icon }) => <button key={label} type="button"
               className="inline-flex min-h-9 items-center gap-2 rounded-full bg-muted/50 px-3.5 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 pointer-coarse:min-h-11"
               disabled={cannotEdit} onClick={() => reuseQuestion(question, output)}>
               <Icon aria-hidden="true" className="size-4 text-primary" />{label}
@@ -762,19 +932,37 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
             selectChat(null);
             requestAnimationFrame(() => messageInput.current?.focus());
           }}><SquarePen aria-hidden="true" />New chat</Button>
+          <Button asChild variant="ghost" className="justify-start gap-2 px-3">
+            <Link to={`/repositories/${repositoryId}/chat/artifacts`}><Files aria-hidden="true" />All artifacts</Link>
+          </Button>
+          <label className="relative mx-1 mt-1 mb-1 block">
+            <span className="sr-only">Search chats</span>
+            <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input type="search" value={historySearch} maxLength={100} placeholder="Search chats…" className="pl-8"
+              onChange={(event) => setHistorySearch(event.target.value)} />
+          </label>
+          <ErrorNotice error={manage.error && !deleting ? manage.error : null} title="Could not update the chat" />
           {history.isPending && <p className="px-3 py-2 text-sm text-muted-foreground">Loading chats…</p>}
           {history.error && <div className="space-y-2 px-1">
             <ErrorNotice error={history.error} title="Could not load chats" />
             <Button type="button" size="sm" variant="outline" onClick={() => void history.refetch()}>Retry history</Button>
           </div>}
           {!history.isPending && !history.error && savedChats.length === 0 && !detailDenied &&
-            <p className="px-3 py-2 text-sm text-muted-foreground">Saved chats will appear here.</p>}
-          {savedChats.length > 0 && <ul className="min-h-0 flex-1 space-y-0.5 overflow-auto">
-            {savedChats.map((saved) => <li key={saved.id}>
-              <Link to={{ pathname: location.pathname, search: "?" + new URLSearchParams({ chat: saved.id }) }}
+            <p className="px-3 py-2 text-sm text-muted-foreground">{historyQuery ? "No chats match your search." : "Saved chats will appear here."}</p>}
+          {savedChats.length > 0 && <ul className="min-h-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto">
+            {savedChats.map((saved) => <li key={saved.id} className="group/chat flex min-w-0 items-center gap-1">
+              {renaming?.id === saved.id ? <form className="flex-1 px-1 py-1" onSubmit={(event) => {
+                event.preventDefault();
+                if (renaming.title.trim()) manage.mutate({ chatId: saved.id, title: renaming.title.trim() });
+              }}>
+                <Input autoFocus aria-label="Chat title" value={renaming.title} maxLength={100} disabled={manage.isPending}
+                  onChange={(event) => setRenaming({ id: saved.id, title: event.target.value })}
+                  onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setRenaming(null); manage.reset(); } }}
+                  onBlur={() => { if (!manage.isPending) setRenaming(null); }} />
+              </form> : <Link to={{ pathname: location.pathname, search: "?" + new URLSearchParams({ chat: saved.id }) }}
                 state={location.state} aria-current={selected === saved.id ? "page" : undefined}
                 aria-disabled={send.isPending || undefined}
-                className="flex min-h-10 items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:bg-accent aria-[current=page]:text-accent-foreground pointer-coarse:min-h-11"
+                className="flex min-h-10 min-w-0 flex-1 items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:bg-accent aria-[current=page]:text-accent-foreground pointer-coarse:min-h-11"
                 onClick={(event) => {
                   if (send.isPending) { event.preventDefault(); return; }
                   setHistoryOpen(false);
@@ -783,8 +971,28 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
                   cancel.reset();
                 }}>
                 <span className="min-w-0 truncate" title={saved.title}>{saved.title}</span>
-                <span className="shrink-0 whitespace-nowrap"><ListDate value={saved.created_at} /></span>
-              </Link>
+                <span className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+                  {(saved.pull_number != null || saved.branch) && <span className="max-w-24 truncate rounded bg-muted px-1.5 text-xs text-muted-foreground">
+                    {saved.pull_number != null ? "PR #" + saved.pull_number : saved.branch}</span>}
+                  <ListDate value={saved.created_at} />
+                </span>
+              </Link>}
+              {renaming?.id !== saved.id && <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button type="button" variant="ghost" size="icon-xs" aria-label={"Actions for " + saved.title}
+                    className="shrink-0 pointer-coarse:size-11" disabled={send.isPending || manage.isPending}>
+                    <MoreHorizontal aria-hidden="true" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onSelect={() => { manage.reset(); setRenaming({ id: saved.id, title: saved.title }); }}>
+                    <Pencil aria-hidden="true" />Rename
+                  </DropdownMenuItem>
+                  <DropdownMenuItem variant="destructive" onSelect={() => { manage.reset(); setDeleting(saved); }}>
+                    <Trash2 aria-hidden="true" />Delete
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>}
             </li>)}
           </ul>}
           {history.hasNextPage && !detailDenied && <Button type="button" size="sm" variant="ghost" className="justify-start"
@@ -792,6 +1000,20 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
         </nav>
       </SheetContent>
     </Sheet>
+    <Dialog open={!!deleting} onOpenChange={(open) => { if (!open && !manage.isPending) { setDeleting(null); manage.reset(); } }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Delete this chat?</DialogTitle>
+          <DialogDescription>“{deleting?.title}” and its saved artifacts will be deleted. An answer in progress stops.</DialogDescription>
+        </DialogHeader>
+        <ErrorNotice error={manage.error} />
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" disabled={manage.isPending} onClick={() => { setDeleting(null); manage.reset(); }}>Cancel</Button>
+          <Button variant="destructive" disabled={manage.isPending}
+            onClick={() => { if (deleting) manage.mutate({ chatId: deleting.id }); }}>{manage.isPending ? "Deleting…" : "Delete chat"}</Button>
+        </div>
+      </DialogContent>
+    </Dialog>
     <ReviewFindingSheet id={openedFinding?.kind === "review" ? openedFinding.finding_id : null}
       repositoryId={Number(repositoryId)} onClose={() => setOpenedFinding(null)} />
     {openedFinding?.kind === "scan" && <Suspense fallback={null}>

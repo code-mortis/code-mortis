@@ -1,18 +1,30 @@
 import logging
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
+from sqlalchemy import select
 
 from code_mortis.api.dependencies import DB, SESSION_USER, session_cookie
 from code_mortis.code_graph.explorer import source_redactor
 from code_mortis.core import analysis
-from code_mortis.models import Job, RepositoryChat, RepositoryChatTurn
+from code_mortis.models import Job, Repository, RepositoryChat, RepositoryChatTurn
 from code_mortis.repository_chat import live, service
-from code_mortis.schemas.repository_chat import ChatDetail, ChatInput, ChatSummary, ChatTurnOut
+from code_mortis.schemas.repository_chat import (
+    ChatArtifactPage,
+    ChatDetail,
+    ChatInput,
+    ChatRename,
+    ChatRevision,
+    ChatSummary,
+    ChatSummaryPage,
+    ChatTurnOut,
+)
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/repositories/{repository_id}/chats")
+repository_router = APIRouter(prefix="/repositories/{repository_id}")
 
 
 @router.get("/{chat_id}/turns/{turn_id}/events", response_class=StreamingResponse, dependencies=[Depends(session_cookie)],
@@ -51,6 +63,35 @@ def detail(repository_id: int, chat_id: UUID, db: DB, user: SESSION_USER, respon
                       turns=[service.turn_out(*row, redact, usage) for row in rows])
 
 
+@router.get("/{chat_id}/revision", response_model=ChatRevision)
+def revision(repository_id: int, chat_id: UUID, db: DB, user: SESSION_USER, response: Response):
+    repo, remote = context(db, repository_id, user, response)
+    chat = service.chat_for(db, repo, user, str(chat_id))
+    return ChatRevision(pinned_sha=chat.commit_sha, latest_sha=service.chat_latest(db, repo, remote, chat))
+
+
+@router.patch("/{chat_id}", response_model=ChatSummary)
+def rename(repository_id: int, chat_id: UUID, body: ChatRename, db: DB, user: SESSION_USER, response: Response):
+    repo, _ = context(db, repository_id, user, response)
+    chat = service.chat_for(db, repo, user, str(chat_id))
+    redact = source_redactor(db, user, repo)
+    chat.title = redact(body.title)
+    db.commit()
+    return service.summary(chat, redact)
+
+
+@router.delete("/{chat_id}", status_code=204)
+def delete(repository_id: int, chat_id: UUID, db: DB, user: SESSION_USER, response: Response):
+    repo, _ = context(db, repository_id, user, response)
+    # Take the submission lock so a message sent at the same time is either cancelled here or refused.
+    db.scalar(select(Repository).where(Repository.id == repo.id).with_for_update(key_share=True))
+    chat = service.chat_for(db, repo, user, str(chat_id))
+    # Jobs, plans and usage stay for budget accounting; turns, answers and artifacts cascade with the chat.
+    service.cancel_active_turns(db, repo.id, chat.id, "The chat was deleted.")
+    db.delete(chat)
+    db.commit()
+
+
 @router.post("/{chat_id}/turns", response_model=ChatTurnOut, status_code=202)
 def send(repository_id: int, chat_id: UUID, body: ChatInput, db: DB, user: SESSION_USER, response: Response):
     repo, remote = context(db, repository_id, user, response)
@@ -87,3 +128,25 @@ def cancel(repository_id: int, chat_id: UUID, turn_id: UUID, db: DB, user: SESSI
         job.status, job.lease_until, job.error = "cancelled", None, None
         db.commit()
     return service.turn_out(turn, job, source_redactor(db, user, repo))
+
+
+@repository_router.get("/chat-artifacts", response_model=ChatArtifactPage)
+def artifacts(repository_id: int, db: DB, user: SESSION_USER, response: Response, offset: int = Query(0, ge=0),
+              kind: Literal["plan", "file", "chart", "diagram"] | None = None):
+    repo, _ = context(db, repository_id, user, response)
+    return service.artifacts(db, repo, user, source_redactor(db, user, repo), kind, offset)
+
+
+@repository_router.get("/chat-branches", response_model=list[str])
+def branches(repository_id: int, db: DB, user: SESSION_USER, response: Response):
+    repo, remote = context(db, repository_id, user, response)
+    return service.branches(db, repo, remote, source_redactor(db, user, repo))
+
+
+@repository_router.get("/chat-search", response_model=ChatSummaryPage)
+def search(repository_id: int, db: DB, user: SESSION_USER, response: Response,
+           query: str = Query(min_length=1, max_length=100), offset: int = Query(0, ge=0)):
+    repo, _ = context(db, repository_id, user, response)
+    redact = source_redactor(db, user, repo)
+    rows, next_offset = service.search(db, repo, user, query.strip() or query, redact, offset)
+    return ChatSummaryPage(items=[service.summary(row, redact) for row in rows], next_offset=next_offset)

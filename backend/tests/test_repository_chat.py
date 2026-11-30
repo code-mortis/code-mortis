@@ -817,6 +817,10 @@ def test_chat_belongs_to_its_actor_and_repository(chat_api, client, monkeypatch)
         assert other.get(events).status_code == 404
         assert other.post(stop).status_code == 404
         assert other.post(path + "/turns", json={**body, "request_id": str(uuid4())}).status_code == 404
+        assert other.patch(path, json={"title": "Taken"}).status_code == 404
+        assert other.delete(path).status_code == 404
+        assert other.get("/api/v1/repositories/22/chat-artifacts").json()["items"] == []
+        assert other.get("/api/v1/repositories/22/chat-search", params={"query": "Plan"}).json()["items"] == []
     elsewhere = f"/api/v1/repositories/23/chats/{chat_id}"
     assert client.get(elsewhere).status_code == 404
     assert client.get(f"{elsewhere}/turns/{turn}/events").status_code == 404
@@ -922,3 +926,186 @@ def test_dispatch_shares_chat_slots_across_repositories(seed, monkeypatch):
         db.get(Job, "first-2").status = "done"
     jobs.dispatch()
     assert sorted(sent) == [("third-2", "chat"), ("wait-1", "chat")]
+
+
+def test_chats_can_be_renamed_searched_and_deleted(chat_api, client, monkeypatch):
+    from code_mortis.api.routers import repository_chat as routes
+
+    path, body, _, _ = chat_api
+    chat_id = path.rsplit("/", 1)[-1]
+    turn = submit(client, path, {**body, "question": "Why does 100%_done fail with hunter2?"})
+    assert client.patch(path, json={"title": "  "}).status_code == 422
+    renamed = client.patch(path, json={"title": "  Release notes  "})
+    assert renamed.status_code == 200 and renamed.json()["title"] == "Release notes"
+    # Title and question both match; LIKE wildcards are literal.
+    search = "/api/v1/repositories/22/chat-search"
+
+    def found(query):
+        return [row["id"] for row in client.get(search, params={"query": query}).json()["items"]]
+
+    assert found("release") == [chat_id]
+    assert found("100%_done") == [chat_id]
+    assert found("100%Xdone") == []
+    assert client.get(search).status_code == 422
+    # A credential configured after the message is masked on read and cannot be found by search.
+    monkeypatch.setattr(routes, "source_redactor", lambda *args: lambda text: text.replace("hunter2", "[REDACTED]"))
+    assert found("hunter2") == []
+
+    assert client.delete(path).status_code == 204
+    with transaction() as db:
+        job = db.get(Job, turn)
+        assert job.status == "cancelled" and job.error == "The chat was deleted."
+        assert db.get(RepositoryChat, chat_id) is None
+        assert db.get(RepositoryChatTurn, turn) is None
+    assert client.get(path).status_code == 404
+    assert client.delete(path).status_code == 404
+    assert client.get(ROOT).json() == []
+
+
+def test_artifacts_page_lists_saved_artifacts_of_visible_chats(chat_api, client):
+    path, body, _, _ = chat_api
+    artifacts = "/api/v1/repositories/22/chat-artifacts"
+    queued = submit(client, f"{ROOT}/{uuid4()}", {**body, "request_id": str(uuid4())})
+    turn = submit(client, path, body)
+    jobs.execute_job(turn)
+    page = client.get(artifacts).json()
+    chat_id = path.rsplit("/", 1)[-1]
+    assert page["next_offset"] is None
+    assert [(item["chat_id"], item["turn_id"], item["index"], item["kind"]) for item in page["items"]] == [
+        (chat_id, turn, 0, "plan")]
+    assert page["items"][0]["name"].endswith(".md") and "content" not in page["items"][0]
+    assert queued not in json.dumps(page)
+    assert client.get(artifacts, params={"kind": "chart"}).json()["items"] == []
+    assert client.get(artifacts, params={"kind": "other"}).status_code == 422
+    # A file policy change hides older chats and their artifacts.
+    with transaction() as db:
+        db.get(RepositoryChat, chat_id).policy_digest = "0" * 64
+    assert client.get(artifacts).json()["items"] == []
+
+
+def test_revision_reports_the_head_a_new_chat_would_use(chat_api, client, monkeypatch):
+    path, body, _, _ = chat_api
+    submit(client, path, body)
+    assert client.get(path + "/revision").json() == {"pinned_sha": SHA, "latest_sha": SHA}
+    monkeypatch.setattr(graphs, "default_head", lambda repo, remote, **kwargs: BRANCH_SHA)
+    assert client.get(path + "/revision").json()["latest_sha"] == BRANCH_SHA
+
+    def unavailable(*args, **kwargs):
+        raise github.GitHubError(502, "GitHub is unavailable.")
+
+    monkeypatch.setattr(graphs, "default_head", unavailable)
+    assert client.get(path + "/revision").json() == {"pinned_sha": SHA, "latest_sha": None}
+    assert client.get(f"{ROOT}/{uuid4()}/revision").status_code == 404
+
+
+def test_pull_request_chat_pins_the_pr_head_and_rechecks_the_pr(chat_api, client):
+    from code_mortis.models import PullRequest
+
+    path, body, state, _ = chat_api
+    pr_body = {**body, "output": "auto", "question": "What changed?", "pull_request_id": "pr"}
+    assert client.post(f"{ROOT}/{uuid4()}/turns", json={**pr_body, "pull_request_id": "missing"}).status_code == 404
+    assert client.post(path + "/turns", json={**pr_body, "branch": "fix/retries"}).status_code == 422
+    state["evidence_kinds"] = ["code"]
+    turn = submit(client, path, pr_body)
+    with transaction() as db:
+        chat = db.get(RepositoryChat, path.rsplit("/", 1)[-1])
+        assert (chat.commit_sha, chat.base_sha, chat.pr_id, chat.pull_number, chat.branch) == (
+            "a" * 40, "b" * 40, "pr", 3, None)
+    jobs.execute_job(turn)
+    assert "diff" in state["lookups"][-1][1]["kinds"]
+    saved = client.get(path).json()
+    assert saved["pull_number"] == 3 and saved["branch"] is None
+    assert client.get(ROOT).json()[0]["pull_number"] == 3
+    assert client.get(path + "/revision").json() == {"pinned_sha": "a" * 40, "latest_sha": "a" * 40}
+
+    later = {**body, "output": "auto", "question": "And the tests?", "request_id": str(uuid4())}
+    assert client.post(path + "/turns", json={**later, "branch": "other"}).status_code == 409
+    with transaction() as db:
+        db.get(PullRequest, "pr").head_sha = BRANCH_SHA
+    assert client.get(path + "/revision").json()["latest_sha"] == BRANCH_SHA
+    with transaction() as db:
+        db.get(PullRequest, "pr").ignored = True
+    assert client.post(path + "/turns", json=later).status_code == 404
+    assert client.get(path + "/revision").json()["latest_sha"] is None
+
+
+def test_branch_chat_compares_the_branch_head_with_the_default_head(chat_api, client, monkeypatch):
+    path, body, _, _ = chat_api
+    requests = []
+
+    def request(method, url, token, **kwargs):
+        requests.append(url)
+        if url.endswith("/branches?per_page=100"):
+            return [{"name": "main"}, {"name": "fix/retries"}, {"name": "-bad"}, {"name": "leak-hunter2"}, {}]
+        if url.endswith("/branches/fix%2Fretries"):
+            return {"commit": {"sha": BRANCH_SHA}}
+        raise github.GitHubError(404, "Not Found")
+
+    monkeypatch.setattr(github, "request", request)
+    monkeypatch.setattr(github, "repository_read_token", lambda *args, **kwargs: "read-token")
+    from code_mortis.api.routers import repository_chat as routes
+    monkeypatch.setattr(routes, "source_redactor", lambda *args: lambda text: text.replace("hunter2", "[REDACTED]"))
+    assert client.get("/api/v1/repositories/22/chat-branches").json() == ["fix/retries"]
+
+    branch_body = {**body, "output": "auto", "question": "What changed?"}
+    assert client.post(path + "/turns", json={**branch_body, "branch": "main"}).status_code == 422
+    assert client.post(path + "/turns", json={**branch_body, "branch": "gone"}).status_code == 404
+    assert client.post(path + "/turns", json={**branch_body, "branch": "-x"}).status_code == 422
+    submit(client, path, {**branch_body, "branch": "fix/retries"})
+    with transaction() as db:
+        chat = db.get(RepositoryChat, path.rsplit("/", 1)[-1])
+        assert (chat.commit_sha, chat.base_sha, chat.branch, chat.pull_number) == (BRANCH_SHA, SHA, "fix/retries", None)
+    assert client.get(path).json()["branch"] == "fix/retries"
+    assert client.get(path + "/revision").json() == {"pinned_sha": BRANCH_SHA, "latest_sha": BRANCH_SHA}
+
+
+def test_search_reads_past_masked_matches_and_reports_the_next_offset(chat_api, client, monkeypatch):
+    from code_mortis.api.routers import repository_chat as routes
+    from code_mortis.repository_chat import service
+
+    with transaction() as db:
+        digest = service.policy(db.get(Repository, 22))
+        older = now() - timedelta(days=1)
+        db.add(RepositoryChat(id=str(uuid4()), repository_id=22, actor_id=7, title="Rotate the deploy key", commit_sha=SHA,
+                              graph_enabled=False, policy_digest=digest, created_at=older))
+        db.add_all(RepositoryChat(id=str(uuid4()), repository_id=22, actor_id=7, title=f"key hunter2 {index}",
+                                  commit_sha=SHA, graph_enabled=False, policy_digest=digest) for index in range(30))
+    monkeypatch.setattr(routes, "source_redactor", lambda *args: lambda text: text.replace("hunter2", "[REDACTED]"))
+    page = client.get("/api/v1/repositories/22/chat-search", params={"query": "deploy"}).json()
+    assert [row["title"] for row in page["items"]] == ["Rotate the deploy key"] and page["next_offset"] is None
+    first = client.get("/api/v1/repositories/22/chat-search", params={"query": "key"}).json()
+    assert len(first["items"]) == 25 and first["next_offset"] == 25
+    rest = client.get("/api/v1/repositories/22/chat-search", params={"query": "key", "offset": 25}).json()
+    assert len(rest["items"]) == 6 and rest["next_offset"] is None
+
+
+def test_scope_input_rejects_invalid_branches_and_foreign_pull_requests(chat_api, client):
+    from code_mortis.models import PullRequest
+
+    path, body, _, _ = chat_api
+    with transaction() as db:
+        db.add(Repository(id=23, installation_id=10, full_name="team/other", connection_id="connection", enabled=True))
+        db.flush()
+        db.add(PullRequest(id="foreign", repository_id=23, number=9, title="Elsewhere", author="owner", url="u",
+                           head_sha="c" * 40, base_sha="d" * 40))
+    scoped = {**body, "output": "auto", "question": "What changed?"}
+    for name in (".", "..", "a..b", "x.lock", "a@{1}", "/a", "a/", "a//b", ".hidden"):
+        assert client.post(path + "/turns", json={**scoped, "branch": name}).status_code == 422, name
+    assert client.post(path + "/turns", json={**scoped, "pull_request_id": "foreign"}).status_code == 404
+
+
+def test_ignoring_the_pull_request_stops_its_turn_and_keeps_replays(chat_api, client):
+    from code_mortis.models import PullRequest
+
+    path, body, _, _ = chat_api
+    pr_body = {**body, "output": "auto", "question": "What changed?", "pull_request_id": "pr"}
+    turn = submit(client, path, pr_body)
+    with transaction() as db:
+        db.get(PullRequest, "pr").ignored = True
+    jobs.execute_job(turn)
+    with transaction() as db:
+        assert db.get(Job, turn).status != "done"
+        assert db.get(RepositoryChatTurn, turn).answer is None
+    # A retry of the saved message returns it; a new message is refused.
+    assert client.post(path + "/turns", json=pr_body).json()["id"] == turn
+    assert client.post(path + "/turns", json={**pr_body, "request_id": str(uuid4())}).status_code == 404

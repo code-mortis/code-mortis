@@ -34,7 +34,7 @@ def test_evidence_uses_the_pinned_graph_and_matches_a_definition_far_into_a_file
     run(graphs.enqueue_snapshot(22, graph["first"]))
 
     with transaction() as db:
-        chat = SimpleNamespace(repository_id=22, graph_enabled=True, commit_sha=pinned)
+        chat = SimpleNamespace(base_sha=None, pr_id=None, repository_id=22, graph_enabled=True, commit_sha=pinned)
         user = db.get(User, 7)
         catalog = evidence.catalog(db, chat, user, "Explain locate_dispatch and redact_me.py")
         items, sources = evidence.collect(db, chat, user, [], "Explain locate_dispatch and redact_me.py")
@@ -66,7 +66,7 @@ def test_count_only_question_skips_graph_and_historical_records(seed, monkeypatc
     for name in ("indexed", "recent_reviews", "recent_scans", "add_observations"):
         monkeypatch.setattr(evidence, name, lambda *a, **kw: pytest.fail("Loaded unrelated evidence"))
     with transaction() as db:
-        chat = SimpleNamespace(repository_id=22, graph_enabled=True, commit_sha="a" * 40)
+        chat = SimpleNamespace(base_sha=None, pr_id=None, repository_id=22, graph_enabled=True, commit_sha="a" * 40)
         items, _ = evidence.collect(db, chat, db.get(User, 7), [], "Graph current findings", kinds={"finding_counts"})
     counts = next(r for r in items.values() if r["label"] == "Current finding counts")
     assert counts["open_review_findings"] == {"total": 0, "by_severity": {}, "truncated": False}
@@ -82,7 +82,7 @@ def test_followup_reads_the_end_of_a_named_function_and_requested_line_ranges(gr
     sha = fixture_git(graph["source"], "rev-parse", "HEAD")
     run(graphs.enqueue_snapshot(22, sha))
     with transaction() as db:
-        chat = SimpleNamespace(repository_id=22, graph_enabled=True, commit_sha=sha)
+        chat = SimpleNamespace(base_sha=None, pr_id=None, repository_id=22, graph_enabled=True, commit_sha=sha)
         for term, start in (("events.py::process_event", 1), ("events.py:99-102", 99), ("events.py#L101-L102", 101)):
             items, _ = evidence.collect(db, chat, db.get(User, 7), [term], "Verify the last call",
                 kinds={"code"}, settings=evidence.ChatSettings(max_files=1))
@@ -106,7 +106,7 @@ def test_latest_run_orders_by_creation_even_when_older_run_matches_chat_sha(seed
             db.add(SecurityScan(id=identity, repository_id=22, actor_id=7, request_key=identity, branch="main",
                                 head_sha=sha, config={}, created_at=created, status="completed"))
         db.flush()
-        chat = SimpleNamespace(repository_id=22, graph_enabled=False, commit_sha=pinned)
+        chat = SimpleNamespace(base_sha=None, pr_id=None, repository_id=22, graph_enabled=False, commit_sha=pinned)
         records, _ = evidence.collect(db, chat, db.get(User, 7), [], "Most recent runs",
             kinds={"review_runs", "scan_runs"}, recent_first=True, settings=evidence.ChatSettings(max_runs=1))
     runs = [r for r in records.values() if r["kind"] in {"review", "scan"}]
@@ -171,7 +171,7 @@ def test_evidence_keeps_saved_revisions_outcomes_and_current_status_separate(see
                                          "kind": "dependency", "evidence": {"package": "useful", "fixed_version": "2.0.1"}}),
         ])
         db.flush()
-        chat = SimpleNamespace(repository_id=22, graph_enabled=False, commit_sha="c" * 40)
+        chat = SimpleNamespace(base_sha=None, pr_id=None, repository_id=22, graph_enabled=False, commit_sha="c" * 40)
         items, sources = evidence.collect(db, chat, db.get(User, 7), [], "Compare findings from old-run")
 
     assert list(items) == [source.id for source in sources]
@@ -258,7 +258,7 @@ def test_analytics_evidence_covers_only_the_chat_repository_without_a_github_lis
         db.add(SecurityScan(id="scan", repository_id=22, actor_id=7, request_key="scan", branch="main",
                             head_sha="a" * 40, config={}, status="completed", created_at=now() - timedelta(days=1)))
         db.flush()
-        chat = SimpleNamespace(repository_id=22, graph_enabled=False, commit_sha="a" * 40)
+        chat = SimpleNamespace(base_sha=None, pr_id=None, repository_id=22, graph_enabled=False, commit_sha="a" * 40)
         items, _ = evidence.collect(db, chat, db.get(User, 7), [], "How many tokens did reviews use?",
                                     kinds={"analytics"})
         default, _ = evidence.collect(db, chat, db.get(User, 7), [], "What changed?")
@@ -273,7 +273,7 @@ def test_analytics_evidence_covers_only_the_chat_repository_without_a_github_lis
 def test_overview_uses_saved_context_alone_and_falls_back_to_code_without_it(seed, monkeypatch):
     loaded = []
     monkeypatch.setattr(evidence, "add_graph", lambda *a, **kw: loaded.append("code"))
-    chat = SimpleNamespace(repository_id=22, graph_enabled=False, commit_sha="a" * 40)
+    chat = SimpleNamespace(base_sha=None, pr_id=None, repository_id=22, graph_enabled=False, commit_sha="a" * 40)
     with transaction() as db:
         repo = db.get(Repository, 22)
         repo.settings = {**repo.settings, "project_summary": ""}
@@ -296,8 +296,54 @@ def test_unlimited_file_setting_reads_one_bounded_search(graph):
     sha = fixture_git(graph["source"], "rev-parse", "HEAD")
     run(graphs.enqueue_snapshot(22, sha))
     with transaction() as db:
-        chat = SimpleNamespace(repository_id=22, graph_enabled=True, commit_sha=sha)
+        chat = SimpleNamespace(base_sha=None, pr_id=None, repository_id=22, graph_enabled=True, commit_sha=sha)
         items, _ = evidence.collect(db, chat, db.get(User, 7), [], "What is documented?", kinds={"code"},
                                     settings=evidence.ChatSettings(max_files=None))
     summary = next(r for r in items.values() if r["label"] == "Code graph")
     assert summary["source_files_requested"] == evidence.SEARCH_FILES
+
+
+def test_diff_evidence_applies_the_file_policy_masks_patches_and_reports_truncation(seed, monkeypatch):
+    from code_mortis.integrations import comparison
+    from code_mortis.schemas.pr_code import CodeFileInfo
+
+    files = (
+        (CodeFileInfo(path="app/retry.py", change="modified", additions=2, deletions=1), "@@ -1 +1,2 @@\n+retry = 2\n"),
+        (CodeFileInfo(path="app/config.py", change="modified", additions=1, deletions=0), "+token = 'github-user-token'\n"),
+        (CodeFileInfo(path="node_modules/lib.js", change="added", additions=1, deletions=0), "+vendored\n"),
+        (CodeFileInfo(path="app/new.py", previous_path="node_modules/old.js", change="renamed", additions=0, deletions=0), None),
+        (CodeFileInfo(path="github-user-token.py", change="added", additions=1, deletions=0), "+x\n"),
+    )
+    loads = []
+    monkeypatch.setattr(comparison, "load", lambda *args: loads.append(args) or ("d" * 40, files, True))
+    monkeypatch.setattr(evidence, "source_redactor",
+                        lambda *args: lambda text: text.replace("github-user-token", "[REDACTED]"))
+    chat = SimpleNamespace(repository_id=22, graph_enabled=False, commit_sha="a" * 40, base_sha="b" * 40,
+                           pull_number=3, branch=None, pr_id="pr")
+    with transaction() as db:
+        items, sources = evidence.collect(db, chat, db.get(User, 7), ["retry"], "What changed?", kinds={"diff"})
+
+    assert loads == [(22, 10, "team/project", "b" * 40, "a" * 40, 3)]
+    summary = next(item for item in items.values() if item["label"] == "Changes in PR #3")
+    assert summary["comparison_truncated"] is True and summary["changed_files"] == 2
+    assert summary["files_excluded_by_policy"] == 3
+    assert [source.path for source in sources if source.kind == "diff"] == ["app/retry.py", "app/config.py"]
+    serialized = json.dumps(items)
+    assert "github-user-token" not in serialized and "node_modules" not in serialized and "vendored" not in serialized
+    assert "this chat is about the changes in PR #3" in serialized
+
+
+def test_unavailable_changes_are_reported_without_failing_the_answer(seed, monkeypatch):
+    from code_mortis.integrations import comparison, github
+
+    def unavailable(*args):
+        raise github.GitHubError(502, "GitHub is unavailable.")
+
+    monkeypatch.setattr(comparison, "load", unavailable)
+    chat = SimpleNamespace(repository_id=22, graph_enabled=False, commit_sha="a" * 40, base_sha="b" * 40,
+                           pull_number=None, branch="fix/retries", pr_id=None)
+    with transaction() as db:
+        items, sources = evidence.collect(db, chat, db.get(User, 7), [], "What changed?", kinds={"diff"})
+    assert not [source for source in sources if source.kind == "diff"]
+    assert "could not provide these changes" in next(
+        item for item in items.values() if item["label"] == "Changes in branch fix/retries")["scope"]

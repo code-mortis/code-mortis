@@ -16,7 +16,7 @@ from code_mortis.core import analysis, file_policy, workflow_inference
 from code_mortis.core.db import now, transaction
 from code_mortis.core.errors import InferenceOutputError, ReviewStopped
 from code_mortis.core.security import unseal
-from code_mortis.models import Job, RepositoryChat, RepositoryChatTurn
+from code_mortis.models import Job, PullRequest, RepositoryChat, RepositoryChatTurn
 from code_mortis.repository_chat import evidence, finding_selection, planning, service
 from code_mortis.repository_chat.live import ChatProgress
 from code_mortis.reviews.context import execution_credentials
@@ -52,7 +52,8 @@ LOOKUP = BOUNDARY + (
     "project summary; README and manifests load when none is saved), code for implementation or docs, review_runs and scan_runs for run "
     "status or coverage, finding_counts alone for current totals by severity and their scope, "
     "finding_observations for historical findings, analytics for token usage, trends, review duration and "
-    "outcome rates or totals over the last 30 days. Review findings are distinct from review runs. "
+    "outcome rates or totals over the last 30 days, diff for the changes of a pull request or branch chat. "
+    "Review findings are distinct from review runs. "
     "Combine kinds only as needed. Set recent_runs_first for latest runs or chronology. Set trace_code for "
     "multi-component flows, caller tracing or verifying commands across documentation. "
     "For finding_intent select recorded for one specific finding, any for a requested example, chat or "
@@ -152,6 +153,11 @@ def current(db, job_id, attempt, *, lock=False):
     if (not turn or not chat or turn.chat_id != chat.id or chat.repository_id != config["repository_id"]
             or chat.actor_id != config["actor_id"] or chat.commit_sha != config["head"]):
         raise ReviewStopped("The conversation no longer owns this message.")
+    if chat.pull_number is not None:
+        # Match submission: a pull request chat stops when its pull request is ignored or removed.
+        pr = db.get(PullRequest, chat.pr_id) if chat.pr_id else None
+        if not pr or pr.repository_id != chat.repository_id or pr.ignored:
+            raise ReviewStopped("The pull request for this chat is unavailable.")
     repo, actor, _ = graphs.local_access(db, chat.repository_id, chat.actor_id, enabled=chat.graph_enabled, initiator=False)
     service.require_enabled(repo)
     selected, snapshot = service.selected_connection(db, repo, **config.get("selection", {}))
@@ -363,6 +369,7 @@ def perform(job_id, attempt):
         greeting = planning.social_reply(turn.output, turn.question) if requested is None else None
         history = [] if greeting else recent_history(db, chat.id, settings.max_history_turns, question=turn.question)
         context = {"repository": repo.full_name, "revision": chat.commit_sha, "question": turn.question,
+                   **({"chat_focus": evidence.scope_label(chat) + " changes"} if chat.base_sha else {}),
                    "output": output, "output_limits": {k: v for k, v in config["limits"].items()
                        if k in {"max_answer_chars", "max_document_chars"} and v is not None}, "recent_history": [
                        {key: value for key, value in item.items() if key not in {"turn_id", "finding_scope"}}
@@ -472,6 +479,8 @@ def perform(job_id, attempt):
         source_kinds = ["review findings", "scan findings", "configured repository context"]
         if chat.graph_enabled:
             source_kinds.append("pinned code graph and source")
+        if chat.base_sha:
+            source_kinds.append("pull request or branch changes")
         lookup = call("lookup", {**context, "source_kinds": source_kinds}, LOOKUP, planning.Interaction,
                       validate_interaction)
         if lookup["mode"] == "out_of_scope":
@@ -563,6 +572,9 @@ def perform(job_id, attempt):
         kinds = set(lookup["evidence_kinds"])
         if preparing_plan or trace_code:
             kinds.add("code")
+        if chat.base_sha and kinds - {"analytics", "finding_counts"}:
+            # The changes are the subject of a pull request or branch chat.
+            kinds.add("diff")
         for source in cited:
             if source["kind"] in {"code", "graph"}:
                 kinds.add("code")

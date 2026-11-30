@@ -15,6 +15,7 @@ from code_mortis.code_graph import retrieval, service, store
 from code_mortis.code_graph.explorer import source_redactor
 from code_mortis.core import file_policy
 from code_mortis.core.errors import engine_stopped
+from code_mortis.integrations import comparison, github
 from code_mortis.models import (
     CodeGraphSymbol,
     Finding,
@@ -154,6 +155,50 @@ class Evidence:
         self.remaining -= size
         self.items[source.id] = payload
         self.sources.append(source)
+
+
+DIFF_SHARE = 0.6
+MAX_PATCH_BYTES = 6000
+MAX_LISTED_FILES = 150
+
+
+def scope_label(chat):
+    return f"PR #{chat.pull_number}" if chat.pull_number is not None else f"branch {chat.branch}"
+
+
+def add_diff(evidence, chat, repo, terms, scope):
+    """The pull request or branch changes at the chat's immutable base and head, under the file policy."""
+    label = scope_label(chat)
+    try:
+        merge_base, files, truncated = comparison.load(repo.id, repo.installation_id, repo.full_name,
+                                                       chat.base_sha, chat.commit_sha, chat.pull_number)
+    except (github.GitHubError, ValueError):
+        evidence.add("context", f"Changes in {label}", {
+            "scope": "GitHub could not provide these changes; answer from other evidence and say the changes were unavailable",
+        }, revision=chat.commit_sha)
+        return
+    # Both sides of a rename must be visible; a masked or excluded path never reaches the model.
+    visible = [(info, patch) for info, patch in files
+               if scope(info.path) and (not info.previous_path or scope(info.previous_path))]
+    evidence.add("context", f"Changes in {label}", {
+        "scope": f"{label} at head {chat.commit_sha} against merge base {merge_base}; diff sources are the changed hunks",
+        "changed_files": len(visible), "files_excluded_by_policy": len(files) - len(visible),
+        "comparison_truncated": truncated, "listed_files_truncated": len(visible) > MAX_LISTED_FILES,
+        "files": [{"path": info.path, "change": info.change, "additions": info.additions, "deletions": info.deletions}
+                  for info, _ in visible[:MAX_LISTED_FILES]],
+    }, revision=chat.commit_sha)
+    floor = evidence.remaining - int(evidence.remaining * DIFF_SHARE)
+    ranked = sorted(visible, key=lambda pair: -matches(pair[0].path, terms))
+    for info, patch in ranked:
+        if evidence.remaining <= floor:
+            break
+        if not patch:
+            continue
+        evidence.add("diff", info.path, {
+            "change": info.change, "previous_path": info.previous_path,
+            "patch": clean(evidence.redact, patch, MAX_PATCH_BYTES),
+            "patch_truncated": len(patch.encode()) > MAX_PATCH_BYTES,
+        }, path=info.path, revision=chat.commit_sha)
 
 
 def indexed(db, chat, actor):
@@ -447,6 +492,8 @@ def recent_reviews(db, chat, terms, question, limit=None, byte_limit=MAX_REQUEST
         .join(PullRequest, PullRequest.id == ReviewRun.pr_id)
         .where(PullRequest.repository_id == chat.repository_id)
         .order_by(case((important, 0), else_=1) if recent_first else rank, ReviewRun.created_at.desc(), ReviewRun.id))
+    if chat.pr_id:
+        query = query.where(PullRequest.id == chat.pr_id)
     return sampled_rows(db, query, limit, byte_limit)[0]
 
 
@@ -681,6 +728,8 @@ def collect(db, chat, actor, terms, question, *, stopped=lambda: False, settings
     evidence.add("context", "Repository and chat revision", {
         "repository": clean(redact, repo.full_name, 250),
         "scope": "code and graph evidence use the pinned revision; saved findings include their own revisions",
+        **({"chat_focus": f"this chat is about the changes in {clean(redact, scope_label(chat), 300)}; "
+                          "the pinned revision is its head"} if chat.base_sha else {}),
     }, revision=chat.commit_sha)
     settings_context = {key: value for key, limit in (("project_summary", 900), ("background", 2800))
                         if (value := clean(redact, repo.settings.get(key), limit).strip())}
@@ -706,6 +755,9 @@ def collect(db, chat, actor, terms, question, *, stopped=lambda: False, settings
         evidence.add("context", "Repository analytics", repository_analytics(db, actor, repo))
     engine_stopped(stopped)
     search = search_terms(question, terms)
+    if "diff" in kinds and chat.base_sha:
+        add_diff(evidence, chat, repo, search, scope)
+    engine_stopped(stopped)
     if "code" in kinds:
         graph_terms, passages = graph_lookup(question, terms, repo.full_name)
         add_graph(db, evidence, chat, *indexed(db, chat, actor), graph_terms, stopped, cited=cited, passages=passages)

@@ -162,7 +162,7 @@ class Lookups(StrictModel):
     terms: LookupTerms = Field(max_length=4)
 
 
-EvidenceKind = Literal["code", "review_runs", "scan_runs", "finding_counts", "finding_observations", "analytics", "context"]
+EvidenceKind = Literal["code", "review_runs", "scan_runs", "finding_counts", "finding_observations", "analytics", "context", "diff"]
 
 
 class Interaction(StrictModel):

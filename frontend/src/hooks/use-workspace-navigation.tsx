@@ -16,7 +16,7 @@ function useNavigation() {
   const overviewRoute = useMatch("/repositories/:repositoryId/overview");
   const analyticsRoute = useMatch("/repositories/:repositoryId/analytics");
   const codeGraphRoute = useMatch("/repositories/:repositoryId/code-graph");
-  const chatRoute = useMatch("/repositories/:repositoryId/chat");
+  const chatRoute = useMatch("/repositories/:repositoryId/chat/*");
   const graphFileRoute = useMatch("/repositories/:repositoryId/code/file");
   const securityRoute = useMatch("/security/repositories/:repositoryId");
   const scanRoute = useMatch("/security/scans/:scanId");

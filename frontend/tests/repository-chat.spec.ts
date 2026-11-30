@@ -49,12 +49,12 @@ function turn(question: string, status = "queued", output: Schema["ChatTurnOut"]
 
 type Submission = Schema["ChatInput"] & { chatId: string };
 
-async function mockRepository(page: Page, chatSettings?: Partial<Schema["ChatSettings"]>) {
+async function mockRepository(page: Page, chatSettings?: Partial<Schema["ChatSettings"]>, repositoryFields: Partial<Schema["RepositoryOut"]> = {}) {
   const saved = new Map<string, Schema["ChatDetail"]>();
   const requests = new Map<string, Schema["ChatTurnOut"]>();
   const state = {
     saved, submissions: [] as Submission[], detailReads: [] as string[], cancelCalls: 0,
-    denied: false, loseNextSend: false,
+    denied: false, loseNextSend: false, latest: null as string | null, pullSearches: [] as string[],
   };
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
@@ -68,7 +68,7 @@ async function mockRepository(page: Page, chatSettings?: Partial<Schema["ChatSet
     if (path === "/repositories") {
       return route.fulfill({ json: [{ id: 22, installation_id: 10, full_name: "acme/project", private: true,
         active: true, enabled: true, code_graph_enabled: true, connection_id: "connection", settings: {},
-        ...(chatSettings ? { chat_settings: chatSettings } : {}) }] });
+        ...(chatSettings ? { chat_settings: chatSettings } : {}), ...repositoryFields }] });
     }
     if (path === repository + "/code-graph/view") {
       const commit = url.searchParams.get("commit_sha") ?? currentRevision;
@@ -94,12 +94,50 @@ async function mockRepository(page: Page, chatSettings?: Partial<Schema["ChatSet
     }
     if (path === chatsApi) {
       const offset = Number(url.searchParams.get("offset") ?? "0");
-      return route.fulfill({ json: [...saved.values()].slice(offset, offset + 25).map(({ id, title }) => summary(id, title)) });
+      const query = url.searchParams.get("query")?.toLowerCase();
+      const rows = [...saved.values()].filter(({ title }) => !query || title.toLowerCase().includes(query));
+      return route.fulfill({ json: rows.slice(offset, offset + 25).map(({ id, title, pull_number, branch }) => ({ ...summary(id, title), pull_number, branch })) });
+    }
+    if (path === "/pulls/pr-12") {
+      return route.fulfill({ json: { pull_request: { id: "pr-12", number: 12, title: "Retry failed reviews" } } });
+    }
+    if (path === repository + "/chat-search") {
+      const query = url.searchParams.get("query")!.toLowerCase();
+      const items = [...saved.values()].filter(({ title }) => title.toLowerCase().includes(query))
+        .map(({ id, title, pull_number, branch }) => ({ ...summary(id, title), pull_number, branch }));
+      return route.fulfill({ json: { items, next_offset: null } satisfies Schema["ChatSummaryPage"] });
+    }
+    if (path === "/pulls") {
+      state.pullSearches.push(url.searchParams.get("q") ?? "");
+      return route.fulfill({ json: { groups: [{ group: "open", total: 1, page: 1, has_more: false,
+        items: [{ id: "pr-12", number: 12, title: "Retry failed reviews" }] }] } });
+    }
+    if (path === repository + "/chat-branches") return route.fulfill({ json: ["fix/retries"] });
+    if (path === repository + "/chat-artifacts") {
+      const kind = url.searchParams.get("kind");
+      const items = [...saved.values()].flatMap((chat) => chat.turns.flatMap((turn) => (turn.answer?.artifacts ?? [])
+        .map((artifact, index) => ({ chat_id: chat.id, chat_title: chat.title, turn_id: turn.id, index, kind: artifact.kind,
+          name: "filename" in artifact ? artifact.filename : artifact.title, commit_sha: chat.commit_sha, created_at: createdAt }))))
+        .filter((item) => !kind || item.kind === kind);
+      return route.fulfill({ json: { items, next_offset: null } satisfies Schema["ChatArtifactPage"] });
     }
     if (!path.startsWith(chatsApi + "/")) return route.fulfill({ json: [] });
 
     const [chatId, action, target, command] = path.slice(chatsApi.length + 1).split("/");
     if (state.denied) return route.fulfill({ status: 403, json: { detail: "Repository access is no longer available." } });
+    if (!action && request.method() === "PATCH") {
+      const chat = saved.get(chatId)!;
+      chat.title = (request.postDataJSON() as Schema["ChatRename"]).title;
+      return route.fulfill({ json: summary(chatId, chat.title) });
+    }
+    if (action === "revision") {
+      const chat = saved.get(chatId)!;
+      return route.fulfill({ json: { pinned_sha: chat.commit_sha, latest_sha: state.latest ?? chat.commit_sha } });
+    }
+    if (!action && request.method() === "DELETE") {
+      saved.delete(chatId);
+      return route.fulfill({ status: 204, body: "" });
+    }
     if (!action) {
       state.detailReads.push(chatId);
       const chat = saved.get(chatId);
@@ -111,7 +149,8 @@ async function mockRepository(page: Page, chatSettings?: Partial<Schema["ChatSet
       const key = chatId + "/" + body.request_id;
       let submitted = requests.get(key);
       if (!submitted) {
-        const chat = saved.get(chatId) ?? { ...summary(chatId, body.question), turns: [] };
+        const chat = saved.get(chatId) ?? { ...summary(chatId, body.question), turns: [],
+          ...(body.pull_request_id ? { pr_id: body.pull_request_id, pull_number: 12 } : {}), ...(body.branch ? { branch: body.branch } : {}) };
         submitted = { ...turn(body.question, "queued", body.output), finding: body.finding ?? null,
           id: chat.turns.length ? crypto.randomUUID() : turnId };
         chat.turns.push(submitted);
@@ -283,6 +322,8 @@ test("retry a lost send response with the same request and cancel the one queued
   await page.goto(chatPage);
   await composer(page).fill("Draw a review flowchart.");
   await composer(page).press("Tab");
+  await expect(page.getByRole("combobox", { name: /^Scope:/ })).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(page.getByRole("combobox", { name: /^Model:/ })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(page.getByRole("combobox", { name: /^Effort:/ })).toBeFocused();
@@ -752,4 +793,142 @@ test("message actions edit, link, retry, and show run details", async ({ page })
   await expect.poll(() => server.submissions.length).toBe(1);
   expect(server.submissions[0].question).toBe(prompt);
   expect(server.submissions[0].chatId).toBe(savedId);
+});
+
+test("search, rename, and delete saved chats", async ({ page }) => {
+  const server = await mockRepository(page);
+  server.saved.set(savedId, { ...summary(savedId, "Flow walkthrough"), turns: [turn(prompt, "done")] });
+  server.saved.set(otherId, { ...summary(otherId, "Feature options"), turns: [turn("List design choices.", "cancelled")] });
+  await page.goto(chatPage + "?chat=" + savedId);
+  await expect(page.getByText(new RegExp(answerText))).toBeVisible();
+  await page.getByRole("button", { name: "Previous chats" }).click();
+  const history = page.getByRole("navigation", { name: "Previous chats" });
+
+  await history.getByRole("searchbox", { name: "Search chats" }).fill("feature");
+  await expect(history.getByRole("link", { name: "Flow walkthrough" })).toHaveCount(0);
+  await expect(history.getByRole("link", { name: "Feature options" })).toBeVisible();
+  await history.getByRole("searchbox", { name: "Search chats" }).fill("missing");
+  await expect(history.getByText("No chats match your search.")).toBeVisible();
+  await history.getByRole("searchbox", { name: "Search chats" }).fill("");
+
+  await history.getByRole("button", { name: "Actions for Feature options" }).click();
+  await page.getByRole("menuitem", { name: "Rename" }).click();
+  const title = history.getByRole("textbox", { name: "Chat title" });
+  await title.fill("Design choices");
+  await title.press("Enter");
+  await expect(history.getByRole("link", { name: "Design choices" })).toBeVisible();
+
+  await history.getByRole("button", { name: "Actions for Flow walkthrough" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  const confirm = page.getByRole("dialog", { name: "Delete this chat?" });
+  await expect(confirm).toContainText("Flow walkthrough");
+  await confirm.getByRole("button", { name: "Delete chat" }).click();
+  await expect(confirm).toHaveCount(0);
+  await expect(history.getByRole("link", { name: "Flow walkthrough" })).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(chatPage + "$"));
+  expect(server.saved.has(savedId)).toBe(false);
+});
+
+test("list saved artifacts across chats, open one, and go to its chat", async ({ page }) => {
+  const server = await mockRepository(page);
+  server.saved.set(savedId, { ...summary(savedId, "Flow walkthrough"), turns: [turn(prompt, "done")] });
+  await page.goto(chatPage + "?chat=" + savedId);
+  await page.getByRole("button", { name: "Artifacts (4)", exact: true }).click();
+  await page.getByRole("link", { name: "View all artifacts" }).click();
+  await expect(page).toHaveURL(new RegExp(chatPage + "/artifacts$"));
+  await expect(page.getByRole("heading", { name: "Chat artifacts" })).toBeVisible();
+  const list = page.getByRole("list", { name: "Artifacts" });
+  await expect(list.getByRole("listitem")).toHaveCount(4);
+  await page.getByRole("combobox", { name: "Kind" }).selectOption("plan");
+  await expect(list.getByRole("listitem")).toHaveCount(1);
+  await list.getByRole("button", { name: "Open retry-plan.md" }).click();
+  await expect(page.getByRole("dialog").getByRole("heading", { name: "Retry plan" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await list.getByRole("link", { name: "Go to chat for retry-plan.md" }).click();
+  await expect(page).toHaveURL(new RegExp(chatPage + "\\?chat=" + savedId + "#chat-turn-"));
+  await expect(page.getByText(new RegExp(answerText))).toBeVisible();
+});
+
+test("explain an empty artifacts page", async ({ page }) => {
+  await mockRepository(page);
+  await page.goto(chatPage + "/artifacts");
+  await expect(page.getByText("No artifacts yet")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open repository chat" })).toHaveAttribute("href", chatPage);
+});
+
+test("suggest starter prompts from current findings", async ({ page }) => {
+  const server = await mockRepository(page, undefined, {
+    security: { state: "scanned", coverage: "complete", freshness: "current", counts: { critical: 1, high: 2, low: 4 } },
+    latest_completed_review: { run_id: "run", pull_request_id: "pr", number: 41, head_sha: revision, finished_at: createdAt },
+  });
+  await page.goto(chatPage);
+  await page.getByRole("button", { name: "Explain 3 high-severity security findings" }).click();
+  await expect(composer(page)).toHaveValue(/Explain the 3 critical and high security findings/);
+  await expect(page.getByRole("button", { name: "Explain the review of PR #41" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Explain the architecture" })).toBeVisible();
+  expect(server.submissions).toHaveLength(0);
+});
+
+test("show only the default prompts without findings", async ({ page }) => {
+  await mockRepository(page, undefined, { security: { state: "scanned", coverage: "complete", freshness: "current", counts: { low: 3 } } });
+  await page.goto(chatPage);
+  await expect(page.getByRole("button", { name: "Explain the architecture" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /high-severity|review of PR/ })).toHaveCount(0);
+});
+
+test("offer a new chat when the repository moved past the chat revision", async ({ page }) => {
+  const server = await mockRepository(page);
+  server.saved.set(savedId, { ...summary(savedId, "Flow walkthrough"), turns: [turn(prompt, "done")] });
+  await page.goto(chatPage + "?chat=" + savedId);
+  await expect(page.getByText(new RegExp(answerText))).toBeVisible();
+  await expect(page.getByText("The repository is now at")).toHaveCount(0);
+
+  server.latest = currentRevision;
+  server.saved.set(otherId, { ...summary(otherId, "Feature options"), turns: [turn("List design choices.", "done")] });
+  await page.goto(chatPage + "?chat=" + otherId);
+  const notice = page.getByRole("status").filter({ hasText: "The repository is now at" });
+  await expect(notice).toContainText(currentRevision.slice(0, 7));
+  await notice.getByRole("button", { name: "New chat on latest revision" }).click();
+  await expect(page).toHaveURL(new RegExp(chatPage + "$"));
+  await expect(composer(page)).toHaveValue("List design choices.");
+  expect(server.submissions).toHaveLength(0);
+});
+
+test("ask about a pull request and keep its scope in the saved chat", async ({ page }) => {
+  const server = await mockRepository(page);
+  await page.goto(chatPage + "?pr=pr-12");
+  await expect(page.getByRole("heading", { name: "Ask about PR #12" })).toBeVisible();
+  await expect(page.getByText("Retry failed reviews · Answers use the changes in this pull request.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Explain the architecture" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Summarize these changes" }).click();
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect.poll(() => server.submissions.length).toBe(1);
+  expect(server.submissions[0]).toMatchObject({ pull_request_id: "pr-12" });
+  expect(server.submissions[0].branch).toBeUndefined();
+  await expect(page.getByText("PR #12 · head")).toBeVisible();
+  await expect(page.getByRole("combobox", { name: /^Scope:/ })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Previous chats" }).click();
+  await expect(page.getByRole("navigation", { name: "Previous chats" }).getByText("PR #12")).toBeVisible();
+});
+
+test("choose a branch scope before the first message", async ({ page }) => {
+  const server = await mockRepository(page);
+  await page.goto(chatPage);
+  await page.getByRole("combobox", { name: "Scope: Default branch" }).click();
+  await page.getByRole("option", { name: "fix/retries" }).click();
+  await expect(page).toHaveURL(/\?branch=fix%2Fretries$/);
+  await expect(page.getByRole("heading", { name: "Ask about branch fix/retries" })).toBeVisible();
+  await composer(page).fill("What changed?");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect.poll(() => server.submissions.length).toBe(1);
+  expect(server.submissions[0]).toMatchObject({ branch: "fix/retries" });
+  await expect(page.getByText("Branch fix/retries · head")).toBeVisible();
+
+  await page.goto(chatPage);
+  await page.getByRole("combobox", { name: "Scope: Default branch" }).click();
+  await page.getByRole("combobox", { name: "Find a pull request or branch" }).fill("retry");
+  await expect.poll(() => server.pullSearches).toContain("retry");
+  await page.getByRole("option", { name: "#12 Retry failed reviews" }).click();
+  await expect(page).toHaveURL(/\?pr=pr-12$/);
 });

@@ -160,6 +160,11 @@ class RepositoryChat(Base):
     graph_enabled: Mapped[bool] = mapped_column(Boolean)
     policy_digest: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    # A changes chat compares its pinned head with an immutable base: a pull request or a branch.
+    pr_id: Mapped[str | None] = mapped_column(ForeignKey("pull_requests.id", ondelete="SET NULL"))
+    pull_number: Mapped[int | None] = mapped_column(Integer)
+    branch: Mapped[str | None] = mapped_column(Text)
+    base_sha: Mapped[str | None] = mapped_column(String(40))
 
 
 class RepositoryChatTurn(Base):

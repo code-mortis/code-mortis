@@ -34,6 +34,7 @@ import {
   GitBranch,
   GitCommitHorizontal,
   GitPullRequest,
+  MessageSquare,
 } from "lucide-react";
 import {
   ApiError,
@@ -394,14 +395,18 @@ export function PullDetail({ admin }: { admin: boolean }) {
     </Dialog>
     <div className="mb-6 min-w-0">
       <PageTitle className="mb-0" headingProps={{ ref: heading, tabIndex: -1 }} title={<><span className="font-normal tabular-nums text-muted-foreground">#{pr.number}</span> {pr.title}</>} titleMeta={<Status value={pr.state} />}
-        actions={can_write && pr.state === "open" && (
-          <Button aria-describedby={reviewUnavailable ? "review-unavailable" : undefined}
+        actions={<>
+          {repository.chat_settings?.enabled !== false && !pr.ignored && <Button asChild variant="outline">
+            <Link to={{ pathname: `/repositories/${repository.id}/chat`, search: "?" + new URLSearchParams({ pr: pr.id }) }}
+              state={{ inbox: inboxReturn, repository: repositoryReturn }}><MessageSquare aria-hidden="true" className="size-4" />Ask about this PR</Link>
+          </Button>}
+          {can_write && pr.state === "open" && <Button aria-describedby={reviewUnavailable ? "review-unavailable" : undefined}
             disabled={action.isPending || running || pr.ignored || !repository.enabled || repository.connection_requires_setup}
             onClick={async () => {
               const run = await action.mutateAsync({ path: `/pulls/${id}/runs`, body: {} }).catch(() => null);
               if (run) navigate(`/runs/${run.id}`, { state: { inbox: inboxReturn, repository: repositoryReturn } });
-            }}><Play aria-hidden="true" className="size-4" />Run review</Button>
-        )}
+            }}><Play aria-hidden="true" className="size-4" />Run review</Button>}
+        </>}
         footer={reviewUnavailable && <p id="review-unavailable" className="mt-3 text-xs text-muted-foreground">{reviewUnavailable}</p>}>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
           <span className="inline-flex min-w-0 items-center gap-1.5"><UserRound aria-hidden="true" className="size-3.5 shrink-0" /><span className="break-words [overflow-wrap:anywhere]">@{pr.author}</span></span>

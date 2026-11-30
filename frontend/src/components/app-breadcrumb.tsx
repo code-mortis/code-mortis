@@ -37,6 +37,7 @@ export function AppBreadcrumb({ admin }: { admin: boolean }) {
   const analyticsRoute = useMatch("/repositories/:repositoryId/analytics");
   const codeGraphRoute = useMatch("/repositories/:repositoryId/code-graph");
   const chatRoute = useMatch("/repositories/:repositoryId/chat");
+  const artifactsRoute = useMatch("/repositories/:repositoryId/chat/artifacts");
   const graphFileRoute = useMatch("/repositories/:repositoryId/code/file");
   const repositorySettingsRoute = useMatch("/repositories/:repositoryId/settings");
   const customRulesRoute = useMatch("/repositories/:repositoryId/custom-rules");
@@ -61,6 +62,8 @@ export function AppBreadcrumb({ admin }: { admin: boolean }) {
       crumbs.push({ label: analyticsRoute ? "Analytics" : "Overview", to: path });
     } else if (chatRoute) {
       crumbs.push({ label: "Repository chat", to: path + route.search });
+    } else if (artifactsRoute) {
+      crumbs.push({ label: "Repository chat", to: repositoryPath + "/chat" }, { label: "Artifacts", to: path });
     } else if (codeGraphRoute || graphFileRoute) {
       crumbs.push({ label: "Code graph", to: repositoryPath + "/code-graph" });
       if (graphFileRoute) crumbs.push({ label: params.get("path")?.split("/").at(-1) || "Indexed file", to: path });
