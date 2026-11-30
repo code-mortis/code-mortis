@@ -7,7 +7,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from test_llm_http import result as wire_result
 
 from code_mortis import jobs
@@ -17,6 +17,7 @@ from code_mortis.integrations import github, llm
 from code_mortis.models import (
     AnalysisAttempt,
     AnalysisBudget,
+    AnalysisPlan,
     AnalysisTask,
     CodeGraphRepository,
     InferenceAdmission,
@@ -145,6 +146,13 @@ def test_chat_inference_history_artifacts_and_replay(chat_api, client):
     jobs.execute_job(turn)
     chat = client.get(path).json()
     assert chat["turns"][0]["status"] == "done", chat
+    assert chat["turns"][0]["usage"]["model"] == "test-model"
+    assert chat["turns"][0]["usage"]["tokens"] > 0
+    with transaction() as db:
+        db.execute(update(AnalysisAttempt).where(AnalysisAttempt.task_id.in_(
+            select(AnalysisTask.id).join(AnalysisPlan, AnalysisPlan.id == AnalysisTask.plan_id)
+            .where(AnalysisPlan.job_id == turn))).values(usage_state="unknown"))
+    assert client.get(path).json()["turns"][0]["usage"]["tokens"] is None
     assert chat["commit_sha"] == SHA
     assert chat["turns"][0]["sources"][0]["revision"] == SHA
     filename = chat["turns"][0]["answer"]["artifacts"][0]["filename"]

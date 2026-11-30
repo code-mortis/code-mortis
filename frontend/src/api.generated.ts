@@ -3148,6 +3148,21 @@ export interface components {
             answer: components["schemas"]["ChatAnswer"] | null;
             /** Sources */
             sources: components["schemas"]["ChatSource"][];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Finished At */
+            finished_at?: string | null;
+            usage?: components["schemas"]["ChatUsage"] | null;
+        };
+        /** ChatUsage */
+        ChatUsage: {
+            /** Model */
+            model?: string | null;
+            /** Tokens */
+            tokens?: number | null;
         };
         /** CodeFile */
         CodeFile: {

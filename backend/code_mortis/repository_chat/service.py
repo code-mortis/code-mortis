@@ -9,6 +9,9 @@ from code_mortis.code_graph.explorer import source_redactor
 from code_mortis.core import analysis, file_policy
 from code_mortis.core.db import now
 from code_mortis.models import (
+    AnalysisAttempt,
+    AnalysisPlan,
+    AnalysisTask,
     CodeGraphRepository,
     Connection,
     Job,
@@ -106,13 +109,29 @@ def masked(value, redact):
     return value
 
 
-def turn_out(turn, job, redact):
+def token_usage(db, job_ids):
+    totals = dict.fromkeys(job_ids, 0)
+    rows = db.execute(select(AnalysisPlan.job_id, AnalysisAttempt.usage_tokens, AnalysisAttempt.usage_state)
+                      .join(AnalysisTask, AnalysisTask.plan_id == AnalysisPlan.id)
+                      .join(AnalysisAttempt, AnalysisAttempt.task_id == AnalysisTask.id)
+                      .where(AnalysisPlan.job_id.in_(job_ids)))
+    for job_id, tokens, state in rows:
+        known = state == "known" and tokens is not None and totals[job_id] is not None
+        totals[job_id] = totals[job_id] + tokens if known else None
+    return totals
+
+
+def turn_out(turn, job, redact, usage=None):
     # Saved text is masked again on read so a credential recorded after the answer is withheld.
     done = job.status == "done"
+    tokens = usage.get(job.id, 0) if done and usage is not None else None
     return ChatTurnOut(id=job.id, question=redact(turn.question), output=turn.output, status=job.status, error=job.error,
                        finding=job.payload.get("resolved_finding") or job.payload.get("requested_finding"),
                        answer=masked(turn.answer, redact) if done else None,
-                       sources=masked(turn.sources, redact) if done else [])
+                       sources=masked(turn.sources, redact) if done else [], created_at=turn.created_at,
+                       finished_at=job.finished_at, usage={
+                           "model": (job.payload.get("connection") or {}).get("model"), "tokens": tokens,
+                       } if done and usage is not None else None)
 
 
 def submit(db, repo, actor, remote, chat_id, body):
@@ -179,6 +198,6 @@ def submit(db, repo, actor, remote, chat_id, body):
     db.flush()
     turn = RepositoryChatTurn(chat_id=chat.id, job_id=job.id, request_id=str(body.request_id), question=question,
                               output=body.output, answer=greeting.model_dump(mode="json") if greeting else None,
-                              sources=[])
+                              sources=[], created_at=now())
     db.add(turn)
     return turn_out(turn, job, redact)

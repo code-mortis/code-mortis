@@ -109,6 +109,12 @@ class ChatSummary(StrictModel):
     created_at: datetime
 
 
+class ChatUsage(StrictModel):
+    model: str | None = None
+    # None means at least one provider attempt reported unknown usage.
+    tokens: int | None = None
+
+
 class ChatTurnOut(StrictModel):
     id: str
     question: str
@@ -118,6 +124,9 @@ class ChatTurnOut(StrictModel):
     error: str | None
     answer: ChatAnswer | None
     sources: list[ChatSource]
+    created_at: datetime
+    finished_at: datetime | None = None
+    usage: ChatUsage | None = None
 
 
 class ChatDetail(ChatSummary):

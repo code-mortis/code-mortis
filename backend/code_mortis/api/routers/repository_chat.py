@@ -42,9 +42,11 @@ def chats(repository_id: int, db: DB, user: SESSION_USER, response: Response, of
 def detail(repository_id: int, chat_id: UUID, db: DB, user: SESSION_USER, response: Response):
     repo, _ = context(db, repository_id, user, response)
     chat = service.chat_for(db, repo, user, str(chat_id))
-    rows = db.execute(service.turns(db, chat.id).order_by(RepositoryChatTurn.created_at, RepositoryChatTurn.job_id))
+    rows = db.execute(service.turns(db, chat.id).order_by(RepositoryChatTurn.created_at, RepositoryChatTurn.job_id)).all()
     redact = source_redactor(db, user, repo)
-    return ChatDetail(**service.summary(chat, redact).model_dump(), turns=[service.turn_out(*row, redact) for row in rows])
+    usage = service.token_usage(db, [job.id for _, job in rows if job.status == "done"])
+    return ChatDetail(**service.summary(chat, redact).model_dump(),
+                      turns=[service.turn_out(*row, redact, usage) for row in rows])
 
 
 @router.post("/{chat_id}/turns", response_model=ChatTurnOut, status_code=202)

@@ -43,7 +43,8 @@ function summary(id: string, title: string): Schema["ChatSummary"] {
 
 function turn(question: string, status = "queued", output: Schema["ChatTurnOut"]["output"] = "auto"): Schema["ChatTurnOut"] {
   return { id: turnId, question, output, status, error: null, answer: status === "done" ? answer : null,
-    sources: status === "done" ? sources : [] };
+    sources: status === "done" ? sources : [], created_at: createdAt,
+    ...(status === "done" ? { finished_at: "2026-11-28T12:00:12Z", usage: { model: "test-model", tokens: 1234 } } : {}) };
 }
 
 type Submission = Schema["ChatInput"] & { chatId: string };
@@ -182,6 +183,11 @@ test("open repository chat from Code graph and reopen its saved answer and files
   await expect(page.getByText(new RegExp(answerText))).toBeVisible();
   expect(server.submissions).toHaveLength(1);
   expect(server.detailReads.filter((id) => id === submitted.chatId).length).toBeGreaterThanOrEqual(3);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => undefined);
+  await messages(page).getByRole("button", { name: "Copy answer", exact: true }).click();
+  await expect(messages(page).getByRole("button", { name: "Copied" })).toBeVisible();
+  await expect(messages(page).getByRole("button", { name: "Copy message" })).toBeAttached();
+  await expect(messages(page).locator("time[datetime='" + createdAt + "']").last()).toBeAttached();
 
   const citation = page.getByRole("link", { name: /src\/review\/queue\.ts/ });
   await page.getByText("Sources (4)", { exact: true }).click();
@@ -683,4 +689,35 @@ test("live answers keep streaming after repeated connection drops", async ({ pag
   } finally {
     await events.close();
   }
+});
+
+test("message actions edit, link, retry, and show run details", async ({ page }) => {
+  const server = await mockRepository(page);
+  server.saved.set(savedId, { ...summary(savedId, "Flow walkthrough"), turns: [turn(prompt, "done")] });
+  await page.goto(chatPage + "?chat=" + savedId);
+  await expect(page.getByText(new RegExp(answerText))).toBeVisible();
+
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => undefined);
+  await messages(page).getByRole("button", { name: "Copy link" }).click();
+  await expect(messages(page).getByRole("button", { name: "Copied" })).toBeVisible();
+
+  await messages(page).getByRole("button", { name: "Run details" }).click();
+  const details = page.getByRole("dialog");
+  await expect(details).toContainText("test-model");
+  await expect(details).toContainText((1234).toLocaleString());
+  await expect(details).toContainText("12.0 s");
+  await page.keyboard.press("Escape");
+
+  await messages(page).getByRole("button", { name: "Edit message" }).click();
+  await expect(composer(page)).toHaveValue(prompt);
+  await composer(page).fill("");
+
+  const download = page.waitForEvent("download");
+  await messages(page).getByRole("button", { name: "Download answer" }).click();
+  expect((await download).suggestedFilename()).toBe("chat-answer-" + turnId.slice(0, 8) + ".md");
+
+  await messages(page).getByRole("button", { name: "Retry", exact: true }).click();
+  await expect.poll(() => server.submissions.length).toBe(1);
+  expect(server.submissions[0].question).toBe(prompt);
+  expect(server.submissions[0].chatId).toBe(savedId);
 });

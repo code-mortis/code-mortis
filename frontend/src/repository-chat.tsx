@@ -1,10 +1,11 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, ArrowUp, Braces, ChevronDown, FileText, Files, GitCommitHorizontal, LoaderCircle, MessageSquareOff, Network, PanelRightOpen, Settings2, ShieldCheck, Square, SquarePen, TriangleAlert, X } from "lucide-react";
-import { useCallback, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { ArrowRight, ArrowUp, Braces, Check, ChevronDown, Copy, CopyPlus, Download, FileText, Files, GitCommitHorizontal, Info, Link2, LoaderCircle, MessageSquareOff, Network, PanelRightOpen, Pencil, RotateCcw, Settings2, ShieldCheck, Square, SquarePen, TriangleAlert, X } from "lucide-react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type Schema } from "./api";
-import { active, Empty, ErrorNotice, FeatureOff, ListDate, Markdown } from "./components/common";
+import { toast } from "sonner";
+import { active, date, Empty, ErrorNotice, FeatureOff, ListDate, Markdown } from "./components/common";
 import { breadcrumbActionsId } from "./components/app-breadcrumb";
 import { ChatArtifact, chatArtifactName } from "./components/repository-chat-artifact";
 import { ChatQuestions } from "./components/repository-chat-questions";
@@ -138,6 +139,70 @@ function AnswerText({ repositoryId, repositoryName, turn }: { repositoryId: stri
   </>;
 }
 
+const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+// shortcut: the label is computed on render and does not tick; add a timer if stale labels matter.
+function ago(value: string) {
+  const seconds = (new Date(value).getTime() - Date.now()) / 1000;
+  for (const [unit, size] of [["year", 31536000], ["month", 2592000], ["day", 86400], ["hour", 3600], ["minute", 60]] as const) {
+    if (Math.abs(seconds) >= size) return relative.format(Math.round(seconds / size), unit);
+  }
+  return "just now";
+}
+
+const actionStyle = "size-6 text-muted-foreground pointer-coarse:size-9";
+
+function CopyAction({ text, label, icon: Icon = Copy }: { text: () => string; label: string; icon?: typeof Copy }) {
+  const [copied, setCopied] = useState(false);
+  return <Button type="button" variant="ghost" size="icon-xs" className={actionStyle}
+    aria-label={copied ? "Copied" : "Copy " + label} title={"Copy " + label} onClick={async () => {
+      try {
+        await navigator.clipboard.writeText(text());
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      } catch {
+        toast.error("Could not copy " + label, { description: "Select the text and copy it manually." });
+      }
+    }}>{copied ? <Check aria-hidden="true" className="size-3.5" /> : <Icon aria-hidden="true" className="size-3.5" />}</Button>;
+}
+
+function Action({ label, icon: Icon, disabled, onClick }: { label: string; icon: typeof Copy; disabled?: boolean; onClick: () => void }) {
+  return <Button type="button" variant="ghost" size="icon-xs" className={actionStyle} aria-label={label} title={label}
+    disabled={disabled} onClick={onClick}><Icon aria-hidden="true" className="size-3.5" /></Button>;
+}
+
+const reveal = "opacity-0 transition-opacity group-hover/message:opacity-100 group-focus-within/message:opacity-100 [@media(hover:none)]:opacity-100";
+
+// pinned keeps the buttons visible and reveals only the time on hover.
+function MessageActions({ time, pinned = false, className = "", children }: { time?: string; pinned?: boolean; className?: string; children: ReactNode }) {
+  return <div className={"flex items-center gap-0.5 text-xs text-muted-foreground " + (pinned ? "" : reveal + " has-[[data-state=open]]:opacity-100 ") + className}>
+    {children}
+    {time && <time dateTime={time} title={date(time)} className={"ml-1.5 tabular-nums " + (pinned ? reveal : "")}>{ago(time)}</time>}
+  </div>;
+}
+
+function RunDetails({ turn }: { turn: ChatTurn }) {
+  const seconds = turn.finished_at ? Math.max(0, (new Date(turn.finished_at).getTime() - new Date(turn.created_at).getTime()) / 1000) : null;
+  const rows = [
+    ["Model", turn.usage?.model || "Unknown"],
+    ["Tokens", turn.usage?.tokens != null ? turn.usage.tokens.toLocaleString() : "Unknown"],
+    ["Duration", seconds == null ? "Unknown" : seconds < 60 ? seconds.toFixed(1) + " s" : Math.round(seconds / 60) + " min"],
+  ];
+  return <Popover>
+    <PopoverTrigger asChild>
+      <Button type="button" variant="ghost" size="icon-xs" className={actionStyle} aria-label="Run details" title="Run details">
+        <Info aria-hidden="true" className="size-3.5" />
+      </Button>
+    </PopoverTrigger>
+    <PopoverContent align="start" className="w-56 p-3 text-xs">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5">
+        {rows.map(([name, value]) => <div key={name} className="contents">
+          <dt className="text-muted-foreground">{name}</dt><dd className="wrap-anywhere text-right tabular-nums">{value}</dd>
+        </div>)}
+      </dl>
+    </PopoverContent>
+  </Popover>;
+}
+
 function ChatArtifactList({ entries, open }: { entries: ArtifactEntry[]; open: (id: string) => void }) {
   return <ul className="divide-y">
     {entries.map(({ id, artifact }) => <li key={id}>
@@ -173,7 +238,24 @@ function FindingContext({ finding, path, revision, branch, remove }: {
   </div>;
 }
 
-function Turn({ repositoryId, repositoryName, locationState, turn, progress, interactive, busy, questionLimit, openArtifact, reply, retry }: {
+function answerWithSources(repositoryId: string, repositoryName: string | undefined, turn: ChatTurn) {
+  const cited = new Set(turn.answer?.citations);
+  const lines = turn.sources.filter((source) => cited.has(source.id)).map((source) => {
+    const path = sourcePath(repositoryId, repositoryName, source);
+    return "- " + source.label + (source.line != null ? " (line " + source.line + ")" : "")
+      + (path ? ": " + new URL(path, window.location.origin).href : "");
+  });
+  return (turn.answer?.message ?? "") + (lines.length ? "\n\n## Sources\n\n" + lines.join("\n") : "") + "\n";
+}
+
+function download(filename: string, text: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: "text/markdown" }));
+  const link = Object.assign(document.createElement("a"), { href: url, download: filename });
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function Turn({ repositoryId, repositoryName, locationState, turn, progress, interactive, busy, questionLimit, openArtifact, reply, retry, resend, retryable }: {
   repositoryId: string;
   repositoryName?: string;
   locationState: unknown;
@@ -185,6 +267,8 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
   openArtifact: (id: string) => void;
   reply: (message: string, output: Output) => void;
   retry: () => void;
+  resend: () => void;
+  retryable: boolean;
 }) {
   const questions = turn.answer?.questions ?? [];
   const entries = turn.answer?.artifacts.map((artifact, index) => ({
@@ -194,12 +278,23 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
   const findingSource = savedFinding && turn.sources.find((source) => source.finding_id === savedFinding.finding_id
     && source.kind === savedFinding.kind);
   const locationFinding = matchFindingMetadata(locationState, repositoryId, savedFinding);
-  return <article id={"chat-turn-" + turn.id} className="space-y-5 pb-8 last:pb-4 sm:space-y-6 sm:pb-10">
-    <div className="ml-auto w-fit max-w-[min(90%,42rem)] rounded-2xl bg-muted/65 px-4 py-2.5">
-      <h3 className="sr-only">Your message</h3>
-      <p className="whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed">{turn.question}</p>
+  return <article id={"chat-turn-" + turn.id} className="scroll-mt-36 space-y-5 pb-8 last:pb-4 sm:space-y-6 sm:pb-10">
+    <div className="group/message space-y-1">
+      <div className="ml-auto w-fit max-w-[min(90%,42rem)] rounded-2xl bg-primary px-4 py-2.5 text-primary-foreground">
+        <h3 className="sr-only">Your message</h3>
+        <p className="whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed">{turn.question}</p>
+      </div>
+      <MessageActions time={turn.created_at} className="justify-end">
+        <CopyAction text={() => turn.question} label="message" />
+        <Action label="Edit message" icon={Pencil} onClick={retry} />
+        <CopyAction text={() => {
+          const url = new URL(window.location.href);
+          url.hash = "chat-turn-" + turn.id;
+          return url.href;
+        }} label="link" icon={Link2} />
+      </MessageActions>
     </div>
-    <div className="min-w-0 space-y-4">
+    <div className="group/message min-w-0 space-y-4">
       <h3 className="sr-only">Answer</h3>
       {savedFinding && <FindingContext finding={savedFinding}
         path={findingSource?.path ?? locationFinding?.path}
@@ -207,6 +302,14 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
         branch={findingSource?.branch ?? locationFinding?.branch} />}
       {turn.answer ? <>
         <AnswerText repositoryId={repositoryId} repositoryName={repositoryName} turn={turn} />
+        <MessageActions time={turn.finished_at ?? turn.created_at} pinned className="-mt-2">
+          <CopyAction text={() => turn.answer?.message ?? ""} label="answer" />
+          <CopyAction text={() => answerWithSources(repositoryId, repositoryName, turn)} label="answer with sources" icon={CopyPlus} />
+          <Action label="Download answer" icon={Download}
+            onClick={() => download("chat-answer-" + turn.id.slice(0, 8) + ".md", answerWithSources(repositoryId, repositoryName, turn))} />
+          <Action label="Retry" icon={RotateCcw} disabled={busy || !retryable} onClick={resend} />
+          <RunDetails turn={turn} />
+        </MessageActions>
         {questions.length > 0 && <ChatQuestions questions={questions} interactive={interactive} busy={busy} limit={questionLimit}
           submit={(message) => reply(message, turn.output)} />}
         {entries.length > 0 && <div className="rounded-lg border px-1.5"><ChatArtifactList entries={entries} open={openArtifact} /></div>}
@@ -332,17 +435,29 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   const detailDenied = authError(detail.error) || live?.blocked;
   const savedChats = history.error || detailDenied ? [] : history.data?.pages.flat() ?? [];
 
+  // A copied message link opens at that message once; later answers scroll as usual.
+  const linkedTurn = useRef(location.hash.startsWith("#chat-turn-") ? location.hash.slice(1) : "");
   useLayoutEffect(() => setToolbarSlot(document.getElementById(breadcrumbActionsId)), []);
   useLayoutEffect(() => {
     follow.current = true;
   }, [selected, lastTurn?.id]);
+  // The page scrolls, so the scrollbar sits at the window edge.
+  useEffect(() => {
+    const track = () => {
+      follow.current = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 72;
+    };
+    window.addEventListener("scroll", track, { passive: true });
+    return () => window.removeEventListener("scroll", track);
+  }, []);
   useLayoutEffect(() => {
     const log = threadLog.current;
     if (!log || !lastTurn || !follow.current) return;
-    if (active(lastTurn.status)) log.scrollTop = log.scrollHeight;
+    if (active(lastTurn.status)) window.scrollTo(0, document.documentElement.scrollHeight);
     else {
-      const turn = document.getElementById("chat-turn-" + lastTurn.id);
-      if (turn && log.contains(turn)) log.scrollTop += turn.getBoundingClientRect().top - log.getBoundingClientRect().top - 20;
+      const linked = linkedTurn.current && document.getElementById(linkedTurn.current);
+      if (linked) linkedTurn.current = "";
+      const turn = linked || document.getElementById("chat-turn-" + lastTurn.id);
+      if (turn && log.contains(turn)) turn.scrollIntoView({ block: "start" });
     }
   }, [selected, lastTurn?.id, lastTurn?.status, live?.progress?.text]);
 
@@ -500,16 +615,11 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   </form>;
 
   return <section aria-labelledby={scope + "-heading"}
-    className="-mt-2 flex h-[max(28rem,calc(100dvh-14rem))] min-w-0 flex-col lg:h-[max(32rem,calc(100dvh-10rem))]">
+    className="-mt-2 -mb-6 flex min-h-[calc(100dvh-12rem)] min-w-0 flex-col lg:-mb-8 lg:min-h-[calc(100dvh-10rem)]">
     <h1 id={scope + "-heading"} className="sr-only">Repository chat</h1>
     {toolbarSlot && createPortal(toolbar, toolbarSlot)}
 
-    <div ref={threadLog} aria-label="Chat messages" role="region" tabIndex={chat?.turns.length ? 0 : undefined}
-      className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-      onScroll={() => {
-        const log = threadLog.current;
-        if (log) follow.current = log.scrollHeight - log.scrollTop - log.clientHeight < 72;
-      }}>
+    <div ref={threadLog} aria-label="Chat messages" role="region" className="flex flex-1 flex-col px-1">
       {invalidChat || invalidFinding ? <div className="mx-auto max-w-[46rem] py-16 text-center">
         <h2 className="text-base font-semibold">{invalidFinding ? "Finding link is invalid" : "Chat link is invalid"}</h2>
         <p className="mt-2 text-sm text-muted-foreground">Choose a saved chat or start a new chat.</p>
@@ -530,10 +640,11 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
           {chat.turns.map((turn) => <Turn key={turn.id} repositoryId={repositoryId} repositoryName={repository?.full_name}
             locationState={repository ? location.state : undefined} turn={turn}
             progress={turn.id === streamingId ? live?.progress : undefined}
-            interactive={turn.id === lastTurn?.id && !activeTurn} busy={cannotEdit} questionLimit={questionLimit}
+            interactive={turn.id === lastTurn?.id && !activeTurn} retryable={!activeTurn} busy={cannotEdit} questionLimit={questionLimit}
             openArtifact={openArtifact} reply={(message, output) => sendMessage(message, output, null, true)}
-            retry={() => reuseQuestion(turn.question, turn.output, turn.finding ?? null)} />)}
-        </div> : <div className="mx-auto flex min-h-full max-w-[46rem] flex-col justify-center pb-[12vh]">
+            retry={() => reuseQuestion(turn.question, turn.output, turn.finding ?? null)}
+            resend={() => sendMessage(turn.question, turn.output, turn.finding ?? null, true)} />)}
+        </div> : <div className="mx-auto flex w-full max-w-[46rem] flex-1 flex-col justify-center pb-[12vh]">
           <div className="text-center">
             <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">{linkedFinding ? "Ask about this finding" : "Explore this repository"}</h2>
             <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{linkedFinding
@@ -551,7 +662,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
         </div>}
     </div>
 
-    {!empty && <div className="mx-auto w-full max-w-[46rem] shrink-0 pt-2 pb-[env(safe-area-inset-bottom)]">{composerForm}</div>}
+    {!empty && <div className="sticky bottom-0 z-10 mx-auto w-full max-w-[46rem] shrink-0 bg-background pt-2 pb-[max(1rem,env(safe-area-inset-bottom))]">{composerForm}</div>}
 
     <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
       <SheetContent side="right" className="w-full gap-0 sm:max-w-sm">
