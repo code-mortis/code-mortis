@@ -20,7 +20,8 @@ class ChatFindingRef(StrictModel):
 
 class ChatInput(StrictModel):
     request_id: UUID
-    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    # A hard request bound that applies even when the repository removes its question limit.
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100000)]
     output: OutputKind = "auto"
     finding: ChatFindingRef | None = None
 

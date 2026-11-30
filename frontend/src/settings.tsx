@@ -191,17 +191,17 @@ function ExecutionLimitField({ id, label, hint, min, max, value, fallback, unset
 
 const chatLimitGroups = [
   { title: "Tokens", fields: [
-    ["token_budget", "Total tokens per message", "Input and output across all model calls for one message.", 60000],
+    ["token_budget", "Total tokens per message", "Input and output across all model calls for one message.", 1000000],
     ["max_output_tokens", "Output tokens per call", "Unlimited uses the selected model’s native output limit.", 8192],
   ] },
   { title: "Execution", fields: [
-    ["timeout_seconds", "Response timeout (seconds)", "Time available to finish a message after work starts.", 180],
+    ["timeout_seconds", "Response timeout (seconds)", "Time available to finish a message after work starts.", 1800],
     ["queue_timeout_seconds", "Queue timeout (seconds)", "Time a message can wait for a worker.", 600],
-    ["max_active_turns", "Active requests", "Queued and running messages across this repository’s conversations.", 4],
+    ["max_active_turns", "Active requests", "Queued and running messages across this repository’s conversations.", 5],
   ] },
   { title: "Conversation", fields: [
     ["max_turns", "Messages per conversation", "Maximum number of messages you can send in one conversation.", 40],
-    ["max_question_chars", "Question length (characters)", "Maximum length of a new question.", 3000],
+    ["max_question_chars", "Question length (characters)", "Maximum length of a new question.", 50000],
     ["max_answer_chars", "Answer length (characters)", "Maximum length of model-generated answer text.", 12000],
     ["max_history_turns", "Prior messages", "Earlier completed exchanges available to the model.", 4],
     ["max_document_chars", "Generated file length (characters)", "Applies to each generated file or plan.", 16000],
@@ -209,7 +209,7 @@ const chatLimitGroups = [
   { title: "Repository context", fields: [
     ["max_files", "Source files", "Number of source paths the chat can include in its evidence.", 6],
     ["max_file_bytes", "Source file size (bytes)", "Largest source file eligible for reading. Repository source policy also applies.", 524288],
-    ["max_evidence_bytes", "Evidence size (bytes)", "Space for the evidence sent with a request.", 48000],
+    ["max_evidence_bytes", "Evidence size (bytes)", "Space for the evidence sent with a request.", 600000],
     ["max_runs", "Saved runs per type", "Number of saved reviews and scans to sample for a question.", 4],
     ["max_findings", "Finding records per type", "Maximum review or scan records to examine in each sample.", 100],
   ] },
@@ -309,7 +309,11 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
     verification_token_budget: repo.scan_settings?.verification_token_budget ?? null,
   });
   const savedScanSettings = useRef(scanSettings);
-  const [chatSettings, setChatSettings] = useState<Schema["ChatSettings"]>(repo.chat_settings ?? { enabled: true, model: "" });
+  const [chatSettings, setChatSettings] = useState<Schema["ChatSettings"]>(repo.chat_settings ?? {
+    // Mirrors the API defaults for a repository without saved chat limits.
+    enabled: true, model: "", token_budget: 1000000, timeout_seconds: 1800, max_active_turns: 5,
+    max_question_chars: 50000, max_evidence_bytes: 600000,
+  });
   const chatConnectionId = chatSettings.connection_id || connection;
   const saveBar = useRef<HTMLElement>(null);
   const [invalidLimitDrafts, setInvalidLimitDrafts] = useState<ReadonlySet<string>>(() => new Set());

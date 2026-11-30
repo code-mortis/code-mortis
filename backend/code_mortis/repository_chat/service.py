@@ -90,19 +90,34 @@ def turns(db, chat_id):
             .where(RepositoryChatTurn.chat_id == chat_id))
 
 
-def summary(row):
-    return ChatSummary.model_validate(row, from_attributes=True)
+def summary(row, redact):
+    result = ChatSummary.model_validate(row, from_attributes=True)
+    result.title = redact(result.title)
+    return result
 
 
-def turn_out(turn, job):
-    return ChatTurnOut(id=job.id, question=turn.question, output=turn.output, status=job.status, error=job.error,
+def masked(value, redact):
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {key: masked(child, redact) for key, child in value.items()}
+    if isinstance(value, list):
+        return [masked(child, redact) for child in value]
+    return value
+
+
+def turn_out(turn, job, redact):
+    # Saved text is masked again on read so a credential recorded after the answer is withheld.
+    done = job.status == "done"
+    return ChatTurnOut(id=job.id, question=redact(turn.question), output=turn.output, status=job.status, error=job.error,
                        finding=job.payload.get("resolved_finding") or job.payload.get("requested_finding"),
-                       answer=turn.answer if job.status == "done" else None,
-                       sources=turn.sources if job.status == "done" else [])
+                       answer=masked(turn.answer, redact) if done else None,
+                       sources=masked(turn.sources, redact) if done else [])
 
 
 def submit(db, repo, actor, remote, chat_id, body):
-    question = source_redactor(db, actor, repo)(body.question)
+    redact = source_redactor(db, actor, repo)
+    question = redact(body.question)
     if not question.strip():
         raise ValueError("Enter a text question.")
     requested = body.finding.model_dump(mode="json") if body.finding else None
@@ -126,7 +141,7 @@ def submit(db, repo, actor, remote, chat_id, body):
             if (previous[0].question != question or previous[0].output != body.output
                     or previous[1].payload.get("requested_finding") != requested):
                 raise HTTPException(409, "This request ID already belongs to a different message.")
-            return turn_out(*previous)
+            return turn_out(*previous, redact)
         if settings.max_turns and db.scalar(select(func.count()).select_from(RepositoryChatTurn)
                                              .where(RepositoryChatTurn.chat_id == chat_id)) >= settings.max_turns:
             raise HTTPException(409, f"This chat has {settings.max_turns} messages. Start a new chat.")
@@ -166,4 +181,4 @@ def submit(db, repo, actor, remote, chat_id, body):
                               output=body.output, answer=greeting.model_dump(mode="json") if greeting else None,
                               sources=[])
     db.add(turn)
-    return turn_out(turn, job)
+    return turn_out(turn, job, redact)

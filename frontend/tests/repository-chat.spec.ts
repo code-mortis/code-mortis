@@ -48,7 +48,7 @@ function turn(question: string, status = "queued", output: Schema["ChatTurnOut"]
 
 type Submission = Schema["ChatInput"] & { chatId: string };
 
-async function mockRepository(page: Page) {
+async function mockRepository(page: Page, chatSettings?: Partial<Schema["ChatSettings"]>) {
   const saved = new Map<string, Schema["ChatDetail"]>();
   const requests = new Map<string, Schema["ChatTurnOut"]>();
   const state = {
@@ -66,7 +66,8 @@ async function mockRepository(page: Page) {
     }
     if (path === "/repositories") {
       return route.fulfill({ json: [{ id: 22, installation_id: 10, full_name: "acme/project", private: true,
-        active: true, enabled: true, code_graph_enabled: true, connection_id: "connection", settings: {} }] });
+        active: true, enabled: true, code_graph_enabled: true, connection_id: "connection", settings: {},
+        ...(chatSettings ? { chat_settings: chatSettings } : {}) }] });
     }
     if (path === repository + "/code-graph/view") {
       const commit = url.searchParams.get("commit_sha") ?? currentRevision;
@@ -617,4 +618,58 @@ test("invalid finding links block unscoped submission", async ({ page }) => {
   await expect(composer(page)).toBeDisabled();
   await expect(send(page)).toBeDisabled();
   expect(server.submissions).toHaveLength(0);
+});
+
+test("explain disabled chat to members", async ({ page }) => {
+  await mockRepository(page, { enabled: false });
+  await page.goto(chatPage);
+  await expect(page.getByRole("heading", { name: "Repository chat is disabled" })).toBeVisible();
+  await expect(page.getByText("An administrator has turned off chat for this repository.")).toBeVisible();
+  await expect(composer(page)).toHaveCount(0);
+});
+
+test("question answers follow the configured limit and a failed reply keeps the composer", async ({ page }) => {
+  const server = await mockRepository(page, { max_question_chars: 60 });
+  server.saved.set(savedId, { ...summary(savedId, "Plan retries"), turns: [{ ...turn("Plan retries", "done", "plan"), answer: {
+    message: "One choice affects the design.", citations: [], artifacts: [],
+    questions: [{ prompt: "What limit should the first release use?", options: [], recommended_index: null }],
+  } }] });
+  await page.goto(chatPage + "?chat=" + savedId);
+  const questions = page.getByRole("form", { name: "Questions for you", exact: true });
+  const answer = questions.getByRole("textbox", { name: /What limit/ });
+  await expect(answer).toHaveAttribute("maxlength", "60");
+  await answer.fill("Two attempts for each failed review");
+  await expect(questions.getByRole("alert")).toHaveText("Shorten your answers to 60 characters in total.");
+  await expect(questions.getByRole("button", { name: "Send answers" })).toBeDisabled();
+  await answer.fill("Two");
+  server.loseNextSend = true;
+  await questions.getByRole("button", { name: "Send answers" }).click();
+  await expect(page.getByText("Could not send message")).toBeVisible();
+  expect(server.submissions.at(-1)!.question).toBe("What limit should the first release use?\nTwo");
+  await expect(composer(page)).toHaveValue("");
+});
+
+test("live answers keep streaming after repeated connection drops", async ({ page }) => {
+  await mockRepository(page);
+  const events = await eventServer(page);
+  try {
+    await page.goto(chatPage);
+    await composer(page).fill(prompt);
+    await send(page).click();
+    for (let drop = 0; drop < 4; drop++) {
+      await expect.poll(() => events.clients.has(turnId)).toBe(true);
+      const stream = events.clients.get(turnId)!;
+      events.emit(turnId, "progress", { phase: "answering", text: "Progress after drop " + drop });
+      await expect(messages(page).getByText("Progress after drop " + drop)).toBeVisible();
+      stream.end();
+      await expect.poll(() => {
+        const next = events.clients.get(turnId);
+        return Boolean(next && next !== stream);
+      }, { timeout: 10_000 }).toBe(true);
+    }
+    events.emit(turnId, "progress", { phase: "checking", text: "Still streaming." });
+    await expect(messages(page).getByRole("region", { name: "Live answer" })).toHaveText("Still streaming.");
+  } finally {
+    await events.close();
+  }
 });

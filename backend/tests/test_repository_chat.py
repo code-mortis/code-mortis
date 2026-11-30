@@ -6,7 +6,8 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from sqlalchemy import select
+from fastapi import HTTPException
+from sqlalchemy import func, select
 from test_llm_http import result as wire_result
 
 from code_mortis import jobs
@@ -133,6 +134,8 @@ def test_chat_inference_history_artifacts_and_replay(chat_api, client):
     path, body, _, calls = chat_api
     with transaction() as db:
         db.add(CodeGraphRepository(repository_id=22, enabled=True, default_sha=SHA))
+        # An explicit null removes the default message token budget.
+        db.get(Repository, 22).chat_settings = {"token_budget": None}
     turn = submit(client, path, body)
     assert submit(client, path, body) == turn
     assert client.post(path + "/turns", json={**body, "request_id": str(uuid4())}).status_code == 409
@@ -221,7 +224,7 @@ def test_chat_uses_selected_model_and_hides_credentials(chat_api, client):
         repo.settings = {**repo.settings, "model": "chosen-model", "summary_token_budget": None}
     turn = submit(client, path, {**body, "question": "Read this provider-secret and github-user-token"})
     with transaction() as db:
-        assert db.get(Job, turn).payload["limits"]["token_budget"] is None
+        assert db.get(Job, turn).payload["limits"]["token_budget"] == 1000000
     jobs.execute_job(turn)
     assert calls[0]["model"] == "chosen-model"
     transcript = client.get(path)
@@ -746,3 +749,109 @@ def test_file_policy_change_during_predispatch_check_withholds_evidence(chat_api
     assert checks == 2 and not calls
     with transaction() as db:
         assert db.get(Job, turn).status == "failed"
+
+
+def test_chat_belongs_to_its_actor_and_repository(chat_api, client, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from code_mortis.core.security import digest
+    from code_mortis.main import app
+    from code_mortis.models import LoginSession, Membership
+
+    path, body, _, _ = chat_api
+    turn = submit(client, path, body)
+    chat_id = path.rsplit("/", 1)[-1]
+    with transaction() as db:
+        db.add_all([User(id=8, login="member", role="member"), Membership(github_id=8, login="member", role="member"),
+                    Repository(id=23, installation_id=10, full_name="team/other", connection_id="connection", enabled=True)])
+        db.flush()
+        db.add(LoginSession(token_hash=digest("other-session"), user_id=8, csrf="other", expires_at=now() + timedelta(days=1)))
+    monkeypatch.setattr(github, "authorize_repo", lambda db, actor, name, *args, **kwargs: {
+        "id": 23 if name == "team/other" else 22, "default_branch": "main", "permissions": {"pull": True}})
+    events, stop = f"{path}/turns/{turn}/events", f"{path}/turns/{turn}/cancel"
+    with TestClient(app) as other:
+        other.cookies.set("cm_session", "other-session")
+        other.headers["x-csrf-token"] = "other"
+        assert other.get(path).status_code == 404
+        assert other.get(events).status_code == 404
+        assert other.post(stop).status_code == 404
+        assert other.post(path + "/turns", json={**body, "request_id": str(uuid4())}).status_code == 404
+    elsewhere = f"/api/v1/repositories/23/chats/{chat_id}"
+    assert client.get(elsewhere).status_code == 404
+    assert client.get(f"{elsewhere}/turns/{turn}/events").status_code == 404
+    assert client.post(f"{elsewhere}/turns/{turn}/cancel").status_code == 404
+    assert client.post(elsewhere + "/turns", json={**body, "request_id": str(uuid4())}).status_code == 404
+    assert client.get(events, headers={"Authorization": "Bearer other"}).status_code == 401
+    with transaction() as db:
+        assert db.get(Job, turn).status == "queued"
+        assert db.scalar(select(func.count()).select_from(RepositoryChatTurn)) == 1
+
+
+def test_question_limit_defaults_and_has_a_hard_request_limit(chat_api, client):
+    path, body, _, _ = chat_api
+    assert client.post(path + "/turns", json={**body, "question": "x" * 50001}).status_code == 422
+    with transaction() as db:
+        db.get(Repository, 22).chat_settings = {"max_question_chars": None}
+    assert client.post(path + "/turns", json={**body, "question": "x" * 100001}).status_code == 422
+    turn = submit(client, path, {**body, "question": "x" * 50001})
+    with transaction() as db:
+        limits = db.get(Job, turn).payload["limits"]
+    assert limits["max_question_chars"] is None
+    assert (limits["token_budget"], limits["timeout_seconds"], limits["max_active_turns"], limits["max_evidence_bytes"]) == (
+        1000000, 1800, 5, 600000)
+    assert limits["max_files"] is None and limits["max_turns"] is None
+
+
+def test_saved_chat_withholds_a_credential_recorded_after_the_answer(chat_api, client):
+    from code_mortis.models import SecurityFinding, SecurityScan
+    from code_mortis.security_scans.engine import secure_digest
+
+    path, body, _, _ = chat_api
+    secret, rule = "opaque later credential 9f2e1", "fixture-rule"
+    turn = submit(client, path, {**body, "question": "Where is " + secret + " used?"})
+    jobs.execute_job(turn)
+    with transaction() as db:
+        saved = db.get(RepositoryChatTurn, turn)
+        saved.answer = {**saved.answer, "message": "It is " + secret + " [source-1]."}
+        saved.sources = [{**saved.sources[0], "label": "config " + secret}]
+    shown = json.dumps(client.get(path).json())
+    assert secret in shown
+    with transaction() as db:
+        db.add(SecurityScan(id="later-scan", repository_id=22, actor_id=7, request_key="later-scan",
+                            branch="main", head_sha=SHA, config={}, status="completed"))
+        db.flush()
+        db.add(SecurityFinding(repository_id=22, fingerprint="d" * 64, kind="secret", severity="high", title="Credential",
+                               path="config", first_scan_id="later-scan", last_scan_id="later-scan",
+                               evidence={"identity": secure_digest(f"{rule}\0{secret}"),
+                                         "match_bytes": len(secret.encode()), "rule_id": rule}))
+    chat = client.get(path).json()
+    assert secret not in json.dumps(chat)
+    assert "[redacted]" in chat["turns"][0]["answer"]["message"] and "[redacted]" in chat["turns"][0]["question"]
+    assert "[redacted]" in chat["turns"][0]["sources"][0]["label"]
+    assert secret not in json.dumps(client.get(ROOT).json())
+
+
+def test_upgrade_turns_chat_off_for_existing_repositories_only(seed):
+    from alembic import command
+    from alembic.config import Config
+
+    from code_mortis.repository_chat import service
+    from code_mortis.schemas.common import ChatSettings
+
+    with transaction() as db:
+        db.add(Repository(id=23, installation_id=10, full_name="team/tuned", chat_settings={"max_turns": 3}))
+    config = Config("alembic.ini")
+    try:
+        command.downgrade(config, "20261128_chat_settings")
+    finally:
+        command.upgrade(config, "head")
+    with transaction() as db:
+        db.add(Repository(id=24, installation_id=10, full_name="team/new"))
+        db.flush()
+        assert db.get(Repository, 22).chat_settings == {"enabled": False}
+        assert db.get(Repository, 23).chat_settings == {"max_turns": 3}
+        assert db.get(Repository, 24).chat_settings == {}
+        with pytest.raises(HTTPException):
+            service.require_enabled(db.get(Repository, 22))
+        service.require_enabled(db.get(Repository, 24))
+    assert ChatSettings().enabled and ChatSettings().max_files is None and ChatSettings().max_question_chars == 50000

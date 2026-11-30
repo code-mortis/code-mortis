@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
 from code_mortis.api.dependencies import DB, SESSION_USER, session_cookie
+from code_mortis.code_graph.explorer import source_redactor
 from code_mortis.core import analysis
 from code_mortis.models import Job, RepositoryChat, RepositoryChatTurn
 from code_mortis.repository_chat import live, service
@@ -33,7 +34,8 @@ def chats(repository_id: int, db: DB, user: SESSION_USER, response: Response, of
     repo, _ = context(db, repository_id, user, response)
     rows = db.scalars(service.visible(db, repo, user).order_by(RepositoryChat.created_at.desc(), RepositoryChat.id)
                       .offset(offset).limit(25))
-    return [service.summary(row) for row in rows]
+    redact = source_redactor(db, user, repo)
+    return [service.summary(row, redact) for row in rows]
 
 
 @router.get("/{chat_id}", response_model=ChatDetail)
@@ -41,7 +43,8 @@ def detail(repository_id: int, chat_id: UUID, db: DB, user: SESSION_USER, respon
     repo, _ = context(db, repository_id, user, response)
     chat = service.chat_for(db, repo, user, str(chat_id))
     rows = db.execute(service.turns(db, chat.id).order_by(RepositoryChatTurn.created_at, RepositoryChatTurn.job_id))
-    return ChatDetail(**service.summary(chat).model_dump(), turns=[service.turn_out(*row) for row in rows])
+    redact = source_redactor(db, user, repo)
+    return ChatDetail(**service.summary(chat, redact).model_dump(), turns=[service.turn_out(*row, redact) for row in rows])
 
 
 @router.post("/{chat_id}/turns", response_model=ChatTurnOut, status_code=202)
@@ -67,4 +70,4 @@ def cancel(repository_id: int, chat_id: UUID, turn_id: UUID, db: DB, user: SESSI
         analysis.cancel_tasks_in_transaction(db, job.id)
         job.status, job.lease_until, job.error = "cancelled", None, None
         db.commit()
-    return service.turn_out(turn, job)
+    return service.turn_out(turn, job, source_redactor(db, user, repo))

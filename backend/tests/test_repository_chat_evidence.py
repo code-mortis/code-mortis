@@ -220,6 +220,20 @@ def test_evidence_bounds_include_serialized_output():
     assert len(json.dumps(book.items, ensure_ascii=False).encode()) <= 48000
 
 
+def test_default_evidence_budget_bounds_many_matching_files_and_null_removes_it():
+    def fill(settings):
+        book = evidence.Evidence(lambda text: text, settings)
+        for index in range(200):
+            book.add("code", f"src/match_{index}.py", {"source": {"text": "match = True\n" * 800, "start_line": 1}},
+                     path=f"src/match_{index}.py", revision="a" * 40)
+        return book
+
+    bounded = fill(evidence.ChatSettings.model_validate({}))
+    assert 0 < len(bounded.items) < 200
+    assert len(json.dumps(bounded.items, ensure_ascii=False).encode()) <= 600000
+    assert len(fill(evidence.ChatSettings.model_validate({"max_evidence_bytes": None})).items) == 200
+
+
 def test_search_keeps_planner_terms_and_explicit_identifiers_in_a_long_question():
     filler = " ".join(f"background{index}" for index in range(35))
     terms = evidence.search_terms(f"{filler}. Could you check `locateDispatch`?", ["backend/worker.py", "shared_admission"])

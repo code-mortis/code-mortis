@@ -45,6 +45,7 @@ export function useRepositoryChatProgress(path: string | null, refresh: () => Pr
           const payload: unknown = JSON.parse(event.data);
           if (payload && typeof payload === "object" && "phase" in payload && "text" in payload &&
               typeof payload.phase === "string" && Object.hasOwn(chatPhases, payload.phase) && typeof payload.text === "string") {
+            failures = 0; // Retry each drop of a long turn; only consecutive failures stop reconnecting.
             setUpdate({ path: path!, progress: { phase: payload.phase as Progress["phase"], text: payload.text.slice(0, 12000) } });
           }
         } catch { /* A malformed event cannot replace an authorized preview. */ }

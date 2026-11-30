@@ -3040,20 +3040,32 @@ export interface components {
              * @default
              */
             model: string;
-            /** Token Budget */
-            token_budget?: number | null;
+            /**
+             * Token Budget
+             * @default 1000000
+             */
+            token_budget: number | null;
             /** Max Output Tokens */
             max_output_tokens?: number | null;
-            /** Timeout Seconds */
-            timeout_seconds?: number | null;
+            /**
+             * Timeout Seconds
+             * @default 1800
+             */
+            timeout_seconds: number | null;
             /** Queue Timeout Seconds */
             queue_timeout_seconds?: number | null;
-            /** Max Active Turns */
-            max_active_turns?: number | null;
+            /**
+             * Max Active Turns
+             * @default 5
+             */
+            max_active_turns: number | null;
             /** Max Turns */
             max_turns?: number | null;
-            /** Max Question Chars */
-            max_question_chars?: number | null;
+            /**
+             * Max Question Chars
+             * @default 50000
+             */
+            max_question_chars: number | null;
             /** Max History Turns */
             max_history_turns?: number | null;
             /** Max Answer Chars */
@@ -3064,8 +3076,11 @@ export interface components {
             max_files?: number | null;
             /** Max File Bytes */
             max_file_bytes?: number | null;
-            /** Max Evidence Bytes */
-            max_evidence_bytes?: number | null;
+            /**
+             * Max Evidence Bytes
+             * @default 600000
+             */
+            max_evidence_bytes: number | null;
             /** Max Runs */
             max_runs?: number | null;
             /** Max Findings */

@@ -7,10 +7,14 @@ import { Textarea } from "./ui/textarea";
 type Question = NonNullable<Schema["ChatAnswer"]["questions"]>[number];
 type Response = { choice?: number; custom?: string };
 
-export function ChatQuestions({ questions, interactive, busy, submit }: {
+// The API rejects longer questions even when the repository removes its own limit.
+const requestLimit = 100_000;
+
+export function ChatQuestions({ questions, interactive, busy, limit = requestLimit, submit }: {
   questions: Question[];
   interactive: boolean;
   busy: boolean;
+  limit?: number;
   submit: (message: string) => void;
 }) {
   const id = useId();
@@ -24,7 +28,8 @@ export function ChatQuestions({ questions, interactive, busy, submit }: {
   });
   const complete = message.every(({ answer }) => Boolean(answer));
   const content = message.map(({ prompt, answer }) => prompt + "\n" + (answer ?? "")).join("\n\n");
-  const tooLong = content.length > 3000;
+  const total = Math.min(limit, requestLimit);
+  const tooLong = content.length > total;
 
   function change(index: number, update: Response) {
     setResponses((previous) => Object.assign([...previous], { [index]: { ...previous[index], ...update } }));
@@ -36,15 +41,15 @@ export function ChatQuestions({ questions, interactive, busy, submit }: {
   }
 
   if (!interactive) return <section aria-labelledby={id} className="space-y-2 border-t pt-4">
-    <h3 id={id} className="text-sm font-medium">Questions for you</h3>
+    <h4 id={id} className="text-sm font-medium">Questions for you</h4>
     <ul className="space-y-1 text-sm text-muted-foreground">
       {questions.map(({ prompt }, index) => <li key={index}>{prompt}</li>)}
     </ul>
   </section>;
   return <form aria-labelledby={id} onSubmit={send} className="rounded-xl border border-border bg-card p-3 sm:p-4">
-    <h3 id={id} className="flex items-center gap-2 text-sm font-semibold">
+    <h4 id={id} className="flex items-center gap-2 text-sm font-semibold">
       <MessageCircleQuestion className="size-4 text-primary" aria-hidden="true" />Questions for you
-    </h3>
+    </h4>
     <div className="mt-4 space-y-4">
       {questions.map(({ prompt, options, recommended_index }, index) => {
         const response = responses[index];
@@ -68,12 +73,12 @@ export function ChatQuestions({ questions, interactive, busy, submit }: {
               checked={response?.choice === options.length} onChange={() => change(index, { choice: options.length })} />
             Write my own answer
           </label>}
-          {customVisible && <Textarea aria-label={"Your answer to: " + prompt} rows={2} maxLength={700}
+          {customVisible && <Textarea aria-label={"Your answer to: " + prompt} rows={2} maxLength={Math.min(total, 2000)}
             placeholder="Type your answer" value={response?.custom ?? ""} onChange={(event) => change(index, { custom: event.target.value })} />}
         </fieldset>;
       })}
     </div>
-    {tooLong && <p role="alert" className="mt-3 text-sm text-destructive">Shorten your answers to 3,000 characters in total.</p>}
+    {tooLong && <p role="alert" className="mt-3 text-sm text-destructive">Shorten your answers to {total.toLocaleString("en-US")} characters in total.</p>}
     <div className="mt-3 flex justify-end">
       <Button type="submit" size="sm" disabled={!complete || tooLong || busy} className="pointer-coarse:min-h-11">
         Send answers<ArrowRight aria-hidden="true" />

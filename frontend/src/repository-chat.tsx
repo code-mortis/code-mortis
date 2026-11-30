@@ -167,7 +167,7 @@ function FindingContext({ finding, path, revision, branch, remove }: {
   </div>;
 }
 
-function Turn({ repositoryId, repositoryName, locationState, turn, progress, interactive, busy, openArtifact, reply, retry }: {
+function Turn({ repositoryId, repositoryName, locationState, turn, progress, interactive, busy, questionLimit, openArtifact, reply, retry }: {
   repositoryId: string;
   repositoryName?: string;
   locationState: unknown;
@@ -175,6 +175,7 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
   progress?: { phase: keyof typeof chatPhases; text: string };
   interactive: boolean;
   busy: boolean;
+  questionLimit?: number;
   openArtifact: (id: string) => void;
   reply: (message: string, output: Output) => void;
   retry: () => void;
@@ -200,7 +201,7 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
         branch={findingSource?.branch ?? locationFinding?.branch} />}
       {turn.answer ? <>
         <AnswerText repositoryId={repositoryId} repositoryName={repositoryName} turn={turn} />
-        {questions.length > 0 && <ChatQuestions questions={questions} interactive={interactive} busy={busy}
+        {questions.length > 0 && <ChatQuestions questions={questions} interactive={interactive} busy={busy} limit={questionLimit}
           submit={(message) => reply(message, turn.output)} />}
         {entries.length > 0 && <div className="rounded-lg border px-1.5"><ChatArtifactList entries={entries} open={openArtifact} /></div>}
       </> : active(turn.status) ? <div className="space-y-3">
@@ -208,7 +209,7 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
           <LoaderCircle aria-hidden="true" className="size-4 shrink-0 text-primary motion-safe:animate-spin" />
           {pendingLabel(turn.status, progress?.phase)}
         </p>
-        {progress?.text && <div aria-label="Live answer" className="min-w-0">
+        {progress?.text && <div role="region" aria-label="Live answer" className="min-w-0">
           <Markdown gfm links={false} className="wrap-anywhere text-[0.9375rem] leading-[1.7]">{progress.text}</Markdown>
         </div>}
       </div> : turn.status === "cancelled" ? <p className="text-sm text-muted-foreground">Answer cancelled.</p>
@@ -227,7 +228,9 @@ export default function RepositoryChat({ admin }: { admin: boolean }) {
     return <Empty title="Repository unavailable">Choose a repository from the navigation.</Empty>;
   }
   if (repository?.chat_settings?.enabled === false) {
-    return <Empty title="Repository chat is disabled">{admin && <Link className="underline" to={`/repositories/${repositoryId}/settings?tab=chat`}>Chat settings</Link>}</Empty>;
+    return <Empty title="Repository chat is disabled">{admin
+      ? <Link className="underline" to={`/repositories/${repositoryId}/settings?tab=chat`}>Chat settings</Link>
+      : "An administrator has turned off chat for this repository."}</Empty>;
   }
   return <ChatWorkspace key={repositoryId} repositoryId={repositoryId} admin={admin} />;
 }
@@ -358,16 +361,17 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
     void cache.invalidateQueries({ queryKey: detailKey(chatId), exact: true });
   }
 
-  function sendMessage(message: string, output: Output, finding = draft.finding) {
+  // A reply from a questions form keeps its own answers and leaves the composer draft unchanged.
+  function sendMessage(message: string, output: Output, finding = draft.finding, reply = false) {
     const question = message.trim();
     if (!question || cannotEdit || activeTurn) return;
-    const requestId = (draft.question.trim() === question && draft.output === output
+    const requestId = (!reply && draft.question.trim() === question && draft.output === output
       && findingKey(finding) === findingKey(draft.finding) ? draft.requestId : undefined) ?? crypto.randomUUID();
     const chatId = selected ?? draft.newChatId ?? crypto.randomUUID();
-    setDrafts((previous) => ({ ...previous, [draftKey]: { question: message, output, finding, requestId, newChatId: chatId } }));
+    if (!reply) setDrafts((previous) => ({ ...previous, [draftKey]: { question: message, output, finding, requestId, newChatId: chatId } }));
     send.mutate({ chatId, body: { request_id: requestId, question, output, ...(finding ? { finding } : {}) } }, {
       onSuccess: (turn) => {
-        setDrafts((previous) => {
+        if (!reply) setDrafts((previous) => {
           const next = { ...previous };
           delete next[draftKey];
           return next;
@@ -498,11 +502,12 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
           <Skeleton className="h-3 w-3/4 rounded-sm" />
           <Skeleton className="h-3 w-2/3 rounded-sm" />
         </div> : chat?.turns.length ? <div className="mx-auto max-w-[46rem]">
+          <h2 className="sr-only">Messages</h2>
           {chat.turns.map((turn) => <Turn key={turn.id} repositoryId={repositoryId} repositoryName={repository?.full_name}
             locationState={repository ? location.state : undefined} turn={turn}
             progress={turn.id === streamingId ? live?.progress : undefined}
-            interactive={turn.id === lastTurn?.id && !activeTurn} busy={cannotEdit}
-            openArtifact={openArtifact} reply={(message, output) => sendMessage(message, output, null)}
+            interactive={turn.id === lastTurn?.id && !activeTurn} busy={cannotEdit} questionLimit={questionLimit}
+            openArtifact={openArtifact} reply={(message, output) => sendMessage(message, output, null, true)}
             retry={() => reuseQuestion(turn.question, turn.output, turn.finding ?? null)} />)}
         </div> : <div className="mx-auto flex min-h-full max-w-[36rem] flex-col justify-center py-1 sm:py-4">
           <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">{linkedFinding ? "Ask about this finding" : "Explore this repository"}</h2>

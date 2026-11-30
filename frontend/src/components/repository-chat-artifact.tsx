@@ -133,7 +133,7 @@ export function ChatArtifact({ artifact, revise }: { artifact: Artifact; revise?
         <Icon className="mt-1 size-4 shrink-0 text-primary" aria-hidden="true" />
         <div className="min-w-0">
           <p className="text-xs text-muted-foreground">{kindLabel}{artifact.kind === "chart" && " · " + artifact.unit}</p>
-          <h4 id={heading} className="wrap-anywhere text-sm font-semibold">{title}</h4>
+          <h3 id={heading} className="wrap-anywhere text-sm font-semibold">{title}</h3>
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-1">
