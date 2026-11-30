@@ -1,3 +1,4 @@
+import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -10,6 +11,7 @@ from code_mortis.models import Job, RepositoryChat, RepositoryChatTurn
 from code_mortis.repository_chat import live, service
 from code_mortis.schemas.repository_chat import ChatDetail, ChatInput, ChatSummary, ChatTurnOut
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/repositories/{repository_id}/chats")
 
 
@@ -55,9 +57,21 @@ def send(repository_id: int, chat_id: UUID, body: ChatInput, db: DB, user: SESSI
     try:
         result = service.submit(db, repo, user, remote, str(chat_id), body)
         db.commit()
-        return result
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
+    if result.status == "queued":
+        start_dispatch()
+    return result
+
+
+def start_dispatch():
+    from code_mortis import jobs
+
+    # Start the message now instead of at the next scheduled dispatch; that schedule remains the fallback.
+    try:
+        jobs.dispatch.apply_async(queue="dispatch", retry=False)
+    except Exception as error:  # noqa: BLE001 - a broker failure must not fail a saved message
+        log.warning("chat_dispatch_failed error_type=%s", type(error).__name__)
 
 
 @router.post("/{chat_id}/turns/{turn_id}/cancel", response_model=ChatTurnOut)

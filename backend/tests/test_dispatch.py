@@ -97,4 +97,5 @@ def test_scans_coalesce_background_work_without_coalescing_webhooks(seed, github
     assert sum(payload.get("sender_type") == "User" for payload in payloads) == 2
     assert jobs.job_queue("sync_pr", next(payload for payload in payloads if not payload.get("sender_type"))) == "sync"
     assert jobs.job_queue("sync_pr", next(payload for payload in payloads if payload.get("sender_type"))) == "events"
-    assert jobs.job_queue("webhook") == jobs.celery.conf.beat_schedule["dispatch"]["options"]["queue"] == "events"
+    assert jobs.job_queue("webhook") == "events"
+    assert jobs.celery.conf.beat_schedule["dispatch"]["options"]["queue"] == "dispatch"

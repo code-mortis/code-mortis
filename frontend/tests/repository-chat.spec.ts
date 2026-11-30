@@ -177,7 +177,8 @@ test("open repository chat from Code graph and reopen its saved answer and files
   const region = (await page.getByRole("region", { name: "Chat messages" }).boundingBox())!;
   const thread = (await page.getByRole("heading", { name: "Messages" }).locator("..").boundingBox())!;
   expect(thread.width).toBeGreaterThanOrEqual(Math.min(region.width - 8, 736) - 1);
-  await expect(send(page)).toBeDisabled();
+  await expect(send(page)).toHaveCount(0);
+  await expect(cancel(page)).toBeVisible();
   expect(server.submissions).toHaveLength(1);
   const submitted = server.submissions[0];
   expect(submitted.question).toBe(prompt);
@@ -284,7 +285,7 @@ test("retry a lost send response with the same request and cancel the one queued
   await composer(page).press("Tab");
   await expect(page.getByRole("combobox", { name: /^Model:/ })).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(page.getByRole("button", { name: /^Effort:/ })).toBeFocused();
+  await expect(page.getByRole("combobox", { name: /^Effort:/ })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(send(page)).toBeFocused();
   await send(page).click();
@@ -292,6 +293,7 @@ test("retry a lost send response with the same request and cancel the one queued
   await expect(composer(page)).toHaveValue("Draw a review flowchart.");
   await send(page).click();
   await expect(cancel(page)).toBeVisible();
+  await expect(composer(page)).toBeFocused();
   expect(server.submissions).toHaveLength(2);
   expect(server.submissions[1]).toEqual(server.submissions[0]);
   expect(server.submissions[1].output).toBe("auto");
@@ -332,9 +334,9 @@ test("choose a model from any shared connection for the next message", async ({ 
   await page.getByRole("combobox", { name: "Find a model" }).fill("deep");
   await options.getByRole("option", { name: "deep-model" }).click();
   await expect(trigger).toHaveAccessibleName("Model: deep-model");
-  await page.getByRole("button", { name: "Effort: Medium" }).click();
-  await page.getByRole("menuitemradio", { name: "High" }).click();
-  await expect(page.getByRole("button", { name: "Effort: High" })).toBeVisible();
+  await page.getByRole("combobox", { name: "Effort: Medium" }).click();
+  await page.getByRole("option", { name: "High" }).click();
+  await expect(page.getByRole("combobox", { name: "Effort: High" })).toBeVisible();
   await composer(page).fill("Explain the queue.");
   await send(page).click();
   await expect.poll(() => server.submissions.length).toBe(1);

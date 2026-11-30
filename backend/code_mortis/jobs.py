@@ -69,7 +69,8 @@ celery.conf.update(
     accept_content=["json"],
     timezone="UTC",
     beat_schedule={
-        "dispatch": {"task": "mortis.dispatch", "schedule": 10.0, "options": {"queue": "events"}},
+        # Dispatch has its own consumer so a sync backlog cannot delay starting other work.
+        "dispatch": {"task": "mortis.dispatch", "schedule": 10.0, "options": {"queue": "dispatch"}},
         "reconcile": {"task": "mortis.reconcile", "schedule": 300.0, "options": {"queue": "sync"}},
     },
 )

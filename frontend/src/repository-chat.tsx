@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, ArrowUp, Braces, Check, ChevronDown, Copy, CopyPlus, Download, FileText, Files, GitCommitHorizontal, Info, Link2, LoaderCircle, MessageSquareOff, Network, PanelRightOpen, Pencil, RotateCcw, Settings2, ShieldCheck, Square, SquarePen, TriangleAlert, X } from "lucide-react";
+import { ArrowRight, ArrowUp, Braces, Check, ChevronDown, Copy, CopyPlus, Download, FileText, Files, Gauge, GitCommitHorizontal, Info, Link2, LoaderCircle, MessageSquareOff, Network, PanelRightOpen, Pencil, RotateCcw, Settings2, ShieldCheck, Square, SquarePen, TriangleAlert, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
@@ -11,7 +11,6 @@ import { ChatArtifact, chatArtifactName } from "./components/repository-chat-art
 import { ChatQuestions } from "./components/repository-chat-questions";
 import { Button } from "./components/ui/button";
 import { Combobox, ComboboxCollection, ComboboxContent, ComboboxEmpty, ComboboxGroup, ComboboxInput, ComboboxItem, ComboboxLabel, ComboboxList, ComboboxTrigger } from "./components/ui/combobox";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "./components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "./components/ui/popover";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./components/ui/sheet";
 import { Skeleton } from "./components/ui/skeleton";
@@ -57,21 +56,27 @@ const efforts: { value: Effort; label: string }[] = [
 ];
 
 function EffortPicker({ value, disabled, onChange }: { value: Effort; disabled: boolean; onChange: (value: Effort) => void }) {
-  const label = efforts.find((effort) => effort.value === value)?.label ?? "Medium";
-  return <DropdownMenu>
-    <DropdownMenuTrigger asChild disabled={disabled}>
-      <Button type="button" variant="ghost" size="sm" aria-label={`Effort: ${label}`}
-        className="h-8 rounded-full text-xs text-muted-foreground hover:bg-muted aria-expanded:bg-muted pointer-coarse:h-11">{label}</Button>
-    </DropdownMenuTrigger>
-    <DropdownMenuContent side="top" align="start" className="w-36">
-      <DropdownMenuLabel>Effort</DropdownMenuLabel>
-      <DropdownMenuRadioGroup value={value} onValueChange={(next) => onChange(next as Effort)}>
-        {efforts.map((effort) => <DropdownMenuRadioItem key={effort.value} value={effort.value} className="pointer-coarse:min-h-11">
-          {effort.label}
-        </DropdownMenuRadioItem>)}
-      </DropdownMenuRadioGroup>
-    </DropdownMenuContent>
-  </DropdownMenu>;
+  const selected = efforts.find((effort) => effort.value === value) ?? efforts[1];
+  return <Combobox items={efforts} value={selected} itemToStringLabel={(item: (typeof efforts)[number]) => item.label}
+    isItemEqualToValue={(item, current) => item.value === current.value} disabled={disabled}
+    onValueChange={(item: (typeof efforts)[number] | null) => { if (item) onChange(item.value); }}>
+    <ComboboxTrigger render={<Button type="button" variant="ghost" size="sm" />} aria-label={`Effort: ${selected.label}`}
+      className="h-8 gap-1 px-2.5 rounded-full text-xs text-muted-foreground hover:bg-muted aria-expanded:bg-muted pointer-coarse:h-11">
+      <Gauge aria-hidden="true" className="size-3.5" />{selected.label}
+    </ComboboxTrigger>
+    <ComboboxContent side="top" aria-label="Effort" className="w-36 min-w-0">
+      <ComboboxList>
+        <ComboboxGroup items={efforts}>
+          <ComboboxLabel>Effort</ComboboxLabel>
+          <ComboboxCollection>
+            {(item: (typeof efforts)[number]) => <ComboboxItem key={item.value} value={item} className="min-h-8 pointer-coarse:min-h-11">
+              {item.label}
+            </ComboboxItem>}
+          </ComboboxCollection>
+        </ComboboxGroup>
+      </ComboboxList>
+    </ComboboxContent>
+  </Combobox>;
 }
 
 type ModelItem = { key: string; choice: ModelChoice | null; label: string };
@@ -109,7 +114,7 @@ function ModelPicker({ repositoryId, value, disabled, onChange }: {
     isItemEqualToValue={(item: ModelItem, current: ModelItem) => item.key === current.key} autoHighlight disabled={disabled}
     onOpenChange={(open) => { if (open) setOpened(true); }} onValueChange={(item: ModelItem | null) => { if (item) onChange(item.choice); }}>
     <ComboboxTrigger render={<Button type="button" variant="ghost" size="sm" />} aria-label={`Model: ${label}`}
-      className="h-8 max-w-48 gap-1.5 rounded-full text-xs text-muted-foreground hover:bg-muted aria-expanded:bg-muted pointer-coarse:h-11">
+      className="h-8 max-w-48 gap-1 px-2.5 rounded-full text-xs text-muted-foreground hover:bg-muted aria-expanded:bg-muted pointer-coarse:h-11">
       <span className="truncate">{label}</span>
     </ComboboxTrigger>
     <ComboboxContent side="top" aria-label="Model" className="w-72 min-w-0">
@@ -430,6 +435,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   const scope = useId();
   const threadLog = useRef<HTMLDivElement>(null);
   const messageInput = useRef<HTMLTextAreaElement>(null);
+  const toolbarRow = useRef<HTMLDivElement>(null);
   const artifactsButton = useRef<HTMLButtonElement>(null);
   const artifactTrigger = useRef<HTMLElement | null>(null);
   const focusComposerOnClose = useRef(false);
@@ -580,6 +586,8 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
           void cache.invalidateQueries({ queryKey: historyKey });
           selectChat(chatId);
         }
+        // The composer can remount when the first message moves it to the bottom, so restore focus after render.
+        if (!reply) requestAnimationFrame(() => messageInput.current?.focus());
       },
     });
   }
@@ -640,6 +648,8 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
       className="pointer-coarse:size-11" onClick={() => setHistoryOpen(true)}><PanelRightOpen aria-hidden="true" /></Button>
   </>;
 
+  // Show the count only near the limit, so it does not distract during normal use.
+  const nearLimit = questionLimit !== undefined && draft.question.length >= questionLimit * 0.8;
   const composerForm = <form className="grid w-full gap-2" onSubmit={submit}>
     {needsConnection && <div className="flex gap-2.5 rounded-xl bg-warning/8 px-3.5 py-3 text-sm text-warning">
       <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
@@ -648,7 +658,8 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
     </div>}
     <ErrorNotice error={send.error} title="Could not send message" />
     <ErrorNotice error={cancel.error} title="Could not cancel the answer" />
-    <div className="rounded-3xl bg-muted/70 p-2.5 transition-shadow focus-within:ring-2 focus-within:ring-ring/30 dark:bg-muted/50">
+    <div className="cursor-text rounded-3xl bg-muted/70 p-2.5 transition-shadow focus-within:ring-2 focus-within:ring-ring/40 dark:bg-muted/50"
+      onClick={(event) => { if (event.target === event.currentTarget || event.target === toolbarRow.current) messageInput.current?.focus(); }}>
       {attachedFinding && <div className="px-1.5 pt-0.5">
         <FindingContext finding={attachedFinding} {...findingMetadata} open={setOpenedFinding}
           remove={send.isPending ? undefined : () => {
@@ -658,7 +669,9 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
       </div>}
       <label className="sr-only" htmlFor={scope + "-message"}>Message</label>
       <Textarea id={scope + "-message"} ref={messageInput} className="min-h-11 max-h-48 resize-none border-0 bg-transparent px-2.5 py-2 text-[0.9375rem] leading-relaxed shadow-none focus-visible:ring-0 dark:bg-transparent [field-sizing:content]"
-        rows={1} placeholder="Ask about this repository…" value={draft.question} maxLength={questionLimit} disabled={cannotEdit}
+        rows={1} placeholder="Ask about this repository…" aria-describedby={nearLimit ? scope + "-count" : undefined} value={draft.question} maxLength={questionLimit}
+        // Read-only while sending keeps focus in the field; disabled would drop it.
+        disabled={cannotEdit && !send.isPending} readOnly={send.isPending}
         onChange={(event) => editDraft(event.currentTarget.value, draft.output)}
         onKeyDown={(event) => {
           if (event.key !== "Enter" || event.nativeEvent.isComposing || event.altKey || event.shiftKey) return;
@@ -667,18 +680,21 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
           if (event.metaKey || event.ctrlKey) document.execCommand("insertText", false, "\n");
           else sendMessage(draft.question, draft.output);
         }} />
-      <div className="flex min-h-9 items-center justify-between gap-2 px-1">
+      <div ref={toolbarRow} className="flex min-h-9 items-center gap-1 px-1">
         <ModelPicker repositoryId={repositoryId} value={model} disabled={cannotEdit} onChange={setModel} />
         <EffortPicker value={effort} disabled={cannotEdit} onChange={setEffort} />
         <div className="ml-auto flex items-center gap-2">
-          {activeTurn && <Button type="button" size="icon" variant="outline" className="rounded-full pointer-coarse:size-11"
+          {nearLimit && <span id={scope + "-count"} className={"text-xs tabular-nums " + (draft.question.length >= questionLimit ? "text-destructive" : "text-muted-foreground")}>
+            {draft.question.length.toLocaleString()} / {questionLimit.toLocaleString()}
+          </span>}
+          {activeTurn ? <Button type="button" size="icon" className="rounded-full pointer-coarse:size-11"
             aria-label="Cancel answer" title="Cancel answer" disabled={cancel.isPending} onClick={cancelTurn}>
-            <Square aria-hidden="true" className="size-3 fill-current" />
-          </Button>}
-          <Button type="submit" size="icon" aria-label="Send" title="Send (Enter)" className="rounded-full pointer-coarse:size-11"
-            disabled={cannotEdit || !draft.question.trim() || Boolean(activeTurn)}>
-            <ArrowUp aria-hidden="true" />
+            {cancel.isPending ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : <Square aria-hidden="true" className="size-3 fill-current" />}
           </Button>
+            : <Button type="submit" size="icon" aria-label="Send" title="Send (Enter) · New line (Shift+Enter)" className="rounded-full pointer-coarse:size-11"
+              disabled={cannotEdit || !draft.question.trim()}>
+              <ArrowUp aria-hidden="true" />
+            </Button>}
         </div>
       </div>
     </div>

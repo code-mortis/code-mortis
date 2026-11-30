@@ -410,7 +410,9 @@ def perform(job_id, attempt):
             revisions={"head": chat.commit_sha}, instructions=instructions, schema=provider_schema(schema),
             validator=lambda value, supplied: validate(redacted_context(redact, value), supplied),
             authorize=check, stopped=stopped, timeout=max(0.01, deadline - time.monotonic()) if deadline is not None else None,
-            token_budget=config["limits"]["token_budget"], effort=config.get("effort", "medium"), on_text=on_text)
+            token_budget=config["limits"]["token_budget"], on_text=on_text,
+            # Routing only classifies the message, so it stays fast and cheap whatever effort the answer uses.
+            effort="low" if key == "lookup" else config.get("effort", "medium"))
         return result
 
     def collect(terms, kinds, *, question=search_question, recent_first=False, cited=()):

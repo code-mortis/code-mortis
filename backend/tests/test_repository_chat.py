@@ -693,6 +693,12 @@ def test_chat_configuration_is_independent_and_survives_disabling(chat_api, clie
     submit(client, path, {**body, "request_id": str(uuid4()), "question": "x" * 3001})
 
 
+def test_queued_message_starts_dispatch_immediately(chat_api, client, dispatched):
+    path, body, _, _ = chat_api
+    submit(client, path, body)
+    assert dispatched == [{"queue": "dispatch", "retry": False}]
+
+
 def test_message_chooses_connection_and_model(chat_api, client):
     from code_mortis.models import Connection
 
@@ -711,7 +717,9 @@ def test_message_chooses_connection_and_model(chat_api, client):
     with transaction() as db:
         assert db.get(Job, turn).payload["connection_id"] == "other-api"
     jobs.execute_job(turn)
-    assert calls and all(c["model"] == "picked-model" and c["reasoning_effort"] == "high" for c in calls)
+    assert len(calls) > 1 and all(c["model"] == "picked-model" for c in calls)
+    assert "source_kinds" in calls[0]["messages"][-1]["content"] and calls[0]["reasoning_effort"] == "low"
+    assert all(c["reasoning_effort"] == "high" for c in calls[1:])
     calls.clear()
     jobs.execute_job(submit(client, path, {**body, "request_id": str(uuid4()), "connection_id": "other-api"}))
     assert calls and all(c["model"] == "other-default" for c in calls)
