@@ -430,7 +430,7 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
               }
               if (scanSettingsChanged) savedScanSettings.current = scanSettings;
               setSavedDraft(draft);
-              toast.success("Repository settings saved.", { position: "top-right" });
+              toast.success("Repository settings saved.");
             } catch (e) {
               setError(e);
             }

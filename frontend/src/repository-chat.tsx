@@ -4,7 +4,7 @@ import { useCallback, useId, useLayoutEffect, useRef, useState, type FormEvent }
 import { createPortal } from "react-dom";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type Schema } from "./api";
-import { active, Empty, ErrorNotice, ListDate, Markdown } from "./components/common";
+import { active, Empty, ErrorNotice, FeatureOff, ListDate, Markdown } from "./components/common";
 import { breadcrumbActionsId } from "./components/app-breadcrumb";
 import { ChatArtifact, chatArtifactName } from "./components/repository-chat-artifact";
 import { ChatQuestions } from "./components/repository-chat-questions";
@@ -238,24 +238,13 @@ export default function RepositoryChat({ admin }: { admin: boolean }) {
 }
 
 function ChatDisabled({ repositoryId, admin }: { repositoryId: string; admin: boolean }) {
-  return <section aria-labelledby="repository-chat-disabled" className="mx-auto flex min-h-[max(24rem,calc(100dvh-14rem))] max-w-xl flex-col items-center justify-center pb-[10vh] text-center">
+  return <>
     <h1 className="sr-only">Repository chat</h1>
-    <span className="flex size-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
-      <MessageSquareOff aria-hidden="true" className="size-5" />
-    </span>
-    <h2 id="repository-chat-disabled" className="mt-5 text-2xl font-semibold tracking-tight">Repository chat is disabled</h2>
-    <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{admin
-      ? "Turn on chat to ask about this repository. Saved chats become available again when you turn it on."
-      : "An administrator has turned off chat for this repository."}</p>
-    {admin && <Button asChild className="mt-6 rounded-full pointer-coarse:min-h-11">
-      <Link to={`/repositories/${repositoryId}/settings?tab=chat`}><Settings2 aria-hidden="true" />Open chat settings</Link>
-    </Button>}
-    <ul aria-label="Repository chat features" className="mt-10 flex flex-wrap justify-center gap-2">
-      {capabilities.map(({ label, icon: Icon }) => <li key={label} className="inline-flex items-center gap-2 rounded-full bg-muted/50 px-3.5 py-2 text-sm text-muted-foreground">
-        <Icon aria-hidden="true" className="size-4 shrink-0 text-primary" />{label}
-      </li>)}
-    </ul>
-  </section>;
+    <FeatureOff id="repository-chat-disabled" name="Repository chat" icon={MessageSquareOff} title="Repository chat is disabled" features={capabilities}
+      description={admin ? "Turn on chat to ask about this repository."
+        : "An administrator has turned off chat for this repository."}
+      settings={admin ? { label: "Open chat settings", to: `/repositories/${repositoryId}/settings?tab=chat` } : undefined} />
+  </>;
 }
 
 function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: boolean }) {

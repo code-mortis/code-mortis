@@ -620,11 +620,13 @@ test("invalid finding links block unscoped submission", async ({ page }) => {
   expect(server.submissions).toHaveLength(0);
 });
 
-test("explain disabled chat to members", async ({ page }) => {
+test("explain disabled chat to members", async ({ page, isMobile }) => {
   await mockRepository(page, { enabled: false });
   await page.goto(chatPage);
   await expect(page.getByRole("heading", { name: "Repository chat is disabled" })).toBeVisible();
   await expect(page.getByText("An administrator has turned off chat for this repository.")).toBeVisible();
+  // The sidebar keeps the item so members can reach this explanation.
+  if (!isMobile) await expect(page.getByRole("navigation", { name: "Repository sections" }).getByRole("link", { name: "Repository chat" })).toBeVisible();
   await expect(composer(page)).toHaveCount(0);
 });
 

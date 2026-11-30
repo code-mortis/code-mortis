@@ -1690,7 +1690,10 @@ test("repository configuration keeps drafts and stays on the selected section af
   await page.screenshot({ path: `../.impeccable/review/repository-settings-context-${info.project.name}.png`, fullPage: true });
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page).toHaveURL(/repositories\/22\/settings\?q=retry&state=all&active_pages=2&tab=context$/);
-  await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Repository settings saved." })).toBeVisible();
+  const saved = page.locator("[data-sonner-toast]").filter({ hasText: "Repository settings saved." });
+  await expect(saved).toBeVisible();
+  await expect(saved).toHaveAttribute("data-y-position", "bottom");
+  await expect(saved).toHaveAttribute("data-x-position", "right");
   await noOverflow(page);
   await page.screenshot({ path: `../.impeccable/review/repository-save-toast-${info.project.name}.png` });
   expect(requests.find((request) => request.path === "/repositories/22")?.body).toMatchObject({

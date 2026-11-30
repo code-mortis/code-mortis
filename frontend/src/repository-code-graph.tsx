@@ -1,11 +1,12 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { ArrowLeft, FileCode2, GitBranch, Search, SlidersHorizontal } from "lucide-react";
+import { ArrowLeft, FileCode2, GitBranch, MessageSquare, Network, Search, Settings2, SlidersHorizontal, Unplug } from "lucide-react";
 import { api, type ApiError, type Schema } from "./api";
-import { Code, Empty, ErrorNotice, Loading, PageTitle } from "./components/common";
+import { Code, Empty, ErrorNotice, FeatureOff, Loading, PageTitle } from "./components/common";
 import { RepositoryGraphCanvas, type GraphDirection, type GraphNode, type GraphView } from "./components/repository-graph-canvas";
-import { RepositorySettingsShortcut } from "./components/repository-header";
+import { breadcrumbActionsId } from "./components/app-breadcrumb";
 import { SearchSelect } from "./components/search-select";
 import { Button } from "./components/ui/button";
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "./components/ui/combobox";
@@ -36,14 +37,19 @@ function useGraphRead<T>(scope: string, path: string | null) {
 const needsRefresh = (error: ApiError | null) => !!error && [401, 403, 404, 409].includes(error.status);
 const filename = (path: string) => path.split("/").at(-1) || path;
 
+const graphFeatures = [
+  { label: "Map imports across the repository", icon: Network },
+  { label: "Trace the dependencies of a file", icon: FileCode2 },
+  { label: "Give chat code structure for answers", icon: MessageSquare },
+];
+
 function CodeGraphHeader({ actions }: { actions: ReactNode }) {
-  return <header>
-    <div className="flex items-start justify-between gap-2">
-      <h1 id="repository-code-graph-title" className="text-2xl font-semibold tracking-tight">Code graph</h1>
-      <div className="flex shrink-0 items-center gap-2 empty:hidden">{actions}</div>
-    </div>
-    <p className="mt-1 text-sm text-muted-foreground">Explore imports across the indexed repository.</p>
-  </header>;
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => setSlot(document.getElementById(breadcrumbActionsId)), []);
+  return <>
+    <h1 id="repository-code-graph-title" className="sr-only">Code graph</h1>
+    {slot && createPortal(actions, slot)}
+  </>;
 }
 
 export default function RepositoryCodeGraph({ admin }: { admin: boolean }) {
@@ -57,7 +63,9 @@ export default function RepositoryCodeGraph({ admin }: { admin: boolean }) {
     : revision ? `${base}/view?${new URLSearchParams({ commit_sha: revision })}` : `${base}/view`);
   const [attempt, setAttempt] = useState(0);
   const snapshot = !overview.error && (!revision || overview.data?.commit_sha === revision) ? overview.data : undefined;
-  const settings = admin && repositoryId ? <RepositorySettingsShortcut repositoryId={repositoryId} section="code-graph" /> : null;
+  const settings = admin && repositoryId ? <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
+    <Link to={`/repositories/${repositoryId}/settings?tab=code-graph`} aria-label="Code graph settings" title="Code graph settings"><Settings2 aria-hidden="true" /></Link>
+  </Button> : null;
   function refresh() {
     setAttempt((previous) => previous + 1);
     void overview.refetch();
@@ -65,18 +73,23 @@ export default function RepositoryCodeGraph({ admin }: { admin: boolean }) {
   return <section className="pb-24" aria-labelledby="repository-code-graph-title">
     {snapshot?.commit_sha && snapshot.snapshot_id && (snapshot.status === "ready" || snapshot.status === "partial")
       ? <GraphWorkspace key={`${repositoryId}:${snapshot.snapshot_id}:${attempt}`} base={base} scope={scope} snapshot={snapshot} commit={snapshot.commit_sha} refresh={refresh} settings={settings} />
+      : snapshot?.status === "disabled" ? <>
+        <h1 id="repository-code-graph-title" className="sr-only">Code graph</h1>
+        <FeatureOff id="repository-code-graph-off" name="Code graph" icon={Unplug} title="Code graph is off" features={graphFeatures}
+          description={admin ? "Turn on code graph to index this repository and explore its imports."
+            : "An administrator has turned off code graph for this repository."}
+          settings={admin ? { label: "Open code graph settings", to: `/repositories/${repositoryId}/settings?tab=code-graph` } : undefined} />
+      </>
       : <>
-        <CodeGraphHeader actions={settings} />
-        {!validRevision ? <Empty title="Graph link has an invalid revision" className="mt-6">
+        {/* No actions while loading: the graph may be off or add Filters, so the icons would change after the load. */}
+        <CodeGraphHeader actions={overview.isPending ? null : settings} />
+        {!validRevision ? <Empty title="Graph link has an invalid revision">
           <Button asChild variant="outline"><Link to={base}>Open current graph</Link></Button>
-        </Empty> : overview.error ? <div className="mt-6 space-y-3"><ErrorNotice error={overview.error} /><Button onClick={refresh} variant="outline">Refresh graph</Button></div>
+        </Empty> : overview.error ? <div className="space-y-3"><ErrorNotice error={overview.error} /><Button onClick={refresh} variant="outline">Refresh graph</Button></div>
           : overview.isPending ? <Loading />
-            : <div className="mt-6"><Empty title={snapshot?.status === "disabled" ? "Code graph is off" : "Code graph index unavailable"}>
-              <p>{snapshot?.status === "disabled" ? "Enable code graph to explore imports."
-                : revision ? "The selected revision is unavailable in the code graph." : "Wait for a usable default branch index, then refresh."}</p>
-              {admin && snapshot?.status === "disabled"
-                ? <Button asChild variant="outline" className="mt-3"><Link to={`/repositories/${repositoryId}/settings?tab=code-graph`}>Repository settings</Link></Button>
-                : <Button variant="outline" className="mt-3" onClick={refresh} disabled={overview.isFetching}>Refresh graph</Button>}
+            : <div><Empty title="Code graph index unavailable">
+              <p>{revision ? "The selected revision is unavailable in the code graph." : "Wait for a usable default branch index, then refresh."}</p>
+              <Button variant="outline" className="mt-3" onClick={refresh} disabled={overview.isFetching}>Refresh graph</Button>
             </Empty></div>}
       </>}
   </section>;
@@ -243,15 +256,15 @@ function GraphWorkspace({ base, scope, snapshot, commit, refresh, settings }: {
 
   if (accessError || revisionChanged) return <>
     <CodeGraphHeader actions={settings} />
-    <div className="mt-6 space-y-3">
+    <div className="space-y-3">
       {accessError ? <ErrorNotice error={accessError} /> : <Empty title="Indexed revision changed">Refresh to open the current index.</Empty>}
       <Button variant="outline" onClick={refresh}>Refresh graph</Button>
     </div>
   </>;
 
   return <>
-    <CodeGraphHeader actions={<><GraphFilters filters={filters} options={filterOptions} focused={!!focusPath} onChange={setFilters} />{settings}</>} />
-    <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
+    <CodeGraphHeader actions={<>{settings}<GraphFilters filters={filters} options={filterOptions} focused={!!focusPath} onChange={setFilters} /></>} />
+    <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
         <span className="inline-flex h-9 shrink-0 items-center gap-2 rounded-md border bg-card px-2.5 text-sm" title={commit}>
           <GitBranch className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -337,7 +350,7 @@ type GraphFilterProps = {
 
 function GraphFilters(props: GraphFilterProps) {
   return <Popover>
-    <PopoverTrigger asChild><Button variant="outline" size="sm" className="h-11 sm:h-8 pointer-coarse:h-11"><SlidersHorizontal />Filters</Button></PopoverTrigger>
+    <PopoverTrigger asChild><Button type="button" variant="ghost" size="icon" aria-label="Filters" title="Filters" className="pointer-coarse:size-11"><SlidersHorizontal aria-hidden="true" /></Button></PopoverTrigger>
     <PopoverContent aria-label="Filters" align="end" collisionPadding={16} className="grid w-80 max-w-[calc(100vw-2rem)] gap-3">
       <h2 className="text-sm font-semibold">Filters</h2>
       <GraphFilterForm key={JSON.stringify(props.filters)} {...props} />

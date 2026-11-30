@@ -36,7 +36,7 @@ export function AppSidebar({ admin }: { admin: boolean }) {
     ...(admin ? [{ key: "custom-rules", label: "Custom rules", path: base + "/custom-rules", icon: ListChecks }] : []),
     { key: "security", label: "Security", path: `/security/repositories/${repository.id}`, icon: ShieldCheck },
     { key: "code-graph", label: "Code graph", path: base + "/code-graph", icon: Network },
-    ...(repository.chat_settings?.enabled === false ? [] : [{ key: "repository-chat", label: "Repository chat", path: base + "/chat", icon: Sparkles }]),
+    { key: "repository-chat", label: "Repository chat", path: base + "/chat", icon: Sparkles },
     ...(admin ? [{ key: "settings", label: "Repository settings", path: base + "/settings", icon: Settings }] : []),
   ];
   return <Sidebar collapsible="offcanvas" className="top-14 h-[calc(100svh-3.5rem)]">
