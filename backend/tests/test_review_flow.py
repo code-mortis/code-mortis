@@ -482,11 +482,15 @@ def test_signed_webhooks_are_durable_and_deduplicated(seed, client):
 def test_runs_deduplicate_and_new_commits_supersede(seed):
     with transaction() as db:
         repo, pr = db.get(Repository, 22), db.get(PullRequest, "pr")
+        pr.head_ref = "feature/original"
+        db.flush()
         first = reviews.create_run(db, pr, repo, "automatic")
         db.flush()
         assert reviews.create_run(db, pr, repo, "automatic").id == first.id
         reviews.upsert_pr(db, repo, remote("c" * 40))
         second = reviews.create_run(db, pr, repo, "automatic")
+        assert first.config["head_ref"] == "feature/original"
+        assert second.config["head_ref"] == pr.head_ref
         assert first.status == "superseded" and first.cancel_requested
         assert first.publication == "not_applicable" and second.id != first.id
 

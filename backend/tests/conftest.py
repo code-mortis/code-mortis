@@ -70,6 +70,16 @@ def clean_database(database):
 
 
 @pytest.fixture(autouse=True)
+def dispatched(monkeypatch):
+    """Record immediate dispatch requests instead of publishing them to the test broker."""
+    from code_mortis import jobs
+
+    sent = []
+    monkeypatch.setattr(jobs.dispatch, "apply_async", lambda **kwargs: sent.append(kwargs))
+    return sent
+
+
+@pytest.fixture(autouse=True)
 def clean_permission_cache():
     assert settings().redis_url == "redis://127.0.0.1:56389/0", "Use the isolated test Redis"
     with Redis.from_url(settings().redis_url) as cache:

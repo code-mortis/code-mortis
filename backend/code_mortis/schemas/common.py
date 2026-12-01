@@ -144,6 +144,33 @@ class RunLimits(StrictModel):
     token_budget: int | None = Field(default=None, ge=1000, le=5000000)
 
 
+# Null removes the repository chat limit. Shared source and provider contracts still apply.
+# Saved settings keep only explicit values, so absent keys take the defaults below.
+ChatLimit = Annotated[int, Field(ge=1, le=2147483647, strict=True)]
+
+
+class ChatSettings(StrictModel):
+    enabled: bool = True
+    connection_id: str | None = Field(default=None, min_length=1, max_length=36)
+    model: Annotated[str, StringConstraints(strip_whitespace=True, max_length=150)] = ""
+    token_budget: ChatLimit | None = 1000000
+    max_output_tokens: ChatLimit | None = Field(default=None, le=5000000)
+    timeout_seconds: ChatLimit | None = 1800
+    queue_timeout_seconds: ChatLimit | None = None
+    max_active_turns: ChatLimit | None = 5
+    max_turns: ChatLimit | None = None
+    max_question_chars: ChatLimit | None = 50000
+    # Bounded by default: every model call resends this history, so an unbounded chat grows without limit.
+    max_history_turns: ChatLimit | None = 20
+    max_answer_chars: ChatLimit | None = None
+    max_document_chars: ChatLimit | None = None
+    max_files: ChatLimit | None = None
+    max_file_bytes: ChatLimit | None = None
+    max_evidence_bytes: ChatLimit | None = 600000
+    max_runs: ChatLimit | None = None
+    max_findings: ChatLimit | None = None
+
+
 class ScanLimits(RunLimits):
     concurrency: int = Field(default=4, ge=1, le=8, strict=True)
 
@@ -302,6 +329,7 @@ class RepositoryInput(StrictModel):
     code_graph_limits: CodeGraphLimits | None = None
     connection_id: str | None = None
     settings: RepoSettingsWithSummary = Field(default_factory=RepoSettingsWithSummary)
+    chat_settings: ChatSettings | None = None
     scan_settings: ScanSettings | None = None
     expected_background: str | None = Field(default=None, max_length=20000)
     expected_project_summary: str | None = Field(default=None, max_length=600)
@@ -488,6 +516,7 @@ class RepositoryOut(ORMModel):
     connection_requires_setup: bool = False
     settings: RepoSettingsWithSummary
     review_rules: ReviewRules = Field(default_factory=list)
+    chat_settings: ChatSettings = Field(default_factory=ChatSettings)
     scan_settings: ScanSettings = Field(default_factory=ScanSettings)
     open_prs: int = 0
     has_running_review: bool = False

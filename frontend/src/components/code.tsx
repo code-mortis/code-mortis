@@ -30,7 +30,7 @@ const extensions: Record<string, string> = {
   sh: "bash", bash: "bash", zsh: "bash", go: "go", rs: "rust", dockerfile: "dockerfile",
 };
 
-function fileLanguage(path = "") {
+export function fileLanguage(path = "") {
   const name = path.split("/").pop()!.toLowerCase();
   const extension = name.split(".").pop()!;
   if (name === "dockerfile") return "dockerfile";

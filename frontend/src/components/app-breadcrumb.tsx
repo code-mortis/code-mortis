@@ -14,7 +14,9 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
 
-type Crumb = { label: string; to: string; state?: { inbox: string | null; repository: string | null } };
+export const breadcrumbActionsId = "breadcrumb-actions";
+
+type Crumb ={ label: string; to: string; state?: { inbox: string | null; repository: string | null } };
 
 export function AppBreadcrumb({ admin }: { admin: boolean }) {
   const { repository } = useWorkspaceNavigation();
@@ -34,6 +36,8 @@ export function AppBreadcrumb({ admin }: { admin: boolean }) {
   const overviewRoute = useMatch("/repositories/:repositoryId/overview");
   const analyticsRoute = useMatch("/repositories/:repositoryId/analytics");
   const codeGraphRoute = useMatch("/repositories/:repositoryId/code-graph");
+  const chatRoute = useMatch("/repositories/:repositoryId/chat");
+  const artifactsRoute = useMatch("/repositories/:repositoryId/chat/artifacts");
   const graphFileRoute = useMatch("/repositories/:repositoryId/code/file");
   const repositorySettingsRoute = useMatch("/repositories/:repositoryId/settings");
   const customRulesRoute = useMatch("/repositories/:repositoryId/custom-rules");
@@ -56,6 +60,10 @@ export function AppBreadcrumb({ admin }: { admin: boolean }) {
     crumbs.push({ label: repo.full_name.split("/").at(-1) || repo.full_name, to: repositoryPath + "/overview", state: returnState });
     if (overviewRoute || analyticsRoute) {
       crumbs.push({ label: analyticsRoute ? "Analytics" : "Overview", to: path });
+    } else if (chatRoute) {
+      crumbs.push({ label: "Repository chat", to: path + route.search });
+    } else if (artifactsRoute) {
+      crumbs.push({ label: "Repository chat", to: repositoryPath + "/chat" }, { label: "Artifacts", to: path });
     } else if (codeGraphRoute || graphFileRoute) {
       crumbs.push({ label: "Code graph", to: repositoryPath + "/code-graph" });
       if (graphFileRoute) crumbs.push({ label: params.get("path")?.split("/").at(-1) || "Indexed file", to: path });
@@ -69,8 +77,8 @@ export function AppBreadcrumb({ admin }: { admin: boolean }) {
       if (pull) crumbs.push({ label: `#${pull.number}`, to: `/pulls/${pull.id}`, state: returnState });
       if (path.startsWith("/runs/")) crumbs.push({ label: "Review run", to: path });
     }
-  } else if (path === "/repositories" || pullListRoute || repositorySettingsRoute || customRulesRoute || overviewRoute || analyticsRoute || codeGraphRoute || graphFileRoute) {
-    crumbs.push({ label: analyticsRoute ? "Analytics" : overviewRoute ? "Overview" : "Repositories", to: path });
+  } else if (path === "/repositories" || pullListRoute || repositorySettingsRoute || customRulesRoute || overviewRoute || analyticsRoute || codeGraphRoute || chatRoute || artifactsRoute || graphFileRoute) {
+    crumbs.push({ label: analyticsRoute ? "Analytics" : overviewRoute ? "Overview" : chatRoute ? "Repository chat" : artifactsRoute ? "Artifacts" : "Repositories", to: path });
   } else if (organizationRoute) {
     crumbs.push({ label: organizationRoute.params.owner ?? "Repositories", to: path });
   } else if (detailPath) {
@@ -101,7 +109,9 @@ export function AppBreadcrumb({ admin }: { admin: boolean }) {
   const ancestors = crumbs.slice(0, -1);
 
   if (path === "/") return null;
-  return <div className={`mb-6 flex min-w-0 items-center gap-2 ${repository ? "lg:min-h-9" : ""}`}>
+  // The chat page scrolls the window, so its toolbar stays below the fixed header (same offset as the sidebar).
+  const sticky = chatRoute ? "sticky top-14 z-10 -mt-4 bg-background pt-4 pb-3 mb-3" : "mb-6";
+  return <div className={`${sticky} flex min-w-0 items-center gap-2 ${repository ? "lg:min-h-9" : ""}`}>
     {repository && <SidebarToggle />}
     <Breadcrumb aria-label="Breadcrumb" className="min-w-0 flex-1">
       <BreadcrumbList className="flex-nowrap">
@@ -133,5 +143,7 @@ export function AppBreadcrumb({ admin }: { admin: boolean }) {
         </BreadcrumbItem>
       </BreadcrumbList>
     </Breadcrumb>
+    {/* Pages render their own toolbar here with createPortal. */}
+    <div id={breadcrumbActionsId} className="flex shrink-0 items-center gap-1 empty:hidden" />
   </div>;
 }

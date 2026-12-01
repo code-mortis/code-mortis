@@ -105,7 +105,21 @@ services:
       redis: {condition: service_healthy}
   summary-worker:
     <<: *app
+    volumes:
+      - ./backend/code_mortis:/app/backend/code_mortis:ro
+      - ./backend/migrations:/app/backend/migrations:ro
+      - code-graph-data:/var/lib/code-mortis/code-graph:ro
     command: [celery, -A, code_mortis.jobs:celery, worker, -Q, summaries, --concurrency=1, --loglevel=INFO, --hostname=summaries@%h]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+  chat-worker:
+    <<: *app
+    volumes:
+      - ./backend/code_mortis:/app/backend/code_mortis:ro
+      - ./backend/migrations:/app/backend/migrations:ro
+      - code-graph-data:/var/lib/code-mortis/code-graph:ro
+    command: [celery, -A, code_mortis.jobs:celery, worker, -Q, chat, "--concurrency=${CM_CHAT_CONCURRENCY:-4}", --prefetch-multiplier=1, --loglevel=INFO, --hostname=chat@%h]
     depends_on:
       migrate: {condition: service_completed_successfully}
       redis: {condition: service_healthy}

@@ -485,8 +485,7 @@ def owned_attempt(db, lease, *, settlement_only=False):
     timestamp = now()
     if (plan.job_id != lease.job_id or not job_live(job, lease.job_attempt, timestamp)
             or not live_owner and not settlement_only or task.attempts != lease.number or task.status != "running"
-            or attempt.status != "running" or attempt.job_attempt != lease.job_attempt
-            or attempt.lease_until <= timestamp):
+            or attempt.status != "running" or attempt.job_attempt != lease.job_attempt):
         return None
     return task, attempt
 
@@ -502,6 +501,8 @@ def finish_task(lease: TaskLease, *, usage_tokens: int | None, result: dict | No
         raise ValueError("Provider request identity is invalid")
     if result is not None and (not isinstance(result, dict) or error_code is not None):
         raise ValueError("A validated result cannot be combined with a failure")
+    # An unspent timeout can arrive at the stage deadline. Only its current owner may release the charge.
+    unspent = usage_tokens == 0 and error_code in {"timeout", "cancelled"}
     with transaction() as db:
         owned = owned_attempt(db, lease, settlement_only=result is None)
         if not owned:
@@ -516,10 +517,11 @@ def finish_task(lease: TaskLease, *, usage_tokens: int | None, result: dict | No
             if not lock_connection(db, ticket.connection_id, require_api=False):
                 return False
             db.refresh(ticket)
-            if ticket.status != "active" or ticket.lease_until <= now():
+            if ticket.status != "active" or (not unspent and ticket.lease_until <= now()):
                 return False
         timestamp = now()
-        if not job_live(db.get(Job, lease.job_id), lease.job_attempt, timestamp) or attempt.lease_until <= timestamp:
+        if (not job_live(db.get(Job, lease.job_id), lease.job_attempt, timestamp)
+                or (not unspent and attempt.lease_until <= timestamp)):
             return False
         if usage_tokens is not None:
             for row in budgets:

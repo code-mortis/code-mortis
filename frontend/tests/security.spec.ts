@@ -354,7 +354,7 @@ test("security errors explain failed evidence and keep diagnostics collapsed and
   await page.goto("/security/scans/scan");
   const stages = page.getByRole("region", { name: "Scan stages" });
   await expect(stages).toContainText("Scan complete with warnings");
-  const alert = stages.locator("xpath=following-sibling::*[1]").getByRole("alert");
+  const alert = page.getByRole("alert").filter({ hasText: "AI citation mismatch" });
   await expect(alert).toHaveClass(/text-warning/);
   await expect(alert.locator(".lucide-triangle-alert")).toBeVisible();
   await expect(alert.getByText("AI citation mismatch", { exact: true })).toBeVisible();
@@ -431,17 +431,14 @@ for (const grade of ["A", "D"]) test(`finished reports show grade ${grade} witho
   await expect(row.locator('[data-slot="security-grade-letter"]')).toHaveText(grade);
   await expect(row.getByText("Partial", { exact: true })).toBeVisible();
   await page.goto("/security/scans/scan");
-  await expect(page.getByText(grade, { exact: true })).toBeVisible();
-  const shield = page.locator('[data-slot="security-grade-shield"]');
-  const status = shield.locator("../..").locator('[data-slot="badge"]');
-  await expect(status).toHaveText("Partial");
+  // The scan title shows the grade as a text badge next to the scan status badge.
+  const trigger = page.locator("span[data-security-badge]");
+  const gradeBadge = trigger.locator('[data-slot="badge"]');
+  await expect(gradeBadge).toHaveText(`Security ${grade}`);
+  await expect(gradeBadge).toHaveClass(grade === "A" ? /text-success/ : /text-destructive/);
+  const status = page.locator('[data-slot="badge"]').filter({ hasText: /^Partial$/ }).first();
+  await expect(status).toBeVisible();
   await expect(status).toHaveClass(/text-warning/);
-  await expect(status.locator(".lucide-shield-alert")).toBeVisible();
-  await expect(shield).toHaveText(grade);
-  await expect(shield).toHaveCSS("width", "24px");
-  await expect(shield).toHaveClass(grade === "A" ? /text-success/ : /text-destructive/);
-  const trigger = shield.locator("..");
-  await expect(trigger.locator('[data-slot="badge"]')).toHaveCount(0);
   await trigger.focus();
   await expect(page.getByRole("tooltip")).toHaveText("Grade based on confirmed findings.");
   await expect(page.getByRole("tooltip")).not.toContainText("Coverage is incomplete; unvalidated code may change the grade.");
@@ -1704,9 +1701,9 @@ test("security evidence sanitizes AI links in every Markdown section", async ({ 
   const markdown = page.getByRole("dialog", { name: "Finding details", exact: true }).locator(".markdown");
   await expect(markdown).toHaveCount(5);
   for (const name of ["unsafe", "data", "vbscript"]) {
-    const links = markdown.getByRole("link", { name, exact: true });
-    await expect(links).toHaveCount(5);
-    for (const link of await links.all()) await expect(link).toHaveAttribute("href", "");
+    // Unsafe protocols render as plain text, not as anchors.
+    await expect(markdown.getByRole("link", { name, exact: true })).toHaveCount(0);
+    for (const block of await markdown.all()) await expect(block).toContainText(name);
   }
   for (const link of await markdown.getByRole("link", { name: "safe", exact: true }).all()) await expect(link).toHaveAttribute("href", "https://example.com");
   await expect(markdown.locator("script")).toHaveCount(0);

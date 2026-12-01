@@ -140,12 +140,14 @@ for (const surface of ["/", "/repositories/22"]) {
     await page.getByRole("navigation", { name: "Repository settings sections" }).getByRole("link", { name: "Project context", exact: true }).click();
     await expect(page).toHaveURL(/\/repositories\/22\/settings\?tab=context$/);
     const breadcrumb = page.getByRole("navigation", { name: "Breadcrumb" });
-    if (surface === "/") await breadcrumb.getByRole("link", { name: "Inbox", exact: true }).click();
-    else if (info.project.name === "mobile") {
-      await page.getByRole("button", { name: "Show breadcrumb ancestors" }).click();
-      await page.getByRole("menuitem", { name: "Pull requests", exact: true }).click();
-    } else await breadcrumb.getByRole("link", { name: "Pull requests", exact: true }).click();
-    await expect(page).toHaveURL(returnUrl);
+    if (surface === "/") {
+      await breadcrumb.getByRole("link", { name: "Inbox", exact: true }).click();
+      await expect(page).toHaveURL(returnUrl);
+    } else {
+      // Repository settings breadcrumbs start at the repository overview.
+      await breadcrumb.getByRole("link", { name: "project", exact: true }).click();
+      await expect(page).toHaveURL(/\/repositories\/22\/overview$/);
+    }
   });
 
   test(`PR menus stop all reviews, ignore, undo, and restore on ${surface}`, async ({ page }, info) => {

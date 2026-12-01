@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { ArrowUpRight, Bot, Check, Copy, FolderGit2, GitPullRequest, Github, KeyRound, MoreHorizontal, Network, Palette, Plug, Plus, Shield, Users } from "lucide-react";
+import { ArrowUpRight, Bot, Check, Copy, FolderGit2, GitPullRequest, Github, KeyRound, Sparkles, MoreHorizontal, Network, Palette, Plug, Plus, Shield, Users } from "lucide-react";
 import {
   api,
   useAction,
@@ -189,6 +189,32 @@ function ExecutionLimitField({ id, label, hint, min, max, value, fallback, unset
   </div>;
 }
 
+const chatLimitGroups = [
+  { title: "Tokens", fields: [
+    ["token_budget", "Total tokens per message", "Input and output across all model calls for one message.", 1000000],
+    ["max_output_tokens", "Output tokens per call", "Unlimited uses the selected model’s native output limit.", 8192],
+  ] },
+  { title: "Execution", fields: [
+    ["timeout_seconds", "Response timeout (seconds)", "Time available to finish a message after work starts.", 1800],
+    ["queue_timeout_seconds", "Queue timeout (seconds)", "Time a message can wait for a worker.", 600],
+    ["max_active_turns", "Active requests", "Queued and running messages across this repository’s conversations.", 5],
+  ] },
+  { title: "Conversation", fields: [
+    ["max_turns", "Messages per conversation", "Maximum number of messages you can send in one conversation.", 40],
+    ["max_question_chars", "Question length (characters)", "Maximum length of a new question.", 50000],
+    ["max_answer_chars", "Answer length (characters)", "Maximum length of model-generated answer text.", 12000],
+    ["max_history_turns", "Prior messages", "Earlier completed exchanges available to the model.", 4],
+    ["max_document_chars", "Generated file length (characters)", "Applies to each generated file or plan.", 16000],
+  ] },
+  { title: "Repository context", fields: [
+    ["max_files", "Source files", "Number of source paths the chat can include in its evidence.", 6],
+    ["max_file_bytes", "Source file size (bytes)", "Largest source file eligible for reading. Repository source policy also applies.", 524288],
+    ["max_evidence_bytes", "Evidence size (bytes)", "Space for the evidence sent with a request.", 600000],
+    ["max_runs", "Saved runs per type", "Number of saved reviews and scans to sample for a question.", 4],
+    ["max_findings", "Finding records per type", "Maximum review or scan records to examine in each sample.", 100],
+  ] },
+] as const;
+
 export function RepositorySettings({ repository: repo }: { repository: Repository }) {
   const connections = useApi<Connection[]>(
     `/connections?repository_id=${repo.id}`,
@@ -203,6 +229,7 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
   const sections = [
     { value: "reviews", label: "Pull request reviews", icon: GitPullRequest },
     { value: "scan-limits", label: "Security scans", icon: Shield },
+    { value: "chat", label: "Chat", icon: Sparkles },
     { value: "connection", label: "AI defaults", icon: Plug },
     { value: "context", label: "Project context", icon: FolderGit2 },
     { value: "code-graph", label: "Code graph", icon: Network },
@@ -282,9 +309,15 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
     verification_token_budget: repo.scan_settings?.verification_token_budget ?? null,
   });
   const savedScanSettings = useRef(scanSettings);
+  const [chatSettings, setChatSettings] = useState<Schema["ChatSettings"]>(repo.chat_settings ?? {
+    // Mirrors the API defaults for a repository without saved chat limits.
+    enabled: true, model: "", token_budget: 1000000, timeout_seconds: 1800, max_active_turns: 5,
+    max_question_chars: 50000, max_history_turns: 20, max_evidence_bytes: 600000,
+  });
+  const chatConnectionId = chatSettings.connection_id || connection;
   const saveBar = useRef<HTMLElement>(null);
   const [invalidLimitDrafts, setInvalidLimitDrafts] = useState<ReadonlySet<string>>(() => new Set());
-  const draft = { enabled, codeGraphEnabled, graphDraft, connection, settings, scanSettings };
+  const draft = { enabled, codeGraphEnabled, graphDraft, connection, settings, scanSettings, chatSettings };
   const [savedDraft, setSavedDraft] = useState(draft);
   const dirty = JSON.stringify(draft) !== JSON.stringify(savedDraft) || invalidLimitDrafts.size > 0;
   useEffect(() => {
@@ -350,6 +383,8 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
           onSubmit={async (e) => {
             e.preventDefault();
             setError(undefined);
+            const chatChanges = Object.fromEntries(Object.entries(chatSettings).filter(([key, value]) =>
+              value !== savedDraft.chatSettings[key as keyof typeof chatSettings]));
             const scanSettingsChanged = JSON.stringify(scanSettings) !== JSON.stringify(savedScanSettings.current);
             const { token_budget, timeout_seconds, concurrency, ...scanOptions } = scanSettings;
             const changedScanOptions = Object.fromEntries(Object.entries(scanOptions)
@@ -370,6 +405,7 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
                   ...(contextChanged ? { expected_background: expectedBackground.current ?? savedBackground.current } : {}),
                   ...(summaryChanged ? { expected_project_summary: expectedProjectSummary.current === undefined
                     ? savedProjectSummary.current : expectedProjectSummary.current } : {}),
+                  ...(Object.keys(chatChanges).length ? { chat_settings: chatChanges } : {}),
                   ...(scanSettingsChanged ? { scan_settings: { token_budget, timeout_seconds, concurrency, ...changedScanOptions } } : {}),
                   settings: {
                     ...nextSettings,
@@ -394,7 +430,7 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
               }
               if (scanSettingsChanged) savedScanSettings.current = scanSettings;
               setSavedDraft(draft);
-              toast.success("Repository settings saved.", { position: "top-right" });
+              toast.success("Repository settings saved.");
             } catch (e) {
               setError(e);
             }
@@ -625,6 +661,35 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
                 </div>
               </div>
             </section>
+          </section>
+          <section hidden={section !== "chat"} data-settings-section="chat" aria-labelledby={`${id}-chat`} className="space-y-6">
+            <h2 id={`${id}-chat`} className="text-xl font-semibold tracking-tight">Repository chat</h2>
+            <div className="flex items-start justify-between gap-4 rounded-md border p-5">
+              <div><label htmlFor={`${id}-chat-enabled`} className="text-sm font-medium">Enable repository chat</label>
+                <p id={`${id}-chat-enabled-hint`} className="mt-1 text-xs text-muted-foreground">Turning this off stops active chat requests. Saved conversations become available again when you turn it on.</p></div>
+              <Switch id={`${id}-chat-enabled`} aria-describedby={`${id}-chat-enabled-hint`} checked={chatSettings.enabled ?? true}
+                onCheckedChange={(value) => setChatSettings((current) => ({ ...current, enabled: value }))} />
+            </div>
+            <Field label="Default connection" hint="New messages use this connection unless the person chooses another model in the chat.">{(fieldId) =>
+              <SearchSelect id={fieldId} disabled={connections.isPending} value={chatSettings.connection_id ?? ""}
+                placeholder="Use repository AI connection" options={[
+                  { value: "", label: "Use repository AI connection" },
+                  ...sharedConnections.map((item) => ({ value: item.id, label: item.name })),
+                ]} onChange={(value) => setChatSettings((current) => ({ ...current, connection_id: value || null, model: "" }))} />
+            }</Field>
+            <ModelPicker key={chatConnectionId} label="Default model" value={chatSettings.model ?? ""}
+              onChange={(model) => setChatSettings((current) => ({ ...current, model }))}
+              path={chatConnectionId ? `/connections/${chatConnectionId}/models?repository_id=${repo.id}` : undefined}
+              enabled={!!chatConnectionId && section === "chat"}
+              emptyLabel={(!chatSettings.connection_id && settings.model) || sharedConnections.find((item) => item.id === chatConnectionId)?.model || "Use connection model"} />
+            {chatLimitGroups.map(({ title, fields }) => <div key={title} className="space-y-3">
+              <h3 className="text-base font-semibold">{title}</h3>
+              <div className="divide-y rounded-md border">{fields.map(([key, label, hint, fallback]) =>
+                <ExecutionLimitField key={key} id={`${id}-chat-${key}`} label={label} hint={hint} min={1}
+                  max={key === "max_output_tokens" ? 5000000 : 2147483647} value={chatSettings[key] ?? null} fallback={fallback}
+                  onInvalidDraft={trackInvalidLimitDraft}
+                  onChange={(value) => setChatSettings((current) => ({ ...current, [key]: value }))} />)}</div>
+            </div>)}
           </section>
           <section hidden={section !== "connection"} data-settings-section="connection" aria-labelledby={`${id}-connection`} className="space-y-6">
             <div>

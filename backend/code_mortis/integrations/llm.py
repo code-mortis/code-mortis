@@ -5,6 +5,7 @@ import json
 import os
 import random
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from urllib.parse import quote, urlsplit
 
@@ -106,7 +107,8 @@ class _EngineClient:
         return await self.client.send(request, **kwargs)
 
 
-async def send(connection, credentials, request, *, client, stopped=lambda: False, timeout=None):
+async def send(connection, credentials, request, *, client, stopped=lambda: False, timeout=None,
+               on_text: Callable[[str], None] | None = None):
     """Single attempt, exact connection/model, no implicit protocol or provider fallback."""
     if connection.get("kind") != "api":
         raise ValueError("Inference requires a shared API connection")
@@ -149,6 +151,19 @@ async def send(connection, credentials, request, *, client, stopped=lambda: Fals
                 request = request.model_copy(update={"max_output_tokens": min(request.max_output_tokens, capacity)})
             transport = _EngineClient(client)
             try:
+                if on_text is not None:
+                    from code_mortis.integrations.chat_stream import STREAM_PROTOCOLS, StreamingClient
+
+                    if request.tools or request.output_schema is None:
+                        raise ValueError("Live chat requires a structured response without model tool calls")
+                    if connection["protocol"] == "anthropic-bedrock":
+                        from code_mortis.integrations import chat_bedrock
+
+                        return await chat_bedrock.send(engine_connection(connection), credentials, _engine_request(request),
+                            client=transport, stopped=stopped, on_text=on_text,
+                            timeout=timeout - (time.monotonic() - started) if timeout is not None else None)
+                    if connection["protocol"] in STREAM_PROTOCOLS:
+                        transport = StreamingClient(transport, connection["protocol"], on_text)
                 return await engine_gateway.send(engine_connection(connection), credentials, _engine_request(request),
                     client=transport, stopped=stopped,
                     timeout=timeout - (time.monotonic() - started) if timeout is not None else None)
@@ -200,7 +215,7 @@ async def _claim(task_id, job_id, job_attempt, **kwargs):
 
 async def execute_task(task_id, job_id, job_attempt, request: Request, credentials, *, client,
                        authorize, validate_result, stopped=lambda: False, authorize_admission=None, timeout=None,
-                       token_allowance=None, budget_demand=None) -> Response | None:
+                       token_allowance=None, budget_demand=None, on_text: Callable[[str], None] | None = None) -> Response | None:
     """Execute an immutable task after fresh external authorization.
 
     None means admission/dependencies/budget require scheduler attention. The caller
@@ -270,7 +285,8 @@ async def execute_task(task_id, job_id, job_attempt, request: Request, credentia
             dispatched = True
             response = await send(connection, credentials, wire_request, client=client,
                                   stopped=lambda lost=lost: lost.is_set() or stopped(),
-                                  timeout=until - time.monotonic() if until != float("inf") else None)
+                                  timeout=until - time.monotonic() if until != float("inf") else None,
+                                  **({"on_text": on_text} if on_text is not None else {}))
             if stopped() or lost.is_set() or time.monotonic() >= until:
                 raise InferenceError("cancelled", "Inference stopped before result acceptance.",
                                      usage=response.usage, request_id=response.request_id)

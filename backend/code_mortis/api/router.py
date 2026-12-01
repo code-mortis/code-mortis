@@ -11,6 +11,7 @@ from code_mortis.api.routers import (
     members,
     pulls,
     repositories,
+    repository_chat,
     runs,
     security,
     settings,
@@ -23,6 +24,8 @@ router.include_router(auth.router)
 router.include_router(activity.router)
 router.include_router(api_tokens.router)
 router.include_router(repositories.router)
+router.include_router(repository_chat.router)
+router.include_router(repository_chat.repository_router)
 router.include_router(analytics.router)
 router.include_router(pulls.router)
 router.include_router(runs.router)

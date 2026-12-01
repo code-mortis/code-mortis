@@ -1,5 +1,6 @@
 import type { Schema } from "../api";
 import type { AnalyticsTab } from "./analytics";
+import { csvCell, downloadTextFile, type CsvCell } from "./text-download";
 
 type AnalyticsData = {
   overview: Schema["AnalyticsOverview"];
@@ -8,15 +9,6 @@ type AnalyticsData = {
   usage: Schema["AnalyticsUsage"];
   security: Schema["AnalyticsSecurity"];
 };
-type CsvCell = string | number | null | undefined;
-
-function csvCell(value: CsvCell) {
-  if (typeof value !== "string") return value ?? "";
-  // Spreadsheet apps can interpret quoted strings with these prefixes as formulas.
-  const safe = /^(?:[\t\r\n]|\s*[=+\-@＝＋－＠])/u.test(value) ? "'" + value : value;
-  return '"' + safe.replaceAll('"', '""') + '"';
-}
-
 export function downloadAnalyticsCsv(
   data: AnalyticsData,
   repository: Pick<Schema["RepositoryOut"], "id" | "full_name">,
@@ -70,15 +62,6 @@ export function downloadAnalyticsCsv(
   for (const { date, runs, findings } of security.trend) add("security", "activity", { scans: runs, findings }, "", date);
   addCounts("security", { severities: security.severities, kinds: security.kinds, states: security.states, outcomes: security.outcomes });
 
-  const url = URL.createObjectURL(new Blob(["\uFEFF", rows.join("\r\n"), "\r\n"], { type: "text/csv;charset=utf-8" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `analytics-${repository.full_name.replace(/[^a-zA-Z0-9._-]+/g, "-")}-${period}.csv`;
-  document.body.append(link);
-  try {
-    link.click();
-  } finally {
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 30_000);
-  }
+  const filename = `analytics-${repository.full_name.replace(/[^a-zA-Z0-9._-]+/g, "-")}-${period}.csv`;
+  downloadTextFile(filename, "\uFEFF" + rows.join("\r\n") + "\r\n", "text/csv");
 }

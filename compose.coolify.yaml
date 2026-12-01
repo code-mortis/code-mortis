@@ -46,6 +46,12 @@ services:
     healthcheck:
       <<: *worker-health
       test: [CMD-SHELL, 'CELERY_BROKER_URL="$$CM_REDIS_URL" celery inspect --timeout=5 --destination "summaries@$$HOSTNAME" ping']
+  chat-worker:
+    image: *coolify-app
+    build: !reset null
+    healthcheck:
+      <<: *worker-health
+      test: [CMD-SHELL, 'CELERY_BROKER_URL="$$CM_REDIS_URL" celery inspect --timeout=5 --destination "chat@$$HOSTNAME" ping']
   sync-worker:
     image: *coolify-app
     build: !reset null

@@ -12,6 +12,7 @@ import { AssessmentStatus } from "./components/assessment-status";
 import { date, Empty, ErrorNotice, Field, FindingCount, ListDate, Loading, Markdown, PageTitle, Status, StatusGroup, TechnicalDetails, words } from "./components/common";
 import { ModelPicker } from "./components/model-picker";
 import { FilterBar } from "./components/filter-bar";
+import { FindingChatLink } from "./components/finding-chat-link";
 import { findingOrderings, normalizeOrdering, snapshotOrderings } from "./lib/ordering";
 import { Pagination } from "./components/pagination";
 import { FindingCard, FindingCategory } from "./components/finding-card";
@@ -585,7 +586,7 @@ export function SecurityScan({ user }: { user: User }) {
       <TabsContent value="activity"><ScanActivity rows={query.data.activity} /></TabsContent>
     </Tabs>
     {retrying && <ScanDialog repositoryId={repo.id} user={user} onClose={() => setRetrying(undefined)} retry={retrying === "retry" ? scan : undefined} />}
-    <FindingSheet id={params.get("finding")} scanId={scan.id} headSha={scan.head_sha} onClose={() => { const next = new URLSearchParams(params); next.delete("finding"); next.delete("finding_tab"); setParams(next); }} />
+    <FindingSheet id={params.get("finding")} scanId={scan.id} headSha={scan.head_sha} branch={scan.branch} onClose={() => { const next = new URLSearchParams(params); next.delete("finding"); next.delete("finding_tab"); setParams(next); }} />
     <SecurityAssessmentSheet scan={scan} revision={query.data.assessment?.revision ?? ""} tick={query.dataUpdatedAt} id={params.get("assessment")} returnTo={assessmentTrigger.current?.isConnected ? assessmentTrigger.current : assessmentTab.current}
       onClose={() => { const next = new URLSearchParams(params); next.delete("assessment"); next.delete("assessment_tab"); setParams(next); }}
       onOpenFinding={(id) => { const next = new URLSearchParams(params); next.delete("assessment"); next.delete("assessment_tab"); next.set("finding", id); setParams(next); }} />
@@ -786,18 +787,23 @@ function SecurityEvidence({ title, evidence, commit }: { title: string; evidence
   </>;
 }
 
-function FindingSheet({ id, onClose, scanId, headSha }: { id: string | null; onClose: () => void; scanId?: string; headSha?: string }) {
+export function FindingSheet({ id, onClose, scanId, headSha, branch }: {
+  id: string | null; onClose: () => void; scanId?: string; headSha?: string; branch?: string;
+}) {
   const focus = useReturnFocus();
   const query = useApi<Schema["SecurityFindingDetail"]>(`/security/findings/${id}`, true, !!id);
   const saved = useApi<Schema["SecurityReportPage"]>(`/security/scans/${scanId}/report/findings?finding_id=${encodeURIComponent(id ?? "")}`, false, !!id && !!scanId);
   const error = query.error || (scanId ? saved.error : null);
   return <Sheet open={!!id} onOpenChange={(open) => { if (!open) onClose(); }}><SheetContent {...focus} className="w-full gap-0 overflow-hidden sm:max-w-2xl">
     <SheetHeader className="shrink-0 px-6 pb-4 pt-5"><SheetTitle>Finding details</SheetTitle><SheetDescription className="sr-only">Inspect security evidence, current status, and resolution history.</SheetDescription></SheetHeader>
-    {error ? <div className="px-6"><ErrorNotice error={error} /></div> : query.isPending || (scanId && saved.isPending) ? <div className="px-6"><Loading /></div> : query.data && <FindingContents key={id} detail={query.data} snapshot={saved.data?.items[0]} headSha={headSha} />}
+    {error ? <div className="px-6"><ErrorNotice error={error} /></div> : query.isPending || (scanId && saved.isPending) ? <div className="px-6"><Loading /></div> : query.data && <FindingContents key={id}
+      detail={query.data} snapshot={saved.data?.items[0]} scanId={scanId} headSha={headSha} branch={branch} />}
   </SheetContent></Sheet>;
 }
 
-function FindingContents({ detail, snapshot, headSha }: { detail: Schema["SecurityFindingDetail"]; snapshot?: Record<string, unknown>; headSha?: string }) {
+function FindingContents({ detail, snapshot, scanId, headSha, branch }: {
+  detail: Schema["SecurityFindingDetail"]; snapshot?: Record<string, unknown>; scanId?: string; headSha?: string; branch?: string;
+}) {
   const { finding, repository: repo, can_write: canWrite } = detail;
   const action = useAction();
   const evidence = finding.evidence;
@@ -814,13 +820,19 @@ function FindingContents({ detail, snapshot, headSha }: { detail: Schema["Securi
   const sourceCommit = tab === "snapshot" && snapshot ? headSha ?? text(object(snapshot.evidence).source_sha) : text(evidence.source_sha);
   const sourceUrl = `https://github.com/${repo.full_name}/blob/${sourceCommit}/${sourcePath.split("/").map(encodeURIComponent).join("/")}`;
   const selectedEvidence = tab === "snapshot" && snapshot ? snapshot : finding;
+  const useSavedFinding = Boolean(snapshot && tab !== "evidence");
   const path = sourcePath;
   const slash = path.lastIndexOf("/");
   const StatusIcon = finding.state === "resolved" ? CircleCheck : finding.state === "false_positive" ? CircleSlash : CircleDot;
   return <div className="flex min-h-0 flex-1 flex-col">
     <div className="shrink-0 space-y-3 px-6 pb-5">
       <div className="flex min-w-0 items-center gap-2.5"><FileCode2 aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" /><p className="min-w-0 break-words font-mono text-xs [overflow-wrap:anywhere]"><span className="text-muted-foreground">{path.slice(0, slash + 1)}</span><span className="font-medium">{path.slice(slash + 1)}</span></p></div>
-      <div className="flex flex-wrap items-center gap-2"><SecurityStatus value={text(selectedEvidence.severity) || "unknown"} /><FindingCategory value={text(selectedEvidence.kind) || "unknown"} /></div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2"><SecurityStatus value={text(selectedEvidence.severity) || "unknown"} /><FindingCategory value={text(selectedEvidence.kind) || "unknown"} /></div>
+        <FindingChatLink repositoryId={repo.id} finding={{ kind: "scan", finding_id: finding.id, record_id: useSavedFinding ? scanId : finding.last_scan_id }}
+          path={useSavedFinding ? text(snapshot?.path) || finding.path : finding.path}
+          revision={useSavedFinding ? headSha : text(evidence.source_sha)} branch={useSavedFinding ? branch : undefined} />
+      </div>
     </div>
     <div className="grid shrink-0 grid-cols-[18px_minmax(0,1fr)] items-start gap-x-3 gap-y-1 border-y bg-muted/50 px-6 py-4 sm:grid-cols-[18px_minmax(0,1fr)_auto]" data-slot="security-finding-status">
       <StatusIcon className={`mt-0.5 size-[18px] ${finding.state === "resolved" ? "text-success" : "text-muted-foreground"}`} aria-hidden="true" />

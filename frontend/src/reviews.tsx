@@ -34,6 +34,7 @@ import {
   GitBranch,
   GitCommitHorizontal,
   GitPullRequest,
+  MessageSquare,
 } from "lucide-react";
 import {
   ApiError,
@@ -48,6 +49,7 @@ import { Button } from "./components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./components/ui/dialog";
 import { Badge, badgeRadius } from "./components/ui/badge";
 import { FilterBar } from "./components/filter-bar";
+import { FindingChatLink } from "./components/finding-chat-link";
 import { label } from "./lib/inbox-filters";
 import { RepositoryHeader, RepositorySettingsShortcut, RepositorySummaryCard, repositoryActivityLink } from "./components/repository-header";
 import { RepositoryPulls } from "./components/repository-pulls";
@@ -393,14 +395,18 @@ export function PullDetail({ admin }: { admin: boolean }) {
     </Dialog>
     <div className="mb-6 min-w-0">
       <PageTitle className="mb-0" headingProps={{ ref: heading, tabIndex: -1 }} title={<><span className="font-normal tabular-nums text-muted-foreground">#{pr.number}</span> {pr.title}</>} titleMeta={<Status value={pr.state} />}
-        actions={can_write && pr.state === "open" && (
-          <Button aria-describedby={reviewUnavailable ? "review-unavailable" : undefined}
+        actions={<>
+          {repository.chat_settings?.enabled !== false && !pr.ignored && <Button asChild variant="outline">
+            <Link to={{ pathname: `/repositories/${repository.id}/chat`, search: "?" + new URLSearchParams({ pr: pr.id }) }}
+              state={{ inbox: inboxReturn, repository: repositoryReturn }}><MessageSquare aria-hidden="true" className="size-4" />Ask about this PR</Link>
+          </Button>}
+          {can_write && pr.state === "open" && <Button aria-describedby={reviewUnavailable ? "review-unavailable" : undefined}
             disabled={action.isPending || running || pr.ignored || !repository.enabled || repository.connection_requires_setup}
             onClick={async () => {
               const run = await action.mutateAsync({ path: `/pulls/${id}/runs`, body: {} }).catch(() => null);
               if (run) navigate(`/runs/${run.id}`, { state: { inbox: inboxReturn, repository: repositoryReturn } });
-            }}><Play aria-hidden="true" className="size-4" />Run review</Button>
-        )}
+            }}><Play aria-hidden="true" className="size-4" />Run review</Button>}
+        </>}
         footer={reviewUnavailable && <p id="review-unavailable" className="mt-3 text-xs text-muted-foreground">{reviewUnavailable}</p>}>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
           <span className="inline-flex min-w-0 items-center gap-1.5"><UserRound aria-hidden="true" className="size-3.5 shrink-0" /><span className="break-words [overflow-wrap:anywhere]">@{pr.author}</span></span>
@@ -450,7 +456,7 @@ export function PullDetail({ admin }: { admin: boolean }) {
         <TabsTrigger value="history">Run history <span className="ml-1 text-xs tabular-nums text-muted-foreground">{run_count}</span></TabsTrigger>
       </TabsList>
       <TabsContent value="overview" className="min-w-0">{tab === "overview" && <PROverview key={`${pr.id}:${pr.base_sha}:${pr.head_sha}`} pr={pr} />}</TabsContent>
-      <TabsContent value="code" className="min-w-0">{tab === "code" && <PRCode key={`${pr.id}:${pr.base_sha}:${pr.head_sha}`} prId={pr.id} repositoryId={repository.id} admin={admin} canWrite={can_write} renderFinding={(item) => <FindingPanel key={item.occurrence_id} id={item.finding_id} canWrite={can_write} snapshot={item.snapshot} headSha={item.source_sha ?? undefined} />} />}</TabsContent>
+      <TabsContent value="code" className="min-w-0">{tab === "code" && <PRCode key={`${pr.id}:${pr.base_sha}:${pr.head_sha}`} prId={pr.id} repositoryId={repository.id} admin={admin} canWrite={can_write} renderFinding={(item) => <FindingPanel key={item.occurrence_id} id={item.finding_id} repositoryId={repository.id} canWrite={can_write} snapshot={item.snapshot} headSha={item.source_sha ?? undefined} runId={item.run_id} />} />}</TabsContent>
       {["findings", "resolved", "dismissed"].map((value) => <TabsContent key={value} value={value} className="min-w-0">
         <div className="mb-4">
           <FilterBar query={search} searchResetKey={filters.searchResetKey} ordering={{ value: filters.params.get("ordering"), defaultValue: "-severity", options: findingOrderings, onChange: (value) => filters.change("ordering", [value]) }} searchLabel={resolved ? "Search resolved findings" : dismissed ? "Search dismissed findings" : "Search findings"} searchPlaceholder="Search findings…" searchInputRef={searchInput} onSearch={filters.search}
@@ -493,14 +499,26 @@ export function PullDetail({ admin }: { admin: boolean }) {
         (findingTrigger.current?.isConnected ? findingTrigger.current : searchInput.current)?.focus();
       }}>
         <SheetHeader className="shrink-0 px-6 pb-4 pt-5"><SheetTitle>Finding details</SheetTitle><SheetDescription className="sr-only">Review the evidence and its resolution history.</SheetDescription></SheetHeader>
-        {finding && <FindingPanel key={finding} id={finding} canWrite={can_write} />}
+        {finding && <FindingPanel key={finding} id={finding} repositoryId={repository.id} canWrite={can_write} />}
       </SheetContent>
     </Sheet>
   </>;
 }
 
-function FindingPanel({ id, canWrite, snapshot, headSha }: {
-  id: string; canWrite: boolean; snapshot?: Schema["OccurrenceOut"]["snapshot"]; headSha?: string;
+export function ReviewFindingSheet({ id, repositoryId, onClose }: { id: string | null; repositoryId: number; onClose: () => void }) {
+  const trigger = useRef<HTMLElement | null>(null);
+  return <Sheet open={!!id} onOpenChange={(open) => { if (!open) onClose(); }}>
+    <SheetContent className="w-full gap-0 overflow-hidden sm:max-w-2xl"
+      onOpenAutoFocus={() => { trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }}
+      onCloseAutoFocus={(event) => { event.preventDefault(); if (trigger.current?.isConnected) trigger.current.focus(); }}>
+      <SheetHeader className="shrink-0 px-6 pb-4 pt-5"><SheetTitle>Finding details</SheetTitle><SheetDescription className="sr-only">Review the evidence and its resolution history.</SheetDescription></SheetHeader>
+      {id && <FindingPanel key={id} id={id} repositoryId={repositoryId} canWrite={false} />}
+    </SheetContent>
+  </Sheet>;
+}
+
+function FindingPanel({ id, repositoryId, canWrite, snapshot, headSha, runId }: {
+  id: string; repositoryId: number; canWrite: boolean; snapshot?: Schema["OccurrenceOut"]["snapshot"]; headSha?: string; runId?: string;
 }) {
   const query = useApi<Schema["FindingDetail"]>(`/findings/${id}`, true);
   const action = useAction();
@@ -520,6 +538,11 @@ function FindingPanel({ id, canWrite, snapshot, headSha }: {
   const verifications = query.data?.verifications ?? [];
   const evidence = tab === "snapshot" && snapshot ? snapshot : f;
   const path = String(evidence?.path ?? "");
+  const useSavedFinding = Boolean(snapshot && (tab !== "evidence" || !f));
+  const contextPath = useSavedFinding ? String(snapshot?.path ?? "") : f?.path;
+  const contextRevision = useSavedFinding ? String(snapshot?.source_sha ?? headSha ?? "") : undefined;
+  const contextRun = useSavedFinding ? runId : f?.last_seen_run_id;
+  const contextAvailable = Boolean(f || snapshot) && ![401, 403, 404].includes(query.error?.status ?? 0);
   const latestVerification = verifications[0];
   const StatusIcon = f?.status === "resolved" ? CircleCheck : f?.status === "dismissed" ? CircleSlash : CircleDot;
   async function change(status: string) {
@@ -544,7 +567,12 @@ function FindingPanel({ id, canWrite, snapshot, headSha }: {
             <p className="break-words [overflow-wrap:anywhere]"><span className="text-muted-foreground">{path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : ""}</span><span className="font-medium">{path.slice(path.lastIndexOf("/") + 1)}</span></p>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2"><Status value={String(evidence.severity ?? "unknown")} />{!!evidence.category && <FindingCategory value={String(evidence.category)} />}</div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2"><Status value={String(evidence.severity ?? "unknown")} />{!!evidence.category && <FindingCategory value={String(evidence.category)} />}</div>
+          {contextAvailable && <FindingChatLink repositoryId={repositoryId}
+            finding={{ kind: "review", finding_id: id, record_id: contextRun }}
+            path={contextPath} revision={contextRevision} />}
+        </div>
       </div>}
       <div className="grid shrink-0 grid-cols-[18px_minmax(0,1fr)] items-start gap-x-3 gap-y-1 border-y bg-muted/50 px-6 py-4 sm:grid-cols-[18px_minmax(0,1fr)_auto]">
         <StatusIcon className={`mt-0.5 size-[18px] ${f?.status === "resolved" ? "text-success" : "text-muted-foreground"}`} aria-hidden="true" />
@@ -1101,7 +1129,7 @@ function RunWorkspace({ detail, user, error, tick }: { detail: Schema["RunDetail
         </SheetHeader>
         {candidateId && <ErrorNotice error={candidateQuery.error} />}
         {candidateId && !finding && candidateQuery.isPending && <div className="px-6"><Loading /></div>}
-        {findingId ? finding ? <FindingPanel key={finding.finding_id} id={finding.finding_id} canWrite={can_write} snapshot={finding.snapshot} headSha={run.head_sha} /> : <div className="px-6">{findingQuery.isPending ? <Loading /> : <ErrorNotice error={findingQuery.error} />}</div> : candidate && <AssessmentPanel key={candidate.id} candidate={candidate} headSha={run.head_sha} runId={run.id}
+        {findingId ? finding ? <FindingPanel key={finding.finding_id} id={finding.finding_id} repositoryId={detail.repository.id} canWrite={can_write} snapshot={finding.snapshot} headSha={run.head_sha} runId={run.id} /> : <div className="px-6">{findingQuery.isPending ? <Loading /> : <ErrorNotice error={findingQuery.error} />}</div> : candidate && <AssessmentPanel key={candidate.id} candidate={candidate} headSha={run.head_sha} runId={run.id}
           merged={pr.state === "merged"}
           waitingForVerification={run.stages?.assessment?.waiting_for === "verification"}
           canRetry={can_write && run.engine === "mortis" && !pr.ignored && (run.owner_id === null || run.owner_id === user.id) && ["completed", "partial"].includes(run.status) && ["published", "no_new_comments"].includes(run.publication)}

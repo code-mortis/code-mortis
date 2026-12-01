@@ -206,6 +206,10 @@
 .markdown img {
   display: none;
 }
+/* Locally drawn Mermaid diagrams are data: images, never remote content. */
+.markdown img.markdown-diagram {
+  display: block;
+}
 .tabular {
   font-variant-numeric: tabular-nums;
 }

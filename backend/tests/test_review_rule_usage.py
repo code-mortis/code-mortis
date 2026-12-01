@@ -4,6 +4,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import select, text
+from sqlalchemy.orm import load_only
 from test_review_flow import new_run
 from test_review_rules import rule, update_rules
 
@@ -25,6 +26,8 @@ from code_mortis.reviews import assessment, rule_usage, rules, service
 from code_mortis.schemas.common import StoredReviewRule
 
 STAMP = datetime(2026, 11, 22, tzinfo=UTC)
+# Older revisions lack later repository columns, so migration tests load only the settings under test.
+OLD_SCHEMA = [load_only(Repository.settings)]
 
 
 def report(*paths):
@@ -208,17 +211,17 @@ def test_migration_assigns_existing_rule_ids_without_touching_old_runs(seed, git
     try:
         command.downgrade(config, "20261120_activity_snapshots")
         with transaction() as db:
-            repo = db.get(Repository, 22)
+            repo = db.get(Repository, 22, options=OLD_SCHEMA)
             repo.settings = {**repo.settings, "review_rules": [{**draft, "rule_id": existing_id}, draft],
                              "background": "Legacy\0background"}
         command.upgrade(config, "20261122_review_rule_usage")
         with transaction() as db:
-            tracked = db.get(Repository, 22).settings["review_rules"]
+            tracked = db.get(Repository, 22, options=OLD_SCHEMA).settings["review_rules"]
             assert tracked[0]["rule_id"] == existing_id
             assert tracked[1]["rule_id"] != existing_id
         command.downgrade(config, "20261120_activity_snapshots")
         with transaction() as db:
-            assert db.get(Repository, 22).settings["review_rules"] == tracked
+            assert db.get(Repository, 22, options=OLD_SCHEMA).settings["review_rules"] == tracked
     finally:
         command.upgrade(config, "head")
     service.save_analysis(original, "test-claim", "completed", report("README.md"), [])
@@ -266,7 +269,7 @@ def test_scoped_rule_migration_preserves_ids_order_and_history_on_round_trip(see
     try:
         command.downgrade(config, "20261122_review_rule_usage")
         with transaction() as db:
-            repo = db.get(Repository, 22)
+            repo = db.get(Repository, 22, options=OLD_SCHEMA)
             repo.settings = {**repo.settings, "rules": legacy, "review_rules": stored, "background": "Keep\0me"}
             run = db.get(ReviewRun, original)
             run.config = {**run.config, "settings": {**run.config["settings"], "review_rules": [first, second]}}
@@ -275,7 +278,7 @@ def test_scoped_rule_migration_preserves_ids_order_and_history_on_round_trip(see
                                  version=tracking[0]["version"], used_at=STAMP))
         command.upgrade(config, "head")
         with transaction() as db:
-            settings = db.get(Repository, 22).settings
+            settings = db.get(Repository, 22, options=OLD_SCHEMA).settings
             assert "review_rules" not in settings and settings["rules"] == legacy and settings["background"] == "Keep\0me"
             records = rules.by_repository(db, [22])[22]
             assert [row.model_dump(mode="json") for row in records] == stored
@@ -286,7 +289,7 @@ def test_scoped_rule_migration_preserves_ids_order_and_history_on_round_trip(see
             db.get(CustomReviewRule, undated_id).definition = changed
         command.downgrade(config, "20261122_review_rule_usage")
         with transaction() as db:
-            settings = db.get(Repository, 22).settings
+            settings = db.get(Repository, 22, options=OLD_SCHEMA).settings
             assert settings["review_rules"] == [stored[0], {**changed, "rule_id": undated_id}]
             assert settings["rules"] == legacy and settings["background"] == "Keep\0me"
             use = db.get(ReviewRuleUse, (original, dated_id, "c" * 64))
@@ -301,16 +304,16 @@ def test_scoped_rule_migration_preserves_empty_settings_on_round_trip(seed, save
     try:
         command.downgrade(config, "20261122_review_rule_usage")
         with transaction() as db:
-            repo = db.get(Repository, 22)
+            repo = db.get(Repository, 22, options=OLD_SCHEMA)
             original = {**repo.settings, "review_rules": saved}
             repo.settings = original
         command.upgrade(config, "head")
         with transaction() as db:
-            assert db.get(Repository, 22).settings == original
+            assert db.get(Repository, 22, options=OLD_SCHEMA).settings == original
             assert not list(db.scalars(select(CustomReviewRule)))
         command.downgrade(config, "20261122_review_rule_usage")
         with transaction() as db:
-            assert db.get(Repository, 22).settings == original
+            assert db.get(Repository, 22, options=OLD_SCHEMA).settings == original
     finally:
         command.upgrade(config, "head")
 

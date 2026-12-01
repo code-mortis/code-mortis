@@ -325,15 +325,17 @@ test("the graph toolbar places the revision before search and the counts at the 
     json: graph({ nodes: [files[0]], edges: [], total_files: 1, total_links: 0 }),
   }));
   await page.goto(base);
-  const header = page.locator("header").filter({ has: page.getByRole("heading", { name: "Code graph", exact: true }) });
-  await expect(header.getByRole("heading", { name: "Code graph", exact: true })).toHaveCSS("font-size", "24px");
-  const filters = header.getByRole("button", { name: "Filters" });
-  const settings = header.getByRole("link", { name: "Code graph settings" });
+  // Like repository chat, the page actions sit beside the breadcrumb and the title is for screen readers only.
+  await expect(page.getByRole("heading", { name: "Code graph", exact: true, level: 1 })).toHaveClass(/sr-only/);
+  await expect(page.getByText("Explore imports across the indexed repository.")).toHaveCount(0);
+  const toolbar = page.locator("#breadcrumb-actions");
+  const filters = toolbar.getByRole("button", { name: "Filters" });
+  const settings = toolbar.getByRole("link", { name: "Code graph settings" });
   await expect(filters).toBeVisible();
   await expect(settings).toHaveAttribute("href", "/repositories/22/settings?tab=code-graph");
   const settingsBox = (await settings.boundingBox())!;
   const filtersBox = (await filters.boundingBox())!;
-  expect(settingsBox.x).toBeGreaterThan(filtersBox.x + filtersBox.width);
+  expect(filtersBox.x).toBeGreaterThan(settingsBox.x + settingsBox.width);
 
   const badge = page.getByTitle(commit);
   await expect(badge.getByText(commit.slice(0, 7), { exact: true })).toBeVisible();
@@ -352,7 +354,7 @@ test("the graph toolbar places the revision before search and the counts at the 
   const counts = page.getByText("3 files · 2 resolved imports", { exact: true });
   await expect(counts).toBeVisible();
   const countsBox = (await counts.boundingBox())!;
-  expect(countsBox.x + countsBox.width).toBeCloseTo(settingsBox.x + settingsBox.width, 0);
+  expect(countsBox.x + countsBox.width).toBeCloseTo(filtersBox.x + filtersBox.width, 0);
   await expect(footer.getByText("service.ts", { exact: true })).toBeVisible();
   const imports = footer.getByText("1 imports · 1 imported by", { exact: true });
   await expect(imports).toBeVisible();
@@ -615,9 +617,37 @@ test("access loss withholds the current graph", async ({ page }) => {
   await expect(page.locator("footer")).toHaveCount(0);
 });
 
+test("breadcrumb actions stay hidden until the graph state is known", async ({ page }) => {
+  await mockRepository(page, { admin: true });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(`**/api/v1${base}/view`, async (route) => { await held; await route.fallback(); }, { times: 1 });
+  await page.goto(base);
+  const toolbar = page.locator("#breadcrumb-actions");
+  await expect(page.locator("h1#repository-code-graph-title")).toBeAttached();
+  await expect(toolbar.getByRole("link", { name: "Code graph settings" })).toHaveCount(0);
+  release();
+  await expect(toolbar.getByRole("button", { name: "Filters" })).toBeVisible();
+  await expect(toolbar.getByRole("link", { name: "Code graph settings" })).toBeVisible();
+});
+
 test("disabled graphs show a readable empty state", async ({ page }) => {
   await mockRepository(page, { disabled: true });
   await page.goto(base);
   await expect(page.getByRole("heading", { name: "Code graph is off" })).toBeVisible();
+  await expect(page.getByRole("list", { name: "Code graph features" })).toBeVisible();
   await expect(canvas(page)).toHaveCount(0);
+});
+
+test("disabled graphs tell members who can turn them on and link admins to settings", async ({ page }) => {
+  await mockRepository(page, { disabled: true });
+  await page.goto(base);
+  await expect(page.getByText("An administrator has turned off code graph for this repository.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open code graph settings" })).toHaveCount(0);
+  await mockRepository(page, { disabled: true, admin: true });
+  await page.reload();
+  await expect(page.getByRole("link", { name: "Open code graph settings" })).toHaveAttribute("href", "/repositories/22/settings?tab=code-graph");
+  // The off state replaces the header, so only one settings path is shown.
+  await expect(page.getByRole("link", { name: "Code graph settings", exact: true })).toHaveCount(0);
+  await expect(page.getByText("Explore imports across the indexed repository.")).toHaveCount(0);
 });

@@ -43,9 +43,32 @@ const repo = {
     concurrency: 2,
     rules: null,
   },
+  // The API returns the chat defaults for a repository without saved chat limits.
+  chat_settings: { enabled: true, model: "", token_budget: 1000000, timeout_seconds: 1800, max_active_turns: 5,
+    max_question_chars: 50000, max_history_turns: 20, max_evidence_bytes: 600000 },
   open_prs: 2,
   has_running_review: false,
 };
+
+test("chat settings save the connection, model and independent limits", async ({ page }) => {
+  const requests = await mock(page);
+  await page.goto("/repositories/22/settings?tab=chat");
+  const chat = page.getByRole("region", { name: "Repository chat", exact: true });
+  const toggle = chat.getByRole("switch", { name: "Enable repository chat" });
+  await expect(toggle).toBeChecked();
+  await expect(chat.getByRole("spinbutton", { name: "Question length (characters)" })).toHaveValue("50000");
+  await expect(chat.getByRole("checkbox", { name: "Unlimited question length (characters)" })).not.toBeChecked();
+  await expect(chat.getByRole("checkbox", { name: "Unlimited source files" })).toBeChecked();
+  await chooseOption(page, chat.getByRole("combobox", { name: "Default connection" }), "Team reviews");
+  await chooseOption(page, chat.getByRole("combobox", { name: "Default model" }), "next-model");
+  await chat.getByRole("checkbox", { name: "Unlimited output tokens per call" }).uncheck();
+  await chat.getByRole("spinbutton", { name: "Output tokens per call" }).fill("12000");
+  await toggle.click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.poll(() => requests.find((r) => r.path === "/repositories/22" && r.method === "PUT")?.body).toMatchObject({
+    chat_settings: { enabled: false, connection_id: "connection", model: "next-model", max_output_tokens: 12000 },
+  });
+});
 
 test("code graph stays opt-in and saves with the existing repository draft", async ({ page }) => {
   const requests = await mock(page);
@@ -981,7 +1004,7 @@ test("home has only Inbox while organization and repository pickers open scoped 
   await expect(page).toHaveURL("/repositories/23/overview");
   await openNavigation(page);
   const nav = page.getByRole("navigation", { name: "Repository sections" });
-  await expect(nav.getByRole("link")).toHaveText(["Overview", "Analytics", "Pull requests", "Custom rules", "Security", "Code graph", "Repository settings"]);
+  await expect(nav.getByRole("link")).toHaveText(["Overview", "Analytics", "Pull requests", "Custom rules", "Security", "Code graph", "Repository chat", "Repository settings"]);
   await expect(nav.getByRole("link", { name: "Overview", exact: true })).toHaveAttribute("aria-current", "page");
   await nav.getByRole("link", { name: "Pull requests", exact: true }).click();
   await expect(page).toHaveURL(/\/repositories\/23\?state=open$/);
@@ -1667,7 +1690,10 @@ test("repository configuration keeps drafts and stays on the selected section af
   await page.screenshot({ path: `../.impeccable/review/repository-settings-context-${info.project.name}.png`, fullPage: true });
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page).toHaveURL(/repositories\/22\/settings\?q=retry&state=all&active_pages=2&tab=context$/);
-  await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Repository settings saved." })).toBeVisible();
+  const saved = page.locator("[data-sonner-toast]").filter({ hasText: "Repository settings saved." });
+  await expect(saved).toBeVisible();
+  await expect(saved).toHaveAttribute("data-y-position", "bottom");
+  await expect(saved).toHaveAttribute("data-x-position", "right");
   await noOverflow(page);
   await page.screenshot({ path: `../.impeccable/review/repository-save-toast-${info.project.name}.png` });
   expect(requests.find((request) => request.path === "/repositories/22")?.body).toMatchObject({
@@ -2686,7 +2712,7 @@ test("repository configuration sections retain navigation and fit both themes", 
   await expect(repository).toHaveAttribute("href", "/repositories/22?q=148&state=all");
   await closeNavigation(page);
   const sections = page.getByRole("navigation", { name: "Repository settings sections" });
-  const names = ["Pull request reviews", "Security scans", "AI defaults", "Project context", "Code graph"];
+  const names = ["Pull request reviews", "Security scans", "Chat", "AI defaults", "Project context", "Code graph"];
   await expect(sections.getByRole("link")).toHaveText(names);
   for (const theme of ["light", "dark"]) {
     const toggle = page.getByRole("button", { name: `Switch to ${theme} mode` });
@@ -6011,7 +6037,11 @@ test("original proposal Markdown filters unsafe link protocols before rendering 
   const sheet = page.getByRole("dialog", { name: "Assessment details" });
   await sheet.locator("summary", { hasText: "Original proposal" }).click();
   const markdown = sheet.locator(".markdown");
-  for (const [name] of unsafe) await expect(markdown.getByRole("link", { name, exact: true })).toHaveAttribute("href", "");
+  for (const [name] of unsafe) {
+    // Unsafe protocols render as plain text, not as anchors.
+    await expect(markdown.getByRole("link", { name, exact: true })).toHaveCount(0);
+    await expect(markdown.getByText(name, { exact: true })).toBeVisible();
+  }
   for (const [name, href] of safe) await expect(markdown.getByRole("link", { name, exact: true })).toHaveAttribute("href", href);
   await expect(markdown.locator("img, script")).toHaveCount(0);
 });

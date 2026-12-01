@@ -270,12 +270,14 @@ def test_unknown_usage_and_expired_claims_cannot_reset_budget_or_repeat_automati
         db.get(AnalysisAttempt, lease.attempt_id).lease_until = now() - timedelta(seconds=1)
         db.get(Job, "analysis-job").attempts = 2
     assert not analysis.finish_task(lease, result={"late": True}, usage_tokens=0)
+    assert not analysis.finish_task(lease, usage_tokens=0, error_code="timeout")
     assert analysis.claim_task(tasks["a"], "analysis-job", 2, input_tokens=10, output_tokens=30) is None
     assert not analysis.retry_task(tasks["a"], "analysis-job", 2)
     assert analysis.retry_task(tasks["a"], "analysis-job", 2, acknowledge_unknown=True)
     next_lease = analysis.claim_task(tasks["a"], "analysis-job", 2, input_tokens=10, output_tokens=30)
     assert next_lease and next_lease.number == 2
     assert not analysis.finish_task(lease, result={"late": True}, usage_tokens=0)
+    assert not analysis.finish_task(lease, usage_tokens=0, error_code="timeout")
     assert analysis.finish_task(next_lease, usage_tokens=None, error_code="response_lost")
     assert analysis.claim_task(tasks["b"], "analysis-job", 2, input_tokens=10, output_tokens=30) is None
     with transaction() as db:

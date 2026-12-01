@@ -1,7 +1,9 @@
 import { isValidElement, useId, useState, type ComponentProps, type ReactNode } from "react";
+import { MermaidDiagram, mermaidStart } from "./mermaid-diagram";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { AlertCircle, ArrowUpRight, ChevronDown, Copy, LoaderCircle, TriangleAlert } from "lucide-react";
+import { Link } from "react-router-dom";
+import { AlertCircle, ArrowUpRight, ChevronDown, Copy, LoaderCircle, Settings2, TriangleAlert, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Badge, badgeRadius } from "./ui/badge";
 import { Label } from "./ui/label";
@@ -104,6 +106,32 @@ export function TechnicalDetails({ error, name, compact = false }: { error: stri
 export function Loading() {
   return null;
 }
+export function FeatureOff({ id, name, icon: Icon, title, description, settings, features }: {
+  id: string;
+  name: string;
+  icon: LucideIcon;
+  title: string;
+  description: string;
+  settings?: { label: string; to: string };
+  features: { label: string; icon: LucideIcon }[];
+}) {
+  return <section aria-labelledby={id} className="mx-auto flex min-h-[max(24rem,calc(100dvh-14rem))] max-w-xl flex-col items-center justify-center pb-[10vh] text-center">
+    <span className="flex size-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
+      <Icon aria-hidden="true" className="size-5" />
+    </span>
+    <h2 id={id} className="mt-5 text-2xl font-semibold tracking-tight">{title}</h2>
+    <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{description}</p>
+    {settings && <Button asChild className="mt-6">
+      <Link to={settings.to}><Settings2 aria-hidden="true" />{settings.label}</Link>
+    </Button>}
+    <ul aria-label={`${name} features`} className="mt-10 flex flex-wrap justify-center gap-2">
+      {features.map(({ label, icon: FeatureIcon }) => <li key={label} className="inline-flex items-center gap-2 rounded-full bg-muted/50 px-3.5 py-2 text-sm text-muted-foreground">
+        <FeatureIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />{label}
+      </li>)}
+    </ul>
+  </section>;
+}
+
 export function Empty({
   title,
   children,
@@ -186,9 +214,16 @@ export function Field({
     </div>
   );
 }
-export function Markdown({ children, gfm = false }: { children: string; gfm?: boolean }) {
+export function Markdown({ children, gfm = false, links = true, citations, className, diagrams = true }: {
+  children: string;
+  diagrams?: boolean;
+  gfm?: boolean;
+  links?: boolean;
+  citations?: ReadonlyMap<string, string>;
+  className?: string;
+}) {
   return (
-    <div className="markdown text-sm">
+    <div className={cn("markdown text-sm", className)}>
       <ReactMarkdown
         skipHtml
         remarkPlugins={gfm ? [remarkGfm] : []}
@@ -198,13 +233,19 @@ export function Markdown({ children, gfm = false }: { children: string; gfm?: bo
           pre: ({ children }) => {
             if (!isValidElement<{ children?: ReactNode; className?: string }>(children)) return <pre>{children}</pre>;
             const language = children.props.className?.match(/\blanguage-([\w+-]+)/)?.[1];
-            return <Code language={language}>{String(children.props.children ?? "")}</Code>;
+            const text = String(children.props.children ?? "");
+            if (diagrams && (language === "mermaid" || (!language && mermaidStart.test(text)))) return <MermaidDiagram source={text} />;
+            return <Code language={language}>{text}</Code>;
           },
-          a: ({ href, children }) => (
-            href ? <a href={href} target="_blank" rel="noreferrer">
-              {children}
-            </a> : <>{children}</>
-          ),
+          a: ({ href, children }) => {
+            const citation = href ? citations?.get(href) : undefined;
+            if (citation) {
+              const className = "inline-flex rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[0.7rem] text-primary no-underline! hover:bg-accent";
+              return citation.startsWith("https://github.com/") ? <a href={citation} target="_blank" rel="noreferrer" className={className}>{children}</a>
+                : <Link to={citation} className={className}>{children}</Link>;
+            }
+            return links && href ? <a href={href} target="_blank" rel="noreferrer">{children}</a> : <>{children}</>;
+          },
         }}
       >
         {children}

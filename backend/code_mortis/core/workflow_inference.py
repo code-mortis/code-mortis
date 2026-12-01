@@ -3,7 +3,9 @@
 import asyncio
 import copy
 import json
+import re
 import time
+from collections.abc import Callable
 from datetime import timedelta
 
 from sqlalchemy import select
@@ -66,9 +68,31 @@ def output_token_policy(job_id, config=None):
         return analysis.output_token_policy(plan.snapshot) if plan else analysis.configured_output_policy(config or {})
 
 
+def chat_finding_scope(config, task_key, context):
+    if task_key not in {"answer", "correct-answer"}:
+        return {}
+    scope = config.get("finding_scope")
+    ref = config.get("resolved_finding")
+    if scope is None and ref is None and context.get("finding_context") is None:
+        return {}
+    if (not isinstance(scope, dict) or not ref or context.get("finding_context") != ref
+            or scope.get("revision") != context.get("revision")):
+        raise ValueError("The answer must use the selected finding and its recorded commit")
+    revisions = scope.get("revisions")
+    if (not isinstance(revisions, list) or not 1 <= len(revisions) <= 2
+            or revisions != context.get("evidence_revisions") or scope.get("revision") not in revisions
+            or any(not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{40}", sha) for sha in revisions)):
+        raise ValueError("The finding comparison must use the saved commits")
+    if any(item.get("revision") not in revisions for item in context.get("evidence", {}).values()
+           if isinstance(item, dict) and item.get("kind") in {"code", "graph"}):
+        raise ValueError("Finding source must belong to one of the selected commits")
+    return {"finding": ref, "finding_revision": scope["revision"], "evidence_revisions": revisions}
+
+
 def execute(connection, credentials, context, *, instructions, schema, validator, claim, stage, task_key,
             run_id=None, scan_id=None, repository_id=None, revisions=None, stopped=lambda: False,
-            authorize=None, effort="medium", token_budget=None, timeout=None, budget_demand=None, scan_phase=None):
+            authorize=None, effort="medium", token_budget=None, timeout=None, budget_demand=None, scan_phase=None,
+            on_text: Callable[[str], None] | None = None):
     from code_mortis.reviews import context as review_context
     from code_mortis.reviews.service import authorize_connection, execution_identity, target_matches
 
@@ -77,6 +101,8 @@ def execute(connection, credentials, context, *, instructions, schema, validator
         job_attempt = int(attempt)
     except (AttributeError, ValueError) as exc:
         raise ValueError("A structured workflow requires a durable job claim") from exc
+    if on_text is not None and stage != "chat":
+        raise ValueError("Live text is available only for repository chat")
     if token_budget is not None and (type(token_budget) is not int or token_budget < 0):
         raise ValueError("The remaining token allowance must be nonnegative or unlimited")
     if timeout is not None and (type(timeout) not in {int, float} or not 0 < timeout < float("inf")):
@@ -125,6 +151,14 @@ def execute(connection, credentials, context, *, instructions, schema, validator
             config, actor_id, trigger = scan.config, scan.actor_id, "manual"
             repo = db.get(Repository, scan.repository_id)
             target = {"head": scan.head_sha}
+        elif job.kind == "repository_chat" and not run_id and not scan_id:
+            config = job.payload
+            if (stage != "chat" or config["repository_id"] != repository_id
+                    or revisions != {"head": config["head"]}):
+                raise ValueError("Chat evidence must match the pinned repository revision")
+            chat_finding_scope(config, task_key, supplied)
+            repo = db.get(Repository, repository_id)
+            actor_id, trigger, target = config["actor_id"], "manual", revisions
         elif job.kind == "generate_background" and not run_id and not scan_id:
             config = job.payload
             mode, source_sha = config.get("mode"), config.get("source_sha")
@@ -169,15 +203,23 @@ def execute(connection, credentials, context, *, instructions, schema, validator
 
     def fresh_authority():
         check_local()
-        if authorize:
+        if authorize and stage != "chat":
             authorize()
         with transaction() as db:
             job, run, scan, repo, actor_id, trigger, config, target = owner(db)
             actor = db.get(User, actor_id) if actor_id else None
-            if actor:
+            if actor and job.kind == "repository_chat":
+                remote = github.authorize_repo(db, actor, repo.full_name, fresh=True)
+                if type(remote.get("id")) is not int or remote["id"] != repo.id:
+                    raise ReviewStopped("GitHub repository identity changed")
+            elif actor:
                 github.authorize_repo(db, actor, repo.full_name, write=True)
             token = github.installation_token(db, repo.installation_id) if run else None
             pr = db.get(PullRequest, run.pr_id) if run else None
+        if job.kind == "repository_chat":
+            check_local()
+            if authorize:
+                authorize()
         if run:
             remote = github.request("GET", f"/repos/{repo.full_name}/pulls/{pr.number}", token)
             if not target_matches(run, remote["head"]["sha"], remote["base"]["sha"], remote["state"]):
@@ -210,7 +252,7 @@ def execute(connection, credentials, context, *, instructions, schema, validator
                 start = now() if stage == "summary" else run.started_at
                 policy = file_policy.policy(options)
             else:
-                budgets, duration, start = {"summary": options.get("token_budget")}, options.get("timeout_seconds"), now()
+                budgets, duration, start = {stage: options.get("token_budget")}, options.get("timeout_seconds"), now()
                 policy = config.get("file_policy", file_policy.policy({}))
             if stage not in budgets:
                 raise ValueError("The stage is not supported by this workflow")
@@ -232,10 +274,11 @@ def execute(connection, credentials, context, *, instructions, schema, validator
                 or {key: value for key, value in plan.snapshot["settings"].items()
                     if key not in {"workflow_contract", "max_evidence_rounds"}} != config.get("settings", config.get("limits", {}))):
             raise ValueError("The existing workflow plan has a different owner or immutable source")
-        output_cap = options.get("max_output_tokens") if scan else None
+        output_cap = options.get("max_output_tokens") if scan or job.kind == "repository_chat" else None
         request = request.model_copy(update={"max_output_tokens": output_cap or analysis.output_token_limit(token_policy)})
         spec = TaskSpec(key=key, stage=stage, input_hash=llm.input_fingerprint(request),
                         scope=[{"identity": analysis.fingerprint(task_key), "context": analysis.fingerprint(supplied),
+                                **(chat_finding_scope(config, task_key, supplied) if stage == "chat" else {}),
                                 **({"budget_stage": budget_stage} if budget_stage else {})}])
         task = analysis.workflow_task(db, plan.id, job_attempt, spec)
         plan_id, task_id = plan.id, task.id
@@ -291,6 +334,7 @@ def execute(connection, credentials, context, *, instructions, schema, validator
                         authorize=fresh_authority, authorize_admission=check_local, validate_result=validate, stopped=stopped,
                         timeout=max(0, dispatch_deadline - time.monotonic()) if dispatch_deadline is not None else None,
                         **({"token_allowance": token_budget} if workflow_budget else {}),
+                        **({"on_text": on_text} if on_text is not None else {}),
                         **({"budget_demand": budget_demand} if budget_demand is not None
                            and budget_schedule == analysis.ROLLING_BUDGET else {}))
                     if response is not None:

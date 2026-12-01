@@ -839,7 +839,8 @@ test("idle Code does not poll hidden findings and keeps periodic calls bounded",
   await page.clock.runFor(61000);
   const periodic = calls.slice(start);
   expect(periodic.filter((call) => call.path.endsWith("/findings"))).toHaveLength(0);
-  expect(periodic.length).toBeLessThanOrEqual(6);
+  // Two 30 s refreshes of workspace, activity and PR, plus the 60 s sidebar repository refresh.
+  expect(periodic.length).toBeLessThanOrEqual(7);
 });
 
 test("Code on a closed PR refreshes the sidebar while a review is running", async ({ page, isMobile }) => {

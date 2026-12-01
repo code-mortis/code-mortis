@@ -8,7 +8,7 @@ from pydantic import TypeAdapter
 from code_mortis.api.dependencies import pr_access
 from code_mortis.code_graph import retrieval, service, store
 from code_mortis.core.db import transaction
-from code_mortis.core.security import saved_credential_redactor, unseal
+from code_mortis.core.security import credential_prefix_end, saved_credential_redactor, unseal
 from code_mortis.integrations import comparison as github_comparison
 from code_mortis.models import CodeGraphRepository, PullRequest
 from code_mortis.schemas.code_graph import GitSha
@@ -63,6 +63,7 @@ def source_redactor(db, user, repo):
             if token:
                 text = text.replace(token, "[redacted]")
         return redact(text)
+    mask.preview_end = lambda text: min(redact.preview_end(text), credential_prefix_end(text, tokens))
     return mask
 
 

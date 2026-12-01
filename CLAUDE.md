@@ -19,10 +19,11 @@ Follow AGENTS.md. When the maintainer planning documents are available, use
 Verify the owning source. Mortis Engine uses shared API connections. OCR and subscriptions are historical.
 Preserve saved results and distinguish personal adoption from experimental acceptance.
 
-In the primary chat, coordinate substantial development through the project agents.
-Handle small, self-contained changes directly. Use explorer only when mapping is needed.
-Give implementer the required behavior, acceptance criteria, owned files/modules and
-relevant constraints. Include caller, contract, migration and regression-test changes.
+In the primary chat, implement changes directly by default; it keeps the plan's context.
+Use explorer only when mapping is needed. Use implementer only for independent work that
+can run in parallel, preferably in its own worktree. Give it the required behavior,
+acceptance criteria, owned files/modules and relevant constraints. Include caller,
+contract, migration and regression-test changes.
 Keep one writer per file; do not edit files while another agent owns them. A worktree
 does not isolate shared databases, Redis, ports or services.
 
