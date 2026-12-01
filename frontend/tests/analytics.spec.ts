@@ -113,11 +113,11 @@ test("repository Overview shows daily activity before opening Analytics", async 
   await expect(results.getByRole("listitem")).toHaveCount(3);
   expect((await results.boundingBox())!.y).toBeGreaterThan(chartBox!.y + chartBox!.height);
   const resultLinks = results.getByRole("link");
-  await expect(resultLinks.nth(0)).toHaveAccessibleName(/Review completed.*PR #148.*Add repository context/);
+  await expect(resultLinks.nth(0)).toHaveAccessibleName(/PR #148.*Add repository context.*Review completed/);
   await expect(resultLinks.nth(0)).toHaveAttribute("href", "/runs/review-22");
-  await expect(resultLinks.nth(1)).toHaveAccessibleName(/Partial security scan.*main/);
+  await expect(resultLinks.nth(1)).toHaveAccessibleName(/main.*Partial security scan/);
   await expect(resultLinks.nth(1)).toHaveAttribute("href", "/security/scans/scan-22");
-  await expect(resultLinks.nth(2)).toHaveAccessibleName(/Fix verified.*Restrict access to archived records/);
+  await expect(resultLinks.nth(2)).toHaveAccessibleName(/Restrict access to archived records.*Fix verified/);
   await expect(resultLinks.nth(2)).toHaveAttribute("href", "/security/scans/scan-21?tab=resolved&finding=verified-fix");
   await expect(resultLinks.nth(2).locator("time")).toHaveAttribute("datetime", recentResults[2].at);
   await expect(resultLinks.nth(2).locator("time")).toHaveText(/\b2025\b/);
