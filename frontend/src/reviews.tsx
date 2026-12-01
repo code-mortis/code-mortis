@@ -436,12 +436,12 @@ export function PullDetail({ admin }: { admin: boolean }) {
           <Status value={pr.state} />
         </div>
         <PageActions>
-          {repository.chat_settings?.enabled !== false && !pr.ignored && <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
+          {repository.chat_settings?.enabled !== false && !pr.ignored && <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
             <Link to={{ pathname: `/repositories/${repository.id}/chat`, search: "?" + new URLSearchParams({ pr: pr.id }) }}
-              state={{ inbox: inboxReturn, repository: repositoryReturn }} aria-label="Ask about this PR" title="Ask about this PR"><MessageSquare aria-hidden="true" /></Link>
+              state={{ inbox: inboxReturn, repository: repositoryReturn }}><MessageSquare aria-hidden="true" />Ask about this PR</Link>
           </Button>}
-          <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
-            <a href={pr.url} target="_blank" rel="noreferrer" aria-label="View on GitHub" title="View on GitHub"><ExternalLinkIcon aria-hidden="true" /></a>
+          <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
+            <a href={pr.url} target="_blank" rel="noreferrer"><ExternalLinkIcon aria-hidden="true" />View on GitHub</a>
           </Button>
           {can_write && pr.state === "open" && <Button size="sm" aria-describedby={reviewUnavailable ? "review-unavailable" : undefined} className={toolbarAction}
             disabled={action.isPending || running || pr.ignored || !repository.enabled || repository.connection_requires_setup}
@@ -1065,8 +1065,8 @@ function RunWorkspace({ detail, user, error, tick }: { detail: Schema["RunDetail
             {titleBadges}
           </div>
           <PageActions>
-            <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
-              <Link to={`/pulls/${pr.id}`} state={returnState} aria-label={`Open pull request #${pr.number}`} title={`Open pull request #${pr.number}`}><GitPullRequest aria-hidden="true" /></Link>
+            <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
+              <Link to={`/pulls/${pr.id}`} state={returnState}><GitPullRequest aria-hidden="true" />Open PR #{pr.number}</Link>
             </Button>
             {can_write && !pr.ignored && <>
               {run.engine === "mortis" && run.status === "blocked" && (run.owner_id == null || run.owner_id === user.id) && <Button size="sm" className={toolbarAction} disabled={action.isPending} onClick={() => action.mutate({ path: `/runs/${run.id}/retry` })}>

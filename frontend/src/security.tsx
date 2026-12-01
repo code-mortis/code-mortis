@@ -579,10 +579,10 @@ export function SecurityScan({ user }: { user: User }) {
           </SecurityBadge>}
         </div>
           <PageActions>
-            <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
-              <Link to={`/security/repositories/${repo.id}`} aria-label="Repository security" title="Repository security"><Shield aria-hidden="true" /></Link>
+            <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
+              <Link to={`/security/repositories/${repo.id}`}><Shield aria-hidden="true" />Repository security</Link>
             </Button>
-            <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="pointer-coarse:size-11" disabled={!Object.keys(report).length} aria-label="Download report" title="Download report"><Download aria-hidden="true" /></Button></DropdownMenuTrigger>
+            <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="sm" className="pointer-coarse:h-11" disabled={!Object.keys(report).length}><Download aria-hidden="true" />Download report<ChevronDown aria-hidden="true" className="size-3.5" /></Button></DropdownMenuTrigger>
               <DropdownMenuContent align="end">{(["markdown", "json"] as const).map((format) => <DropdownMenuItem asChild key={format}><a href={`/api/v1/security/scans/${scan.id}/report?format=${format}`} download>Download {format === "json" ? "JSON" : "Markdown"}</a></DropdownMenuItem>)}</DropdownMenuContent>
             </DropdownMenu>
             {canWrite && active(scan.status) && <Button variant="outline" size="sm" className={toolbarAction} disabled={action.isPending} onClick={() => action.mutate({ path: `/security/scans/${scan.id}/cancel` })}>

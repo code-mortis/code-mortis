@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { ApiError, type Repository, type Schema } from "../api";
 import { backgroundFinished, isBackgroundConnectionError, savedBackgroundInputs, useBackgroundStatus, useStartBackground, type BackgroundHandoff } from "../hooks/use-background-generation";
 import { ErrorNotice, Markdown, PageTitle } from "./common";
-import { RepositoryContext } from "./page-header";
+import { panel, RepositoryContext } from "./page-header";
 import { useContextGenerationGuard } from "./context-generation-guard";
 import { activityQueryKey, useActivityRead } from "../hooks/use-activity-read";
 import { Button } from "./ui/button";
@@ -161,7 +161,7 @@ function GenerateRepositorySummary({ repository }: { repository: Repository }) {
           <ErrorNotice error={error} />
         </> : <>
           <ErrorNotice error={error} />
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-dashed p-5">
+          <div className={`${panel} flex flex-wrap items-center justify-between gap-4 rounded-xl px-5 py-4`}>
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-foreground">No repository summary yet</h2>
               <p className="mt-1 text-sm leading-relaxed text-muted-foreground">Give readers a quick overview of what this repository does.</p>
