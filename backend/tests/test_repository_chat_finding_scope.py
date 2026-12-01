@@ -39,7 +39,7 @@ def test_replaying_a_chat_message_keeps_the_requested_finding(seed, github_stub,
     assert client.get(path).json()["turns"][0]["finding"] == finding
 
 
-@pytest.mark.parametrize("change", ["finding", "observation", "branch", "source"])
+@pytest.mark.parametrize("change", ["finding", "observation", "branch", "source", "revision"])
 def test_finding_task_refuses_substituted_evidence(change):
     recorded, branch, unrelated = ("f" * 40, "b" * 40, "c" * 40)
     finding = {"kind": "scan", "finding_id": "finding-1", "record_id": "scan-2"}
@@ -54,6 +54,8 @@ def test_finding_task_refuses_substituted_evidence(change):
         data["revision"] = unrelated
     elif change == "branch":
         data["evidence_revisions"] = [recorded, unrelated]
+    elif change == "revision":
+        del job["finding_scope"]["revision"], data["revision"]
     else:
         data["evidence"]["source-2"]["revision"] = unrelated
     with pytest.raises(ValueError):

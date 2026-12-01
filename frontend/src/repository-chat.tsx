@@ -224,6 +224,11 @@ function ModelPicker({ repositoryId, value, disabled, onChange }: {
   </Combobox>;
 }
 
+// Matches the backend pull_request_id pattern, so the id stays one safe path segment.
+function pullId(value: string | null) {
+  return value !== null && /^[A-Za-z0-9_-]{1,36}$/.test(value);
+}
+
 function chatUuid(value: string | null) {
   return value && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value) ? value.toLowerCase() : null;
 }
@@ -514,7 +519,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   const linkedFinding = !selected ? findingFromQuery(params) : null;
   // A new chat takes its pull request or branch from the URL; a saved chat keeps its own.
   const requestedScope: ChatScope = selected || linkedFinding ? {}
-    : params.get("pr") ? { pr: params.get("pr")! } : params.get("branch") ? { branch: params.get("branch")! } : {};
+    : pullId(params.get("pr")) ? { pr: params.get("pr")! } : params.get("branch") ? { branch: params.get("branch")! } : {};
   const invalidFinding = !linkedFinding
     && ["finding_type", "finding_id", "record_id"].some((key) => params.has(key));
   const cache = useQueryClient();

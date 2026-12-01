@@ -80,7 +80,7 @@ def chat_finding_scope(config, task_key, context):
         raise ValueError("The answer must use the selected finding and its recorded commit")
     revisions = scope.get("revisions")
     if (not isinstance(revisions, list) or not 1 <= len(revisions) <= 2
-            or revisions != context.get("evidence_revisions") or scope["revision"] not in revisions
+            or revisions != context.get("evidence_revisions") or scope.get("revision") not in revisions
             or any(not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{40}", sha) for sha in revisions)):
         raise ValueError("The finding comparison must use the saved commits")
     if any(item.get("revision") not in revisions for item in context.get("evidence", {}).values()

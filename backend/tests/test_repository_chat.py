@@ -1041,6 +1041,8 @@ def test_branch_chat_compares_the_branch_head_with_the_default_head(chat_api, cl
             return [{"name": "main"}, {"name": "fix/retries"}, {"name": "-bad"}, {"name": "leak-hunter2"}, {}]
         if url.endswith("/branches/fix%2Fretries"):
             return {"commit": {"sha": BRANCH_SHA}}
+        if url.endswith("/branches/odd"):
+            return {"commit": "not-an-object"}
         raise github.GitHubError(404, "Not Found")
 
     monkeypatch.setattr(github, "request", request)
@@ -1053,6 +1055,7 @@ def test_branch_chat_compares_the_branch_head_with_the_default_head(chat_api, cl
     assert client.post(path + "/turns", json={**branch_body, "branch": "main"}).status_code == 422
     assert client.post(path + "/turns", json={**branch_body, "branch": "gone"}).status_code == 404
     assert client.post(path + "/turns", json={**branch_body, "branch": "-x"}).status_code == 422
+    assert client.post(path + "/turns", json={**branch_body, "branch": "odd"}).status_code == 422
     submit(client, path, {**branch_body, "branch": "fix/retries"})
     with transaction() as db:
         chat = db.get(RepositoryChat, path.rsplit("/", 1)[-1])

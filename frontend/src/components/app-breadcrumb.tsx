@@ -77,8 +77,8 @@ export function AppBreadcrumb({ admin }: { admin: boolean }) {
       if (pull) crumbs.push({ label: `#${pull.number}`, to: `/pulls/${pull.id}`, state: returnState });
       if (path.startsWith("/runs/")) crumbs.push({ label: "Review run", to: path });
     }
-  } else if (path === "/repositories" || pullListRoute || repositorySettingsRoute || customRulesRoute || overviewRoute || analyticsRoute || codeGraphRoute || chatRoute || graphFileRoute) {
-    crumbs.push({ label: analyticsRoute ? "Analytics" : overviewRoute ? "Overview" : chatRoute ? "Repository chat" : "Repositories", to: path });
+  } else if (path === "/repositories" || pullListRoute || repositorySettingsRoute || customRulesRoute || overviewRoute || analyticsRoute || codeGraphRoute || chatRoute || artifactsRoute || graphFileRoute) {
+    crumbs.push({ label: analyticsRoute ? "Analytics" : overviewRoute ? "Overview" : chatRoute ? "Repository chat" : artifactsRoute ? "Artifacts" : "Repositories", to: path });
   } else if (organizationRoute) {
     crumbs.push({ label: organizationRoute.params.owner ?? "Repositories", to: path });
   } else if (detailPath) {
