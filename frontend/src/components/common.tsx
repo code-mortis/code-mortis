@@ -150,6 +150,7 @@ export function Empty({
 }
 export function PageTitle({
   title,
+  context,
   titleMeta,
   headingProps,
   children,
@@ -158,6 +159,7 @@ export function PageTitle({
   className,
 }: {
   title: ReactNode;
+  context?: ReactNode;
   titleMeta?: ReactNode;
   headingProps?: ComponentProps<"h1">;
   children?: ReactNode;
@@ -167,10 +169,11 @@ export function PageTitle({
 }) {
   return (
     <header data-slot="page-title" className={cn("mb-6 min-w-0", className)}>
+      {context && <div className="mb-2">{context}</div>}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 flex-1 basis-72">
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <h1 {...headingProps} className={cn("min-w-0 break-words text-2xl font-semibold tracking-tight [overflow-wrap:anywhere]", headingProps?.className)}>{title}</h1>
+            <h1 {...headingProps} className={cn("min-w-0 break-words text-2xl font-semibold tracking-tight [overflow-wrap:anywhere] sm:text-3xl", headingProps?.className)}>{title}</h1>
             {titleMeta}
           </div>
           {children && (

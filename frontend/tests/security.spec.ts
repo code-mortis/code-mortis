@@ -1140,8 +1140,7 @@ for (const status of ["queued", "running", "blocked", "completed", "partial", "f
     const writes = await mock(page, { latestStatus: status, running: status === "running" });
     await page.goto("/security/repositories/22");
     const latest = page.getByRole("region", { name: "Latest security scan", exact: true });
-    await expect(latest.getByText("Scan status", { exact: true })).toBeVisible();
-    await expect(latest.getByRole("definition")).toHaveText(new RegExp(`^${status}$`, "i"));
+    await expect(latest.getByLabel("Scan status", { exact: true })).toHaveText(new RegExp(`^${status}$`, "i"));
     const inspect = latest.getByRole("link", { name: "Inspect scan", exact: true });
     await expect(inspect).toHaveAttribute("href", "/security/scans/scan");
     const run = page.getByRole("button", { name: "Run scan", exact: true });
@@ -1171,7 +1170,7 @@ for (const head of ["b".repeat(40), null]) test(`repository freshness shows the 
   const freshness = summary.getByRole("region", { name: "Freshness check", exact: true });
   await expect(summary.getByRole("region")).toHaveCount(3);
   await expect(latest.locator("time")).toHaveAttribute("datetime", at);
-  await expect(latest.getByRole("definition")).toHaveCSS("font-size", "12px");
+  await expect(latest.locator("time")).toHaveCSS("font-size", "12px");
   await expect(latest.locator("code")).toHaveCount(0);
   await expect(latest.getByRole("heading").locator("..").getByRole("link", { name: "Inspect scan" })).toBeVisible();
   await expect(freshness.locator("time")).toHaveAttribute("datetime", at);
@@ -1182,8 +1181,8 @@ for (const head of ["b".repeat(40), null]) test(`repository freshness shows the 
     await expect(freshness.locator("code")).toHaveText("bbbbbbb");
     await expect(freshness.locator("code")).toHaveAttribute("title", head);
     await expect(freshness.locator("code")).toHaveCSS("font-size", "12px");
-    // One status line: each group keeps its time after its details.
-    for (const card of [grade, freshness, latest]) {
+    // Each status cell keeps its time after its details.
+    for (const card of [grade, freshness]) {
       const [timestamp, value] = await Promise.all([card.locator("time").boundingBox(), card.getByRole("definition").boundingBox()]);
       expect(timestamp!.x > value!.x + value!.width || timestamp!.y > value!.y).toBe(true);
     }
@@ -1200,7 +1199,7 @@ test("repository without a scan keeps three status groups and omits the inspecti
   await expect(page.getByRole("link", { name: "Inspect scan", exact: true })).toHaveCount(0);
   await expect(page.locator('[data-slot="repository-header-summary"]').getByRole("region")).toHaveCount(3);
   await expect(page.getByRole("region", { name: "Latest security scan", exact: true })).toContainText("No scans recorded");
-  await expect(page.getByText("Scan status", { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel("Scan status", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Freshness check", exact: true })).toContainText("No check recorded");
   expect(writes).toHaveLength(0);
 });

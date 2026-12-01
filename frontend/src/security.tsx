@@ -17,7 +17,7 @@ import { findingOrderings, normalizeOrdering, snapshotOrderings } from "./lib/or
 import { Pagination } from "./components/pagination";
 import { FindingCard, FindingCategory } from "./components/finding-card";
 import { SearchSelect } from "./components/search-select";
-import { contextCode, inlineLink, PageActions, StatusLine, toolbarAction } from "./components/page-header";
+import { cellAction, contextCode, inlineLink, PageActions, StatusCell, StatusStrip, toolbarAction } from "./components/page-header";
 import { SecurityGrade, SecurityGradeBadge, securityFreshness, securityStates } from "./components/security-grade";
 import { StageCard } from "./components/stage-card";
 import { Button } from "./components/ui/button";
@@ -329,53 +329,42 @@ export function SecurityRepository({ user }: { user: User }) {
   const freshness = securityFreshness[summary.freshness ?? "unavailable"];
   const currentHead = hasScan ? summary.head_sha : null;
   return <>
-    {/* Same quiet title as the pull request pages: context line, title, then one line of status. */}
+    {/* Title with page links, then the status strip; repository identity lives on the Overview. */}
     <header data-slot="page-title" className="mb-6 min-w-0">
-      <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
-        <span className="inline-flex items-center gap-1.5">
-          {repo.private ? <LockKeyhole aria-hidden="true" className="size-3.5 text-primary" /> : <Globe aria-hidden="true" className="size-3.5 text-primary" />}
-          {repo.private ? "Private repository" : "Public repository"}
-        </span>
-        <span aria-hidden="true">·</span>
-        <span className="wrap-anywhere font-medium text-foreground/80">{repo.full_name}</span>
-      </p>
-      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-3">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
         <h1 className="min-w-0 flex-1 basis-64 text-2xl font-semibold tracking-tight sm:text-3xl">Security</h1>
         <PageActions>
-          {query.data.can_write !== false && <Button type="button" variant="ghost" size="icon" className="pointer-coarse:size-11" disabled={query.data.finding_count === 0}
-            aria-label="Create GitHub issues" title="Create GitHub issues" onClick={() => { setQueuedIssues(0); setCreatingIssues(true); }}><ListPlus aria-hidden="true" /></Button>}
-          {user.role === "admin" && <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
-            <Link to={`/repositories/${repo.id}/settings?tab=scan-limits`} aria-label="Scan settings" title="Scan settings"><Settings2 aria-hidden="true" /></Link>
+          {user.role === "admin" && <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
+            <Link to={`/repositories/${repo.id}/settings?tab=scan-limits`}><Settings2 aria-hidden="true" />Scan settings</Link>
           </Button>}
-          <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
-            <a href={`https://github.com/${repo.full_name}`} target="_blank" rel="noreferrer" aria-label="View on GitHub" title="View on GitHub"><ExternalLinkIcon aria-hidden="true" /></a>
+          <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
+            <a href={`https://github.com/${repo.full_name}`} target="_blank" rel="noreferrer"><ExternalLinkIcon aria-hidden="true" />View on GitHub</a>
           </Button>
-          {query.data.can_write !== false && <Button size="sm" className={toolbarAction} disabled={active(summary.latest_status ?? "")} onClick={() => setScanning(true)}>
-            <Play aria-hidden="true" className="size-3.5 fill-current" />Run scan</Button>}
         </PageActions>
       </div>
-      <div data-slot="repository-header-summary" className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
-        <StatusLine label="Saved grade" icon={ShieldCheck}>
-          <SecurityGrade showLabel showIcon={false} repositoryId={repo.id} summary={summary} />
+      <StatusStrip>
+        <StatusCell label="Saved grade" icon={ShieldCheck} value={<SecurityGrade showLabel showIcon={false} repositoryId={repo.id} summary={summary} />}
+          action={query.data.can_write !== false && <button type="button" className={cellAction} disabled={query.data.finding_count === 0}
+            onClick={() => { setQueuedIssues(0); setCreatingIssues(true); }}><ListPlus aria-hidden="true" />Create GitHub issues</button>}>
           {summary.graded_at ? <>
-            {summary.grade_sha && <dl className="flex items-baseline gap-1.5"><dt>Graded commit</dt><dd><code title={summary.grade_sha} className="font-mono text-foreground/80">{summary.grade_sha.slice(0, 7)}</code></dd></dl>}
+            {summary.grade_sha && <dl className="flex items-baseline gap-1.5"><dt>Commit</dt><dd><code title={summary.grade_sha} className="font-mono text-foreground/80">{summary.grade_sha.slice(0, 7)}</code></dd></dl>}
             <time dateTime={summary.graded_at}>{date(summary.graded_at)}</time>
           </> : <span>A finished report establishes the first grade.</span>}
-        </StatusLine>
-        <StatusLine label="Freshness check" icon={RefreshCw}>
-          {hasScan && <span aria-label="Scan freshness" className="font-medium text-foreground/80">{summary.freshness === "outdated" ? <Status value="outdated" label={freshness} /> : freshness}</span>}
+        </StatusCell>
+        <StatusCell label="Freshness check" icon={RefreshCw}
+          value={hasScan ? <span aria-label="Scan freshness">{summary.freshness === "outdated" ? <Status value="outdated" label={freshness} /> : freshness}</span> : <span>No scan yet</span>}
+          action={query.data.can_write !== false && <button type="button" className={cellAction} disabled={active(summary.latest_status ?? "")} onClick={() => setScanning(true)}>
+            <Play aria-hidden="true" className="fill-current" />Run scan</button>}>
           {/* A current scan already covers the head commit, so only a stale or unknown scan names it. */}
           {currentHead && summary.freshness !== "current" && <dl className="flex items-baseline gap-1.5"><dt>Current commit</dt><dd><code title={currentHead} className="font-mono text-foreground/80">{currentHead.slice(0, 7)}</code></dd></dl>}
-          {summary.checked_at ? <time dateTime={summary.checked_at}>{date(summary.checked_at)}</time> : <span>No check recorded</span>}
-        </StatusLine>
-        <StatusLine label="Latest scan" regionLabel="Latest security scan" icon={History}>
-          {hasScan ? <>
-            <dl className="flex items-baseline gap-1.5"><dt>Scan status</dt><dd className="text-foreground/80">{label(summary.latest_status ?? "unknown")}</dd></dl>
-            {summary.latest_at && <time dateTime={summary.latest_at}>{date(summary.latest_at)}</time>}
-            <Link className={inlineLink} to={`/security/scans/${summary.latest_scan_id}`}>Inspect scan<ChevronRight aria-hidden="true" className="size-3.5" /></Link>
-          </> : <span>No scans recorded</span>}
-        </StatusLine>
-      </div>
+          {summary.checked_at ? <span>Checked <time dateTime={summary.checked_at}>{date(summary.checked_at)}</time></span> : <span>No check recorded</span>}
+        </StatusCell>
+        <StatusCell label="Latest scan" regionLabel="Latest security scan" icon={History}
+          value={hasScan ? <span aria-label="Scan status"><Status value={summary.latest_status ?? "unknown"} label={label(summary.latest_status ?? "unknown")} /></span> : <span>No scans recorded</span>}
+          action={hasScan && <Link className={inlineLink} to={`/security/scans/${summary.latest_scan_id}`}>Inspect scan<ChevronRight aria-hidden="true" className="size-3.5" /></Link>}>
+          {hasScan && summary.latest_at && <time dateTime={summary.latest_at}>{date(summary.latest_at)}</time>}
+        </StatusCell>
+      </StatusStrip>
     </header>
     {queuedIssues > 0 && <p role="status" className="mb-4 text-sm">{queuedIssues} GitHub {queuedIssues === 1 ? "issue" : "issues"} queued. Publication status is shown on each finding.</p>}
     <Tabs value={tab} onValueChange={setTab}><TabsList variant="page" aria-label="Repository security">

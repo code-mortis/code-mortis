@@ -1004,7 +1004,7 @@ test("home has only Inbox while organization and repository pickers open scoped 
   await expect(page).toHaveURL("/repositories/23/overview");
   await openNavigation(page);
   const nav = page.getByRole("navigation", { name: "Repository sections" });
-  await expect(nav.getByRole("link")).toHaveText(["Overview", "Analytics", "Pull requests", "Custom rules", "Security", "Code graph", "Repository chat", "Repository settings"]);
+  await expect(nav.getByRole("link")).toHaveText(["Overview", "Pull requests", "Security", "Repository chat", "Code graph", "Analytics", "Custom rules", "Repository settings"]);
   await expect(nav.getByRole("link", { name: "Overview", exact: true })).toHaveAttribute("aria-current", "page");
   await nav.getByRole("link", { name: "Pull requests", exact: true }).click();
   await expect(page).toHaveURL(/\/repositories\/23\?state=open$/);
@@ -1237,23 +1237,22 @@ test("repository status line shows successful GitHub checks and the reviewed PR 
   const latest = summary.getByRole("region", { name: "Last completed review", exact: true });
   const check = summary.getByRole("region", { name: "GitHub PR check", exact: true });
   await expect(summary.getByRole("region")).toHaveCount(3);
-  const enabled = policy.getByRole("heading", { name: "Review policy" }).locator("..").getByText("Reviews enabled", { exact: true });
-  await expect(enabled).toHaveAttribute("data-variant", "default");
-  await expect(policy).toContainText("Automatic reviews");
-  await expect(policy.getByText("File limit", { exact: true })).toBeVisible();
+  await expect(policy.getByRole("heading", { name: "Review policy" }).locator("..")).toContainText("Automatic reviews");
+  await expect(policy).toContainText("Every push · Max 40 files");
+  await expect(policy.getByRole("link", { name: "Custom rules", exact: true })).toHaveAttribute("href", "/repositories/22/custom-rules");
   await expect(policy.getByText("Comment language", { exact: true })).toHaveCount(0);
   await expect(check.locator("time")).toHaveAttribute("datetime", checked);
-  await expect(check.getByRole("term")).toHaveText("Open PRs");
+  await expect(check.getByRole("term")).toHaveText("open PRs");
   await expect(check.getByRole("definition")).toHaveText(String(repo.open_prs));
   await expect(latest.locator("code")).toHaveText("ccccccc");
   const review = latest.getByRole("link", { name: "View review for PR #148", exact: true });
   await expect(review).toHaveAttribute("href", "/runs/run");
   await expect(review).toHaveAttribute("title", `Reviewed commit ${"c".repeat(40)}`);
   await expect(latest.getByText("PR #148", { exact: true })).toBeVisible();
-  // The page actions sit on the title row.
+  // Page links sit on the title row; sync sits with the GitHub check it refreshes.
   const toolbar = header;
   await expect(toolbar.getByRole("link", { name: "View on GitHub" })).toHaveAttribute("href", `https://github.com/${repo.full_name}`);
-  await expect(toolbar.getByRole("button", { name: "Sync", exact: true })).toBeVisible();
+  await expect(check.getByRole("button", { name: "Sync now", exact: true })).toBeVisible();
   await noOverflow(page);
   await header.screenshot({ path: info.outputPath("pull-requests-summary.png") });
   const returnUrl = page.url();
@@ -1546,7 +1545,7 @@ test("repository filters survive configuration and the pull request run round tr
   await mock(page);
   await page.goto("/repositories/22?q=148&author=maria&findings=open");
   await expect(page.getByRole("link", { name: /Add retry handling/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Sync", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sync now", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Configure", exact: true })).toHaveCount(0);
   await openNavigation(page);
   await page.getByRole("navigation", { name: "Repository sections" }).getByRole("link", { name: "Repository settings", exact: true }).click();
@@ -2802,18 +2801,18 @@ test("repository sync pending state stays with its repository", async ({ page })
     await route.fulfill({ json: { job_id: "sync-job" } });
   });
   await page.goto("/repositories/22");
-  await page.getByRole("button", { name: "Sync", exact: true }).click();
+  await page.getByRole("button", { name: "Sync now", exact: true }).click();
   await expect(page.getByRole("button", { name: "Queuing sync…" })).toBeDisabled();
   await openNavigation(page);
   await chooseRepository(page, other.full_name);
-  const sync = page.getByRole("button", { name: "Sync", exact: true });
+  const sync = page.getByRole("button", { name: "Sync now", exact: true });
   await expect(sync).toBeEnabled();
   await expect(sync.locator("svg")).not.toHaveClass(/animate-spin/);
   await openNavigation(page);
   await chooseRepository(page, repo.full_name);
   await expect(page.getByRole("button", { name: "Queuing sync…" })).toBeDisabled();
   release();
-  await expect(page.getByRole("button", { name: "Sync", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Sync now", exact: true })).toBeEnabled();
   await expect(page.locator("[data-sonner-toast]")).toHaveCount(1);
   await expect(page.locator("[data-sonner-toast]")).toContainText("Sync queued");
 });
@@ -2827,7 +2826,7 @@ for (const theme of ["light", "dark"]) {
       ? { status: 502, json: { detail: "GitHub unavailable. Try again shortly." } }
       : { json: { job_id: "sync-job" } }));
     await page.goto("/repositories/22");
-    const sync = page.getByRole("button", { name: "Sync", exact: true });
+    const sync = page.getByRole("button", { name: "Sync now", exact: true });
     const toast = page.locator("[data-sonner-toast]");
     await expect(toast).toHaveCount(0);
     await sync.click();
@@ -2864,7 +2863,7 @@ test("repository list distinguishes failed requests, empty data, and revoked acc
   await page.getByRole("button", { name: "Retry pull requests" }).click();
   await expect(page.getByRole("heading", { name: "No pull requests here yet" })).toBeVisible();
   status = 403;
-  await page.getByRole("button", { name: "Sync", exact: true }).click();
+  await page.getByRole("button", { name: "Sync now", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("Repository access revoked");
   await expect(page.getByRole("button", { name: "Retry pull requests" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "No pull requests here yet" })).toHaveCount(0);
@@ -2913,7 +2912,7 @@ test("repository state filters retain running reviews and reset when switching r
   await expect(page).toHaveURL(/repositories\/23\?state=open$/);
   await expect(page.getByRole("button", { name: /Edit PR state/ })).toHaveAccessibleName("Edit PR state: Open");
   const paused = page.getByRole("region", { name: "Review configuration" }).getByRole("heading", { name: "Review policy" }).locator("..").getByText("Paused", { exact: true });
-  await expect(paused).toHaveAttribute("data-variant", "outline");
+  await expect(paused).toBeVisible();
 });
 
 test("repository navigation, filtering, and review workspace", async ({
@@ -6973,7 +6972,7 @@ test("appearance system mode and the header toggle keep the selected palette", a
   await page.getByRole("button", { name: "Switch to dark mode", exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("data-color-theme", "dracula");
   await page.route("**/api/v1/repositories/22/sync", (route) => route.fulfill({ json: { job_id: "sync-job" } }));
-  await page.getByRole("button", { name: "Sync", exact: true }).click();
+  await page.getByRole("button", { name: "Sync now", exact: true }).click();
   await expect(page.locator("[data-sonner-toast]")).toContainText("Sync queued");
   await expect(page.locator("[data-sonner-toaster]")).toHaveAttribute("data-sonner-theme", "dark");
 });

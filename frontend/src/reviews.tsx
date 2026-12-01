@@ -24,8 +24,6 @@ import {
   ArrowUpRight,
   ArrowLeft,
   ExternalLink as ExternalLinkIcon,
-  Globe,
-  LockKeyhole,
   Settings2,
   ClipboardCheck,
   CircleCheck,
@@ -54,7 +52,7 @@ import { Button } from "./components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./components/ui/dialog";
 import { Badge, badgeRadius } from "./components/ui/badge";
 import { FilterBar } from "./components/filter-bar";
-import { contextCode, inlineLink, PageActions, panel, StatusLine, toolbarAction } from "./components/page-header";
+import { cellAction, contextCode, inlineLink, PageActions, panel, StatusCell, StatusStrip, toolbarAction } from "./components/page-header";
 import { FindingChatLink } from "./components/finding-chat-link";
 import { label } from "./lib/inbox-filters";
 import { RepositoryPulls } from "./components/repository-pulls";
@@ -178,57 +176,50 @@ export function Repositories({ admin, section }: { admin: boolean; section?: "se
   const missingActivity = repos.error ? "Unavailable" : "None recorded";
   return <>
     {selected ? <>
-      {/* Same quiet title as the pull request page: context line, title, then one line of status. */}
+      {/* Title with page links, then the status strip; repository identity lives on the Overview. */}
       <header data-slot="page-title" className="mb-6 min-w-0">
-        <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
-          <span className="inline-flex items-center gap-1.5">
-            {selected.private ? <LockKeyhole aria-hidden="true" className="size-3.5 text-primary" /> : <Globe aria-hidden="true" className="size-3.5 text-primary" />}
-            {selected.private ? "Private repository" : "Public repository"}
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className="wrap-anywhere font-medium text-foreground/80">{selected.full_name}</span>
-        </p>
-        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-3">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
           <h1 id="repository-pulls-heading" tabIndex={-1} data-pull-list-focus className="min-w-0 flex-1 basis-64 text-2xl font-semibold tracking-tight outline-none sm:text-3xl">Pull requests</h1>
           <PageActions>
-            <Button type="button" variant="ghost" size="icon" className="pointer-coarse:size-11" disabled={syncPending}
-              aria-label={syncPending ? "Queuing sync…" : "Sync"} title="Sync pull requests from GitHub"
-              onClick={() => action.mutate({ path: syncPath }, {
-                onSuccess: () => toast.success("Sync queued", { description: "Pull requests will refresh when it finishes." }),
-              })}><RefreshCw aria-hidden="true" className={syncPending ? "motion-safe:animate-spin" : ""} /></Button>
-            {admin && <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
-              <Link to={`/repositories/${selected.id}/settings?tab=reviews`} aria-label="Review settings" title="Review settings"><Settings2 aria-hidden="true" /></Link>
+            {admin && <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
+              <Link to={`/repositories/${selected.id}/settings?tab=reviews`}><Settings2 aria-hidden="true" />Review settings</Link>
             </Button>}
-            <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
-              <a href={`https://github.com/${selected.full_name}`} target="_blank" rel="noreferrer" aria-label="View on GitHub" title="View on GitHub"><ExternalLinkIcon aria-hidden="true" /></a>
+            <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
+              <a href={`https://github.com/${selected.full_name}`} target="_blank" rel="noreferrer"><ExternalLinkIcon aria-hidden="true" />View on GitHub</a>
             </Button>
           </PageActions>
         </div>
-        <div data-slot="repository-header-summary" className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
-          <StatusLine label="Review policy" regionLabel="Review configuration" icon={GitPullRequest}>
-            <Badge variant={selected.enabled ? "default" : "outline"}>{selected.enabled ? "Reviews enabled" : "Paused"}</Badge>
-            {selected.enabled ? <>
-              <span>{selected.settings.automatic ? "Automatic reviews" : "Manual reviews only"}</span>
-              <dl className="flex items-baseline gap-1.5"><dt>File limit</dt><dd className="text-foreground/80 tabular-nums">{selected.settings.max_files == null ? "No limit" : `${selected.settings.max_files} files per review`}</dd></dl>
-            </> : <span>{admin ? "Choose an AI connection in Repository settings to enable them." : "Your administrator can enable them."}</span>}
-          </StatusLine>
-          <StatusLine label="GitHub PR check" icon={RefreshCw}>
-            {!repos.error && selected.open_prs != null && <dl className="flex items-baseline gap-1.5"><dt>Open PRs</dt><dd className="text-foreground/80 tabular-nums">{selected.open_prs.toLocaleString()}</dd></dl>}
-            {lastCheck ? <time dateTime={lastCheck}>{date(lastCheck)}</time> : <span>{missingActivity}</span>}
-          </StatusLine>
-          <StatusLine icon={History} label={reviewInProgress && !latestReview ? "Current review" : "Last completed review"}>
-            {latestReview ? <>
+        <StatusStrip>
+          <StatusCell label="Review policy" regionLabel="Review configuration" icon={GitPullRequest}
+            value={!selected.enabled ? "Paused" : selected.settings.automatic ? "Automatic reviews" : "Manual reviews only"}
+            action={admin && <Link className={inlineLink} to={`/repositories/${selected.id}/custom-rules`} state={location.state}>Custom rules<ChevronRight aria-hidden="true" className="size-3.5" /></Link>}>
+            {selected.enabled
+              ? <span>{selected.settings.automatic ? "Every push" : "On request only"} · {selected.settings.max_files == null ? "No file limit" : `Max ${selected.settings.max_files} files`}</span>
+              : <span>{admin ? "Choose an AI connection in Repository settings to enable them." : "Your administrator can enable them."}</span>}
+          </StatusCell>
+          <StatusCell label="GitHub PR check" icon={RefreshCw}
+            value={!repos.error && selected.open_prs != null
+              ? <dl className="flex items-baseline gap-1"><dd className="tabular-nums">{selected.open_prs.toLocaleString()}</dd><dt>{selected.open_prs === 1 ? "open PR" : "open PRs"}</dt></dl>
+              : <span>{missingActivity}</span>}
+            action={<button type="button" className={cellAction} disabled={syncPending}
+              onClick={() => action.mutate({ path: syncPath }, {
+                onSuccess: () => toast.success("Sync queued", { description: "Pull requests will refresh when it finishes." }),
+              })}><RefreshCw aria-hidden="true" className={syncPending ? "motion-safe:animate-spin" : ""} />{syncPending ? "Queuing sync…" : "Sync now"}</button>}>
+            {lastCheck ? <span>Checked <time dateTime={lastCheck}>{date(lastCheck)}</time></span> : <span>{missingActivity}</span>}
+          </StatusCell>
+          <StatusCell icon={History} label={reviewInProgress && !latestReview ? "Current review" : "Last completed review"}
+            value={latestReview ? <>
               <span>PR #{latestReview.number}</span>
-              <dl className="flex items-baseline gap-1.5"><dt>Reviewed commit</dt><dd><Badge asChild variant="secondary" className="px-1.5 py-0 font-normal"><code>{latestReview.head_sha.slice(0, 7)}</code></Badge></dd></dl>
-              {reviewInProgress && <span>Review in progress</span>}
-              <Link className={inlineLink}
-                to={`/runs/${latestReview.run_id}`} state={{ inbox: getInboxReturn(location.state), repository: returnPath }}
-                aria-label={`View review for PR #${latestReview.number}`} title={`Reviewed commit ${latestReview.head_sha}`}>
-                View review<ChevronRight aria-hidden="true" className="size-3.5" />
-              </Link>
             </> : <span>{reviewInProgress ? "Review in progress" : missingActivity}</span>}
-          </StatusLine>
-        </div>
+            action={latestReview && <Link className={inlineLink}
+              to={`/runs/${latestReview.run_id}`} state={{ inbox: getInboxReturn(location.state), repository: returnPath }}
+              aria-label={`View review for PR #${latestReview.number}`} title={`Reviewed commit ${latestReview.head_sha}`}>
+              View review<ChevronRight aria-hidden="true" className="size-3.5" />
+            </Link>}>
+            {latestReview && <dl className="flex items-baseline gap-1.5"><dt>Commit</dt><dd><code title={latestReview.head_sha} className="font-mono text-foreground/80">{latestReview.head_sha.slice(0, 7)}</code></dd></dl>}
+            {latestReview && reviewInProgress && <span>· Review in progress</span>}
+          </StatusCell>
+        </StatusStrip>
       </header>
     </> : <PageTitle title="Repositories">Follow each pull request from first review to final resolution.</PageTitle>}
     <ErrorNotice error={repos.error || (syncHere && action.error)} />

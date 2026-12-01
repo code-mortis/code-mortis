@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { ApiError, type Repository, type Schema } from "../api";
 import { backgroundFinished, isBackgroundConnectionError, savedBackgroundInputs, useBackgroundStatus, useStartBackground, type BackgroundHandoff } from "../hooks/use-background-generation";
 import { ErrorNotice, Markdown, PageTitle } from "./common";
+import { RepositoryContext } from "./page-header";
 import { useContextGenerationGuard } from "./context-generation-guard";
 import { activityQueryKey, useActivityRead } from "../hooks/use-activity-read";
 import { Button } from "./ui/button";
@@ -19,7 +20,7 @@ export function RepositorySummary({ repository, admin }: { repository: Repositor
   return <>
     <span role="status" className="sr-only">{summary && !initiallySaved.current ? "Repository summary saved." : ""}</span>
     {admin ? <GenerateRepositorySummary repository={repository} /> : (
-      <PageTitle title="Overview">{summary && <Markdown>{summary}</Markdown>}</PageTitle>
+      <PageTitle title="Overview" context={<RepositoryContext repository={repository} />}>{summary && <Markdown>{summary}</Markdown>}</PageTitle>
     )}
   </>;
 }
@@ -152,7 +153,7 @@ function GenerateRepositorySummary({ repository }: { repository: Repository }) {
     </div>
   );
   return (
-    <PageTitle title="Overview" titleMeta={actions} headingProps={{ className: "self-center" }}>
+    <PageTitle title="Overview" context={<RepositoryContext repository={repository} />} titleMeta={actions} headingProps={{ className: "self-center" }}>
       <div className="space-y-2">
         {dialog}
         {savedSummary ? <>
