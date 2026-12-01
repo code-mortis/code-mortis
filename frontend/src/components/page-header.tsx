@@ -3,7 +3,8 @@ import { Globe, LockKeyhole, type LucideIcon } from "lucide-react";
 
 // Workspace pages share one chrome: a quiet title with a context line, labelled actions on the title row,
 // a status strip and soft panels.
-export const panel = "rounded-2xl bg-[color-mix(in_oklab,var(--muted)_70%,var(--background))] dark:bg-[color-mix(in_oklab,var(--muted)_50%,var(--background))]";
+// --panel names the surface so content drawn on it (calendar cells, sticky labels) can match it.
+export const panel = "rounded-2xl bg-(--panel) [--panel:color-mix(in_oklab,var(--muted)_70%,var(--background))] dark:[--panel:color-mix(in_oklab,var(--muted)_50%,var(--background))]";
 export const contextCode = "min-w-0 shrink px-1.5 py-0 font-normal wrap-anywhere whitespace-normal";
 // Labelled page action on the title row.
 export const toolbarAction = "ml-1 pointer-coarse:h-11";

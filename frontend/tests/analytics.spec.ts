@@ -91,21 +91,15 @@ test("repository Overview shows daily activity before opening Analytics", async 
   await expect(activity).toContainText("2 security scans");
   const reviewCard = page.getByRole("region", { name: "Reviews", exact: true });
   const securityCard = page.getByRole("region", { name: "Security", exact: true });
-  const enabledBadge = reviewCard.getByText("Enabled", { exact: true });
-  const gradeBadge = securityCard.getByText("Grade D · Outdated", { exact: true });
-  await expect(reviewCard).toContainText(/10\s*open findings/);
-  for (const badge of [enabledBadge, gradeBadge]) {
-    await expect(badge).toBeVisible();
-    await expect(badge).toHaveAttribute("data-variant", "default");
-    await expect(badge).toHaveCSS("border-radius", "5px");
-    await expect(badge).toHaveCSS("padding", "3px 8px");
-    await expect(badge).toHaveCSS("line-height", "17px");
-    await expect(badge).toHaveCSS("font-weight", "600");
-  }
-  await expect(reviewCard).toContainText(/Automatic reviews\s*On/);
+  await expect(reviewCard).toContainText(/12\s*PRs needing review/);
+  await expect(reviewCard).toContainText(/Open findings\s*10/);
+  await expect(reviewCard).toContainText(/Review policy\s*Automatic/);
+  await expect(reviewCard.locator('[data-slot="badge"]')).toHaveCount(0);
+  await expect(securityCard.getByRole("link", { name: "Security D", exact: true })).toHaveAttribute("href", "/security/repositories/22");
+  await expect(securityCard.getByText("Outdated", { exact: true })).toBeVisible();
   await expect(reviewCard.getByText("Review language", { exact: true })).toHaveCount(0);
   await expect(reviewCard.getByRole("link", { name: "12 PRs needing review", exact: true })).toHaveAttribute("href", "/repositories/22?state=open&review=not_reviewed&review=outdated&strict_state=true");
-  await expect(reviewCard.getByRole("link", { name: "View reviews" })).toHaveAttribute("href", "/repositories/22");
+  await expect(reviewCard.getByRole("link", { name: "View pull requests" })).toHaveAttribute("href", "/repositories/22");
   await expect(securityCard).toContainText(/7\s*open findings/);
   await expect(securityCard.getByRole("link", { name: "1 open critical finding", exact: true })).toHaveAttribute("href", "/security/repositories/22?severity=critical");
   await expect(securityCard.getByRole("link", { name: "3 open high findings", exact: true })).toHaveAttribute("href", "/security/repositories/22?severity=high");
@@ -138,7 +132,7 @@ test("repository Overview shows daily activity before opening Analytics", async 
   await expect(calendar.locator('[tabindex="0"]')).toHaveCount(1);
   const today = calendar.getByRole("button", { name: /8 total, 6 review runs, 2 security scans/ });
   const primaryColor = await today.evaluate((cell) => getComputedStyle(cell).backgroundColor);
-  const actionLinks = [reviewCard.getByRole("link", { name: "View reviews" }), securityCard.getByRole("link", { name: "View security" }),
+  const actionLinks = [reviewCard.getByRole("link", { name: "View pull requests" }), securityCard.getByRole("link", { name: "View security" }),
     reviewCard.getByRole("link", { name: "12 PRs needing review", exact: true })];
   for (const link of actionLinks) {
     await expect(link).toHaveCSS("color", primaryColor);
@@ -194,7 +188,7 @@ test("repository cards distinguish an unscanned repository from an unavailable c
   } }));
   await page.goto("/repositories/23/overview");
   const reviewCard = page.getByRole("region", { name: "Reviews", exact: true });
-  await expect(reviewCard).toContainText("Finding count unavailable");
+  await expect(reviewCard).toContainText(/Open findings\s*Unavailable/);
   await expect(reviewCard.getByRole("link", { name: "0 PRs needing review", exact: true })).toBeVisible();
   const securityCard = page.getByRole("region", { name: "Security", exact: true });
   await expect(securityCard).toContainText("Unscanned");
@@ -204,7 +198,7 @@ test("repository cards distinguish an unscanned repository from an unavailable c
   await expect(securityCard.getByRole("link", { name: "0 open high findings", exact: true })).toBeVisible();
   countsAvailable = false;
   await page.reload();
-  await expect(reviewCard).toContainText(/PRs needing review\s*Unavailable/);
+  await expect(reviewCard).toContainText("PRs needing review unavailable");
   await expect(securityCard).toContainText(/Priority findings\s*Unavailable/);
   await expect(securityCard).toContainText(/Latest completed scan\s*Unavailable/);
   await expect(reviewCard.getByRole("link", { name: /needing review/ })).toHaveCount(0);

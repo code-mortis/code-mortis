@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import { Link } from "react-router-dom";
 import { ApiError, useApi, type Schema } from "../api";
 import { date, ErrorNotice } from "./common";
+import { panel } from "./page-header";
 import { Button } from "./ui/button";
 
 const monthFormat = new Intl.DateTimeFormat(undefined, { month: "short", timeZone: "UTC", calendar: "gregory" });
@@ -10,15 +11,17 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
 const resultDateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 const numberFormat = new Intl.NumberFormat();
 const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+// Steps mix in oklab so each one is clearly lighter than the last in both themes.
 const levels = [
-  { minimum: 0, label: "0 runs", fill: "bg-[color-mix(in_srgb,var(--foreground)_6%,var(--card))]" },
-  { minimum: 1, label: "1–2 runs", fill: "bg-[color-mix(in_srgb,var(--primary)_32%,var(--card))]" },
-  { minimum: 3, label: "3–4 runs", fill: "bg-[color-mix(in_srgb,var(--primary)_54%,var(--card))]" },
-  { minimum: 5, label: "5–7 runs", fill: "bg-[color-mix(in_srgb,var(--primary)_77%,var(--card))]" },
+  { minimum: 0, label: "0 runs", fill: "bg-[color-mix(in_oklab,var(--foreground)_8%,var(--panel))]" },
+  { minimum: 1, label: "1–2 runs", fill: "bg-[color-mix(in_oklab,var(--primary)_30%,var(--panel))]" },
+  { minimum: 3, label: "3–4 runs", fill: "bg-[color-mix(in_oklab,var(--primary)_55%,var(--panel))]" },
+  { minimum: 5, label: "5–7 runs", fill: "bg-[color-mix(in_oklab,var(--primary)_78%,var(--panel))]" },
   { minimum: 8, label: "8 or more runs", fill: "bg-primary" },
 ];
 const weekLayout = { gridTemplateRows: "repeat(7, minmax(0, 1fr))" };
-const cardClass = "rounded-xl border bg-card px-4 py-5 sm:px-6";
+// sm:px-5 leaves room for a 54-week year (847px) in the 896px content column.
+const cardClass = `${panel} rounded-xl px-4 py-5 sm:px-5`;
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
 export function RepositoryActivity({ repositoryId }: { repositoryId: number }) {
@@ -199,7 +202,7 @@ function ActivityCalendar({ days }: { days: Schema["RepositoryActivity"]["days"]
                     </span>
                   ))}
               </div>
-              <div aria-hidden="true" className="sticky left-0 z-10 col-start-1 row-start-2 grid gap-[3px] bg-card text-xs text-muted-foreground shadow-[-2px_0_var(--card)]" style={weekLayout}>
+              <div aria-hidden="true" className="sticky left-0 z-10 col-start-1 row-start-2 grid gap-[3px] bg-(--panel) text-xs text-muted-foreground shadow-[-2px_0_var(--panel)]" style={weekLayout}>
                 {weekdays.map((day, index) => <span key={day} className="self-center leading-none">{[1, 3, 5].includes(index) ? day : ""}</span>)}
               </div>
               <div role="group" aria-label="Daily activity. Use the arrow keys to inspect dates." className="col-start-2 row-start-2 grid grid-flow-col gap-[3px]" style={{ ...columns, ...weekLayout }}>
@@ -230,10 +233,10 @@ function ActivityCalendar({ days }: { days: Schema["RepositoryActivity"]["days"]
               <dt className="text-muted-foreground">Review runs</dt><dd className="text-right font-semibold">{numberFormat.format(selected.reviews)}</dd>
               <dt className="text-muted-foreground">Security scans</dt><dd className="text-right font-semibold">{numberFormat.format(selected.scans)}</dd>
             </dl>
+            <p className="mt-1.5 text-muted-foreground">Counted on the day each run was created.</p>
           </div>}
         </div>
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t pt-3 text-xs text-muted-foreground">
-          <p>Runs counted on the day they were created</p>
+        <div className="mt-3 flex flex-wrap items-center justify-end gap-x-4 gap-y-2 border-t border-border/70 pt-3 text-xs text-muted-foreground">
           <div role="group" className="flex items-center gap-1.5" aria-label={`Runs per day. ${levels.map((level) => level.label).join(", ")}.`}>
             <span aria-hidden="true">Runs per day</span><span aria-hidden="true">0</span>
             {levels.map((level) => <span key={level.minimum} aria-hidden="true" title={level.label} className={`size-3 rounded-[3px] ${level.fill}`} />)}
