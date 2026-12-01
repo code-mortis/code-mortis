@@ -756,6 +756,7 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
               initialGenerationId={contextGeneration?.generationId}
               initialSummaryDraft={contextGeneration?.mode === "summary_draft"}
               initialContextChanged={!!contextGeneration && contextGeneration.inputs !== savedBackgroundInputs(repo)}
+              savedSummary={!!repo.settings.project_summary}
             />
             <Field
               label="Additional file exclusions"

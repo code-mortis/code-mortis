@@ -4538,8 +4538,8 @@ test("repository summary appears above activity for members", async ({ page }) =
   const activity = page.getByRole("region", { name: "Repository activity" });
   await expect(summary).toBeVisible();
   await expect(summary.locator("strong")).toHaveText("accept payments");
-  await expect(page.getByRole("button", { name: "Regenerate", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "Edit", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Regenerate summary", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Edit summary", exact: true })).toHaveCount(0);
   await expect(activity).toBeVisible();
   expect((await summary.boundingBox())!.width).toBeCloseTo((await activity.boundingBox())!.width);
   expect((await summary.boundingBox())!.y + (await summary.boundingBox())!.height).toBeLessThan((await activity.boundingBox())!.y);
@@ -4574,17 +4574,11 @@ test("repository summary notification opens Overview without a generation card, 
   const edit = page.getByRole("link", { name: /^Edit(?: (?:repository )?summary)?$/ });
   await expect(edit).toHaveAttribute("href", "/repositories/22/settings?tab=context");
   const heading = page.getByRole("heading", { name: "Overview", exact: true });
-  const regenerate = page.getByRole("button", { name: "Regenerate", exact: true });
+  // Overview keeps only the labelled Edit action; regenerating lives in Settings.
+  await expect(page.getByRole("button", { name: "Regenerate summary", exact: true })).toHaveCount(0);
+  const box = (await edit.boundingBox())!;
   const headingBox = (await heading.boundingBox())!;
-  for (const [action, label] of [[regenerate, "Regenerate"], [edit, "Edit"]] as const) {
-    await expect(action).toBeEmpty();
-    await expect(action.locator("svg")).toHaveCSS("width", "14px");
-    const box = (await action.boundingBox())!;
-    expect(box.x).toBeGreaterThan(headingBox.x + headingBox.width);
-    expect(box.y + box.height / 2).toBeCloseTo(headingBox.y + headingBox.height / 2);
-    await action.focus();
-    await expect(page.getByRole("tooltip", { name: label, exact: true })).toBeVisible();
-  }
+  expect(box.y).toBeLessThan(headingBox.y + headingBox.height);
   await noOverflow(page);
   await edit.click();
   await expect(page).toHaveURL("/repositories/22/settings?tab=context");
@@ -4592,69 +4586,34 @@ test("repository summary notification opens Overview without a generation card, 
   expect(requests).toHaveLength(0);
 });
 
-for (const context of ["Technical context about payment processing.", ""]) {
-  test(`repository summary Regenerate saves in Overview ${context ? "with" : "without"} context`, async ({ page }) => {
-    const requests = await mock(page);
-    await page.clock.install();
-    const replacement = "This repository helps merchants **accept payments** and receive updates.";
-    let savedSettings = { ...repo.settings, background: context, project_summary: paymentsSummary };
-    let directoryUnavailable = false;
-    await page.route("**/api/v1/repositories", (route) => route.fulfill(directoryUnavailable
-      ? { status: 503, json: { detail: "Repository directory temporarily unavailable." } }
-      : { json: [{ ...repo, settings: savedSettings }] }));
-    let starts = 0;
-    await page.route("**/api/v1/repositories/22/background", (route) => {
-      expect(route.request().postDataJSON()).toEqual({ mode: "summary_refresh", generation_id: expect.any(String) });
-      starts++;
-      return route.fulfill({ status: 202, json: { id: "replacement-summary", status: "queued" } });
-    });
-    let finished = false;
-    await page.route("**/api/v1/repositories/22/background/replacement-summary", (route) => {
-      return route.fulfill({ json: { id: "replacement-summary", mode: "summary_refresh",
-        status: finished ? "done" : "running", project_summary: finished ? replacement : null } });
-    });
-    await page.goto("/repositories/22/overview");
-    const oldSummary = page.getByText(paymentsSummary, { exact: true });
-    await expect(oldSummary).toBeVisible();
-    await page.getByRole("button", { name: "Regenerate", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Generating…", exact: true })).toBeDisabled();
-    await expect(page).toHaveURL("/repositories/22/overview");
-    await expect(oldSummary).toBeVisible();
-    await expect(page.getByText("Repository summary updated.", { exact: true })).toHaveCount(0);
-    if (context) {
-      directoryUnavailable = true;
-      await page.clock.fastForward(6000);
-      await expect(page.getByRole("alert")).toContainText("Repository directory temporarily unavailable.");
-      await expect(page.getByRole("button", { name: "Generating…", exact: true })).toBeDisabled();
-      directoryUnavailable = false;
-    } else {
-      const dialogs: string[] = [];
-      page.on("dialog", (dialog) => { dialogs.push(dialog.type()); return dialog.accept(); });
-      await page.getByRole("link", { name: "Edit", exact: true }).click();
-      await expect(page).toHaveURL("/repositories/22/settings?tab=context");
-      await page.goBack();
-      await expect(page.getByRole("button", { name: "Generating…", exact: true })).toBeDisabled();
-      await page.reload();
-      await expect(page.getByRole("button", { name: "Generating…", exact: true })).toBeDisabled();
-      await page.goto("/repositories/22/settings?tab=context");
-      await page.goto("/repositories/22/overview");
-      await expect(page.getByRole("button", { name: "Generating…", exact: true })).toBeDisabled();
-      expect(dialogs).toEqual([]);
-      expect(requests.filter(({ path }) => path.endsWith("/background/cancel"))).toHaveLength(0);
-    }
-    savedSettings = { ...savedSettings, project_summary: replacement };
-    finished = true;
-    await page.clock.fastForward(2000);
-    await expect(page.locator("[data-sonner-toast]")).toContainText("Repository summary updated.");
-    await expect(page.getByText("This repository helps merchants accept payments and receive updates.", { exact: true }).locator("strong")).toHaveText("accept payments");
-    await expect(oldSummary).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Regenerate", exact: true })).toBeEnabled();
-    await expect(page).toHaveURL("/repositories/22/overview");
-    expect(starts).toBe(1);
-    expect(requests.filter(({ method }) => method === "PUT")).toHaveLength(0);
-    expect(savedSettings.background).toBe(context);
+test("repository summary Regenerate in Settings fills a draft that waits for Save", async ({ page }) => {
+  const requests = await mock(page);
+  const replacement = "This repository helps merchants **accept payments** and receive updates.";
+  await page.route("**/api/v1/repositories", (route) => route.fulfill({ json: [{
+    ...repo, settings: { ...repo.settings, background: "Technical context about payment processing.", project_summary: paymentsSummary },
+  }] }));
+  let starts = 0;
+  await page.route("**/api/v1/repositories/22/background", (route) => {
+    expect(route.request().postDataJSON()).toEqual(expect.objectContaining({ mode: "summary_draft", generation_id: expect.any(String) }));
+    starts++;
+    return route.fulfill({ status: 202, json: { id: "summary-draft", status: "queued" } });
   });
-}
+  await page.route("**/api/v1/repositories/22/background/summary-draft", (route) => route.fulfill({
+    json: { id: "summary-draft", mode: "summary_draft", status: "done", project_summary: replacement },
+  }));
+  await page.goto("/repositories/22/overview");
+  await expect(page.getByRole("button", { name: "Regenerate summary", exact: true })).toHaveCount(0);
+  await page.goto("/repositories/22/settings?tab=context");
+  const summary = page.getByRole("textbox", { name: "Repository summary", exact: true });
+  await expect(summary).toHaveValue(paymentsSummary);
+  await page.getByRole("button", { name: "Regenerate summary", exact: true }).click();
+  await expect(summary).toHaveValue(replacement);
+  await expect(page.getByRole("status", { name: "Summary generation status" })).toHaveText("Summary generated. Review it, then save.");
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(summary).toHaveValue(paymentsSummary);
+  expect(starts).toBe(1);
+  expect(requests.filter(({ method }) => method === "PUT")).toHaveLength(0);
+});
 
 test("repository summary generation retries and displays the saved paragraph on Overview", async ({ page }) => {
   await mock(page);
@@ -4688,7 +4647,7 @@ test("repository summary generation retries and displays the saved paragraph on 
   finish();
   await expect(page.getByText(paymentsSummary, { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "No repository summary yet" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Regenerate", exact: true })).toBeEnabled();
+  await expect(page.getByRole("link", { name: "Edit summary", exact: true })).toBeVisible();
   expect(starts).toBe(2);
   await expect(page).toHaveURL("/repositories/22/overview");
 });

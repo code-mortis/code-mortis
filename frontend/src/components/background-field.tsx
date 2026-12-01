@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle, Sparkles } from "lucide-react";
+import { LoaderCircle, RefreshCw, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import type { Repository, Schema } from "../api";
 import { backgroundFinished, isBackgroundConnectionError, useBackgroundStatus, useStartBackground } from "../hooks/use-background-generation";
@@ -16,7 +16,7 @@ const BACKGROUND_MAX_LENGTH = 20_000;
 const SUMMARY_MAX_LENGTH = 600;
 const STALE_MESSAGE = "Your selections or context changed. Generate again to use the current values.";
 
-export function BackgroundField({ repositoryId, connectionId, model, defaultModel, tokenBudget, timeoutSeconds, value, onChange, initialJobId, initialGenerationId, initialSummaryDraft, initialContextChanged }: {
+export function BackgroundField({ repositoryId, connectionId, model, defaultModel, tokenBudget, timeoutSeconds, value, onChange, initialJobId, initialGenerationId, initialSummaryDraft, initialContextChanged, savedSummary }: {
   repositoryId: number;
   connectionId: string;
   model: string;
@@ -29,6 +29,7 @@ export function BackgroundField({ repositoryId, connectionId, model, defaultMode
   initialGenerationId?: string;
   initialSummaryDraft: boolean;
   initialContextChanged: boolean;
+  savedSummary: boolean;
 }) {
   const jobKey = `repository-context-job:${repositoryId}`;
   const [jobId, setJobId] = useState(() => sessionStorage.getItem(jobKey) ?? initialJobId);
@@ -130,6 +131,33 @@ export function BackgroundField({ repositoryId, connectionId, model, defaultMode
       setMessage(`Previous ${summaryDraft ? "summary" : "context"} restored. Save to keep it.`);
     }}>Undo</Button>
   );
+  // A summary draft regenerates from the saved context and summary; the result waits in the field until Save.
+  const regenerateSummary = async () => {
+    if (lostStatus) {
+      void result.refetch();
+      return;
+    }
+    const attemptId = crypto.randomUUID();
+    const body: Schema["BackgroundInput"] = { mode: "summary_draft", generation_id: attemptId, model };
+    setAutoSave(false);
+    setSummaryDraft(true);
+    setUndo(undefined);
+    setGenerationId(attemptId);
+    request.current = { revision: revision.current, previous: value, body };
+    setError(undefined);
+    setFailedJob(undefined);
+    setMessage("");
+    try {
+      const created = await start.mutateAsync(body);
+      if (mounted.current) setJobId(created.id);
+    } catch (error) {
+      if (mounted.current && cancelledId.current !== attemptId) {
+        setGenerationId(undefined);
+        if (request.current.revision !== revision.current) setMessage(STALE_MESSAGE);
+        else setError(error);
+      }
+    }
+  };
   const feedback = <>
     <p role="status" aria-label={summaryDraft ? "Summary generation status" : "Context generation status"} className="text-xs leading-relaxed text-muted-foreground empty:sr-only">
       {pending ? summaryDraft ? "Generating repository summary…"
@@ -201,8 +229,15 @@ export function BackgroundField({ repositoryId, connectionId, model, defaultMode
       </div>
       <div className="flex flex-col gap-2">
         <Field label="Repository summary" hint="Use Markdown for formatting. Save to update Overview."
-          action={summaryDraft && (lostStatus ? <Button type="button" variant="outline" size="sm" disabled={result.isFetching}
-            onClick={() => { void result.refetch(); }}>Check status</Button> : undoAction)}>
+          action={<div className="flex items-center gap-2">
+            {summaryDraft && !lostStatus && undoAction}
+            {summaryDraft && lostStatus ? <Button type="button" variant="outline" size="sm" disabled={result.isFetching}
+              onClick={() => { void result.refetch(); }}>Check status</Button>
+              : savedSummary && <Button type="button" variant="outline" size="sm" disabled={pending || !connectionId} onClick={regenerateSummary}>
+                {pending && summaryDraft ? <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" /> : <RefreshCw className="size-4" aria-hidden="true" />}
+                {pending && summaryDraft ? "Generating…" : "Regenerate summary"}
+              </Button>}
+          </div>}>
           {(id) => <Textarea id={id} rows={4} maxLength={SUMMARY_MAX_LENGTH}
             value={value.project_summary ?? ""} onChange={(event) => {
               onChange({ project_summary: event.target.value || null });

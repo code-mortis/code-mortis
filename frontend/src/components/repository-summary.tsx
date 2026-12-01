@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle, Pencil, RefreshCw, Settings2, Sparkles } from "lucide-react";
+import { LoaderCircle, Pencil, Sparkles } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { ApiError, type Repository, type Schema } from "../api";
@@ -10,9 +10,9 @@ import { panel, RepositoryContext } from "./page-header";
 import { useContextGenerationGuard } from "./context-generation-guard";
 import { activityQueryKey, useActivityRead } from "../hooks/use-activity-read";
 import { Button } from "./ui/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
-const headerActionClass = "min-h-11 min-w-11 text-muted-foreground sm:min-h-9 sm:min-w-9 [&_svg:not([class*='size-'])]:size-3.5";
+// Labelled title-row actions, like the page actions on Pull requests and Security.
+const headerActionClass = "pointer-coarse:h-11";
 
 export function RepositorySummary({ repository, admin }: { repository: Repository; admin: boolean }) {
   const summary = repository.settings.project_summary;
@@ -88,15 +88,12 @@ function GenerateRepositorySummary({ repository }: { repository: Repository }) {
   const pending = !error && (start.isPending || ((!!activeJobId || !!contextGeneration) && !finished));
   const readyContext = !error && result.data?.status !== "cancelled" ? deferredContext : undefined;
   const needsSetup = !repository.connection_id || repository.connection_requires_setup;
-  const actionVariant = savedSummary ? "ghost" : "outline";
-  const actionSize = savedSummary ? "icon" : "sm";
-  const actionClass = savedSummary ? headerActionClass : undefined;
   const actionLabel = needsSetup ? "Configure AI connection" : lostStatus ? "Check status"
     : readyContext ? "Open project context" : pending ? "Generating…"
-    : savedSummary ? "Regenerate" : error ? "Retry generation" : mode === "summary" ? "Generate summary" : "Generate context";
-  const generationAction = needsSetup ? <Button asChild variant={actionVariant} size={actionSize} className={actionClass}>
-    <Link to={`${settings}?tab=connection`} aria-label={actionLabel}>{savedSummary ? <Settings2 aria-hidden="true" /> : actionLabel}</Link>
-  </Button> : <Button type="button" variant={actionVariant} size={actionSize} className={actionClass} aria-label={actionLabel} disabled={(pending && !readyContext) || (lostStatus && result.isFetching)} onClick={() => {
+    : error ? "Retry generation" : mode === "summary" ? "Generate summary" : "Generate context";
+  const generationAction = needsSetup ? <Button asChild variant="outline" size="sm">
+    <Link to={`${settings}?tab=connection`}>{actionLabel}</Link>
+  </Button> : <Button type="button" variant="outline" size="sm" disabled={(pending && !readyContext) || (lostStatus && result.isFetching)} onClick={() => {
     if (lostStatus) {
       void result.refetch();
       return;
@@ -133,23 +130,15 @@ function GenerateRepositorySummary({ repository }: { repository: Repository }) {
     ).finally(() => { starting.current = false; });
   }}>
     {pending ? <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />
-      : savedSummary ? <RefreshCw aria-hidden="true" /> : <Sparkles aria-hidden="true" />}
-    {!savedSummary && actionLabel}
+      : <Sparkles aria-hidden="true" />}
+    {actionLabel}
   </Button>;
+  // Regenerating lives in Settings beside the summary text; Overview keeps only the way there.
   const actions = savedSummary && (
     <div className="ml-auto flex shrink-0 items-center gap-1 self-center">
-      <Tooltip>
-        <TooltipTrigger asChild>{generationAction}</TooltipTrigger>
-        <TooltipContent sideOffset={4}>{actionLabel}</TooltipContent>
-      </Tooltip>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button asChild variant="ghost" size="icon" className={headerActionClass}>
-            <Link to={`${settings}?tab=context`} aria-label="Edit"><Pencil aria-hidden="true" /></Link>
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent sideOffset={4}>Edit</TooltipContent>
-      </Tooltip>
+      <Button asChild variant="ghost" size="sm" className={headerActionClass}>
+        <Link to={`${settings}?tab=context`}><Pencil aria-hidden="true" />Edit summary</Link>
+      </Button>
     </div>
   );
   return (
