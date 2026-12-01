@@ -33,9 +33,8 @@ export function FindingCount({ count }: { count: number }) {
   return <Badge variant={count ? "destructive" : "outline"} className={count ? undefined : "bg-muted/50 text-muted-foreground"}>{count} unresolved<span className="sr-only"> findings</span></Badge>;
 }
 export function Status({ value, label, icon, showSpinner = true }: { value: string; label?: string; icon?: ReactNode; showSpinner?: boolean }) {
-  const good = ["completed", "published", "resolved", "connected", "success", "active"].includes(
-    value,
-  );
+  // Success badges use the brand color.
+  const good = ["completed", "complete", "resolved", "published", "connected", "success", "active"].includes(value);
   const bad = ["failed", "critical", "high", "failure", "timed_out"].includes(value);
   const caution = ["partial", "medium", "partially_published", "action_required", "blocked", "outdated"].includes(value);
   return (
@@ -44,8 +43,7 @@ export function Status({ value, label, icon, showSpinner = true }: { value: stri
       className={cn(
         "gap-1.5",
         !label && "capitalize",
-        good &&
-          "border-transparent bg-success/8 text-success",
+        good && "border-transparent bg-primary/10 text-primary",
         bad && "border-transparent bg-destructive/8 text-destructive",
         caution &&
           "border-transparent bg-warning/8 text-warning",

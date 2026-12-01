@@ -435,7 +435,7 @@ for (const grade of ["A", "D"]) test(`finished reports show grade ${grade} witho
   const trigger = page.locator("span[data-security-badge]");
   const gradeBadge = trigger.locator('[data-slot="badge"]');
   await expect(gradeBadge).toHaveText(`Security ${grade}`);
-  await expect(gradeBadge).toHaveClass(grade === "A" ? /text-success/ : /text-destructive/);
+  await expect(gradeBadge).toHaveClass(grade === "A" ? /text-primary/ : /text-destructive/);
   const status = page.locator('[data-slot="badge"]').filter({ hasText: /^Partial$/ }).first();
   await expect(status).toBeVisible();
   await expect(status).toHaveClass(/text-warning/);
@@ -1762,7 +1762,7 @@ test("scan history fills missing grades without substituting a previous grade", 
     await expect(row.locator("a")).toHaveCount(0);
   }
   await page.getByRole("button", { name: "Previous scan history", exact: true }).click();
-  await expect(completed.locator('[data-slot="badge"]').last()).toHaveClass(/text-success/);
+  await expect(completed.locator('[data-slot="badge"]').last()).toHaveClass(/text-primary/);
   await expect(completed.locator('[data-slot="badge"] svg')).toHaveCount(0);
   const warning = page.locator('[data-slot="security-scan-row"][href="/security/scans/warnings"]');
   await expect(warning.locator('[data-slot="security-grade-letter"]')).toHaveText("D");

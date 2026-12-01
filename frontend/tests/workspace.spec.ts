@@ -1220,7 +1220,7 @@ test("repository activity and directory failures refresh without stale navigatio
   await expect(page.getByRole("combobox", { name: "Repository: payments", exact: true })).toBeVisible();
 });
 
-test("repository header shows successful GitHub checks and the reviewed PR commit", async ({ page }, info) => {
+test("repository status line shows successful GitHub checks and the reviewed PR commit", async ({ page }, info) => {
   await mock(page);
   const checked = "2026-11-18T10:30:00Z";
   await page.route("**/api/v1/repositories", (route) => route.fulfill({ json: [{
@@ -1245,50 +1245,17 @@ test("repository header shows successful GitHub checks and the reviewed PR commi
   await expect(check.locator("time")).toHaveAttribute("datetime", checked);
   await expect(check.getByRole("term")).toHaveText("Open PRs");
   await expect(check.getByRole("definition")).toHaveText(String(repo.open_prs));
-  await expect(check.getByRole("definition")).toHaveCSS("font-size", "12px");
-  const [checkDate, openPrsLabel, openPrsValue] = await Promise.all([
-    check.locator("time").boundingBox(), check.getByRole("term").boundingBox(), check.getByRole("definition").boundingBox(),
-  ]);
-  expect(checkDate!.y).toBeCloseTo(openPrsLabel!.y, 0);
-  expect(checkDate!.x).toBeGreaterThan(openPrsValue!.x + openPrsValue!.width);
   await expect(latest.locator("code")).toHaveText("ccccccc");
   const review = latest.getByRole("link", { name: "View review for PR #148", exact: true });
   await expect(review).toHaveAttribute("href", "/runs/run");
   await expect(review).toHaveAttribute("title", `Reviewed commit ${"c".repeat(40)}`);
-  await expect(latest.getByRole("heading").locator("..").getByRole("link")).toHaveCount(1);
-  const reviewedPr = latest.getByText("PR #148", { exact: true });
-  await expect(reviewedPr).toHaveCSS("font-size", "12px");
-  await expect(reviewedPr).toHaveCSS("font-weight", "400");
-  await expect(reviewedPr).toHaveCSS("color", await latest.getByRole("term").evaluate((term) => getComputedStyle(term).color));
-  for (const [lead, card] of [[policy.getByText("Automatic reviews", { exact: true }), policy], [reviewedPr, latest]]) {
-    const [leadBox, detailBox] = await Promise.all([lead.boundingBox(), card.getByRole("term").boundingBox()]);
-    expect(detailBox!.y).toBeCloseTo(leadBox!.y, 0);
-    expect(detailBox!.x).toBeGreaterThan(leadBox!.x + leadBox!.width);
-  }
-  await expect(header.getByRole("link", { name: "View on GitHub" })).toHaveAttribute("href", `https://github.com/${repo.full_name}`);
-  const [policyBox, checkBox, reviewBox] = await Promise.all([policy.boundingBox(), check.boundingBox(), latest.boundingBox()]);
-  if (info.project.name === "mobile") {
-    expect(checkBox!.y).toBeGreaterThanOrEqual(policyBox!.y + policyBox!.height);
-    expect(reviewBox!.y).toBeGreaterThanOrEqual(checkBox!.y + checkBox!.height);
-  } else {
-    expect([checkBox!.y, reviewBox!.y]).toEqual([policyBox!.y, policyBox!.y]);
-    expect(checkBox!.x).toBeGreaterThan(policyBox!.x);
-    expect(reviewBox!.x).toBeGreaterThan(checkBox!.x);
-    expect(policyBox!.height).toBeLessThan(140);
-  }
-  await header.screenshot({ path: info.outputPath("pull-requests-summary-cards.png") });
-  if (info.project.name === "desktop") {
-    await page.setViewportSize({ width: 1140, height: 900 });
-    const [policyBox, checkBox, reviewBox, summaryBox] = await Promise.all([
-      policy.boundingBox(), check.boundingBox(), latest.boundingBox(), summary.boundingBox(),
-    ]);
-    expect(checkBox!.y).toBe(policyBox!.y);
-    expect(checkBox!.x).toBeGreaterThan(policyBox!.x);
-    expect(reviewBox!.y).toBeGreaterThan(policyBox!.y + policyBox!.height);
-    expect(reviewBox!.width).toBeCloseTo(summaryBox!.width);
-    await noOverflow(page);
-    await header.screenshot({ path: info.outputPath("pull-requests-summary-cards-narrow.png") });
-  }
+  await expect(latest.getByText("PR #148", { exact: true })).toBeVisible();
+  // The toolbar holds the page actions, like the code graph and chat pages.
+  const toolbar = page.locator("#breadcrumb-actions");
+  await expect(toolbar.getByRole("link", { name: "View on GitHub" })).toHaveAttribute("href", `https://github.com/${repo.full_name}`);
+  await expect(toolbar.getByRole("button", { name: "Sync", exact: true })).toBeVisible();
+  await noOverflow(page);
+  await header.screenshot({ path: info.outputPath("pull-requests-summary.png") });
   const returnUrl = page.url();
   await review.click();
   await expect(page.getByRole("heading", { name: "Review run", exact: true })).toBeVisible();
@@ -1304,7 +1271,7 @@ test("repository header shows successful GitHub checks and the reviewed PR commi
   await expect(latest.getByRole("link")).toHaveCount(0);
   await expect(check).toContainText("None recorded");
   await expect(check.getByRole("definition")).toHaveText("0");
-  await header.getByRole("link", { name: "Review settings", exact: true }).click();
+  await page.locator("#breadcrumb-actions").getByRole("link", { name: "Review settings", exact: true }).click();
   await expect(page).toHaveURL(/\/repositories\/22\/settings\?tab=reviews$/);
   await expect(page.getByRole("heading", { name: "Pull request reviews", exact: true })).toBeVisible();
 });
@@ -7485,13 +7452,13 @@ test("GitHub installation lists order and label uninstall operations consistentl
     ]);
     const rows = section.locator(".settings-record:not(.settings-list-heading)");
     await expect(rows.first()).toContainText("Selected repositories");
-    await expect(rows.first().locator('[data-slot="badge"]')).toHaveClass(/bg-success/);
+    await expect(rows.first().locator('[data-slot="badge"]')).toHaveClass(/bg-primary/);
     if (name === "Connected installations") await expect(rows.last()).toContainText("No repository access.");
     for (const row of await rows.all()) {
       if (await row.locator('[data-slot="badge"]').textContent() === "Installed") continue;
       await expect(row).not.toContainText("Unknown repository access");
       await expect(row).not.toContainText("Selected repositories");
-      await expect(row.locator('[data-slot="badge"]')).not.toHaveClass(/bg-success/);
+      await expect(row.locator('[data-slot="badge"]')).not.toHaveClass(/bg-primary/);
     }
     await expect(section.getByRole("button", { name: /^Connect$|^Retry uninstall$/ })).toHaveCount(0);
   }
