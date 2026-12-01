@@ -36,6 +36,7 @@ import {
   FileCode2,
   History,
   RotateCcw,
+  Square,
   UserRound,
   GitBranch,
   GitCommitHorizontal,
@@ -1071,29 +1072,51 @@ function RunWorkspace({ detail, user, error, tick }: { detail: Schema["RunDetail
   const engine = run.engine === "chatgpt" ? "Codex (ChatGPT)" : run.engine === "claude_code" ? "Claude Code" : run.engine === "mortis" ? "Mortis" : "Retired engine";
   return <>
     {run.engine !== "mortis" && <p role="status" className="mb-6 text-sm text-muted-foreground">This historical review used a retired engine. Its saved results remain available. Start a new Mortis review from the pull request to run analysis again.</p>}
-    {pr.ignored && <p className="mb-6 rounded-lg border bg-muted/50 p-4 text-sm"><span role="status">This pull request is ignored.</span> <Link to={`/pulls/${pr.id}`} state={returnState} className="underline underline-offset-4">Open the pull request</Link> to restore reviews.</p>}
+    {pr.ignored && <p className={`mb-6 px-5 py-4 text-sm ${panel}`}><span role="status">This pull request is ignored.</span> <Link to={`/pulls/${pr.id}`} state={returnState} className="underline underline-offset-4">Open the pull request</Link> to restore reviews.</p>}
+    {/* Page actions sit in the breadcrumb toolbar, like the pull request, code graph and chat pages. */}
+    <PageToolbar>
+      <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
+        <Link to={`/pulls/${pr.id}`} state={returnState} aria-label={`Open pull request #${pr.number}`} title={`Open pull request #${pr.number}`}><GitPullRequest aria-hidden="true" /></Link>
+      </Button>
+      {can_write && !pr.ignored && <>
+        {run.engine === "mortis" && run.status === "blocked" && (run.owner_id == null || run.owner_id === user.id) && <Button size="sm" className="ml-1 rounded-full px-3.5 max-sm:size-9 max-sm:px-0 pointer-coarse:h-11 pointer-coarse:max-sm:w-11" disabled={action.isPending} onClick={() => action.mutate({ path: `/runs/${run.id}/retry` })}>
+          <Play aria-hidden="true" className="size-3.5 fill-current" /><span className="max-sm:sr-only">Resume review</span></Button>}
+        {(active(run.status) || run.status === "blocked") && <Button size="sm" variant="outline" className="ml-1 rounded-full px-3.5 max-sm:size-9 max-sm:px-0 pointer-coarse:h-11 pointer-coarse:max-sm:w-11" disabled={action.isPending} onClick={() => action.mutate({ path: `/runs/${run.id}/cancel` })}>
+          <Square aria-hidden="true" className="size-3 fill-current" /><span className="max-sm:sr-only">Cancel review</span></Button>}
+        {["failed", "partially_published"].includes(run.publication) && <Button size="sm" className="ml-1 rounded-full px-3.5 max-sm:size-9 max-sm:px-0 pointer-coarse:h-11 pointer-coarse:max-sm:w-11" disabled={action.isPending} onClick={() => action.mutate({ path: `/runs/${run.id}/publish` })}>
+          <RotateCcw aria-hidden="true" className="size-3.5" /><span className="max-sm:sr-only">Retry GitHub publication</span></Button>}
+      </>}
+    </PageToolbar>
     <div className="mb-6 min-w-0">
       {summaryJob && <PullSummaryActivity runId={run.id} jobId={summaryJob} />}
-      <PageTitle className="mb-0" title="Review run" titleMeta={titleBadges} actions={can_write && !pr.ignored && (active(run.status) || run.status === "blocked" || ["failed", "partially_published"].includes(run.publication)) && <div className="flex flex-wrap gap-2">
-            {run.engine === "mortis" && run.status === "blocked" && (run.owner_id == null || run.owner_id === user.id) && <Button size="sm" disabled={action.isPending} onClick={() => action.mutate({ path: `/runs/${run.id}/retry` })}>Resume review</Button>}
-            {(active(run.status) || run.status === "blocked") && <Button size="sm" variant="outline" disabled={action.isPending} onClick={() => action.mutate({ path: `/runs/${run.id}/cancel` })}>Cancel review</Button>}
-            {["failed", "partially_published"].includes(run.publication) && <Button size="sm" disabled={action.isPending} onClick={() => action.mutate({ path: `/runs/${run.id}/publish` })}>Retry GitHub publication</Button>}
-          </div>} footer={<>
-            <ErrorNotice error={action.error || error} />
-            <ErrorNotice error={run.error} />
-            <RunStages run={run} assessment={assessment} assessmentStatus={assessmentStatus} summaryStage={summaryStage} summaryPublicationPending={summaryPublicationPending} summarySyncFailed={summarySyncFailed}
-              statistics={<RunMetrics run={run} tokens={detail.total_tokens} />}>{stageDetails}</RunStages>
-          </>}>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
+      {/* Same quiet title as the pull request page: context line, title with its badges, then the stages. */}
+      <header data-slot="page-title" className="min-w-0">
+        <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+          <Link to={`/pulls/${pr.id}`} state={returnState} className="inline-flex min-w-0 items-center gap-1.5 rounded-sm font-medium text-foreground/80 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+            <GitPullRequest aria-hidden="true" className="size-3.5 shrink-0 text-primary" /><span className="tabular-nums">#{pr.number}</span><span className="max-w-72 truncate font-normal">{pr.title}</span>
+          </Link>
+          <span aria-hidden="true">·</span>
           <span>{date(run.created_at)}</span>
+          <span aria-hidden="true">·</span>
           <span>{label(run.trigger)}</span>
+          <span aria-hidden="true">·</span>
           <span className="inline-flex flex-wrap items-center gap-1.5">
             <GitCommitHorizontal aria-hidden="true" className="size-3.5 shrink-0" />
-            <span title={run.head_sha}>{run.head_sha.slice(0, 7)}</span>
-            <span>· {run.head_sha === pr.head_sha ? "Current commit" : "Earlier commit"}</span>
+            <span title={run.head_sha} className="font-mono">{run.head_sha.slice(0, 7)}</span>
+            <span>{run.head_sha === pr.head_sha ? "Current commit" : "Earlier commit"}</span>
           </span>
+        </p>
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Review run</h1>
+          {titleBadges}
         </div>
-      </PageTitle>
+        <div className="mt-4">
+          <ErrorNotice error={action.error || error} />
+          <ErrorNotice error={run.error} />
+          <RunStages run={run} assessment={assessment} assessmentStatus={assessmentStatus} summaryStage={summaryStage} summaryPublicationPending={summaryPublicationPending} summarySyncFailed={summarySyncFailed}
+            statistics={<RunMetrics run={run} tokens={detail.total_tokens} />}>{stageDetails}</RunStages>
+        </div>
+      </header>
       <div className="mt-2 space-y-3 text-xs empty:hidden">
         {(showAssessment || showVerification) && <section aria-label="Review stage updates" className="flex flex-wrap items-center gap-x-4 gap-y-3">
           {showAssessment && <div className="flex flex-wrap items-center gap-2">
