@@ -1,6 +1,5 @@
 import { AssessmentStatus as CandidateStatus } from "./components/assessment-status";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { toast } from "sonner";
 import { useQuery } from "@tanstack/react-query";
 import { useWorkspaceNavigation } from "./hooks/use-workspace-navigation";
@@ -28,7 +27,6 @@ import {
   Globe,
   LockKeyhole,
   Settings2,
-  type LucideIcon,
   ClipboardCheck,
   CircleCheck,
   CircleDot,
@@ -56,7 +54,7 @@ import { Button } from "./components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./components/ui/dialog";
 import { Badge, badgeRadius } from "./components/ui/badge";
 import { FilterBar } from "./components/filter-bar";
-import { breadcrumbActionsId } from "./components/app-breadcrumb";
+import { contextCode, inlineLink, PageActions, panel, StatusLine, toolbarAction } from "./components/page-header";
 import { FindingChatLink } from "./components/finding-chat-link";
 import { label } from "./lib/inbox-filters";
 import { RepositoryPulls } from "./components/repository-pulls";
@@ -107,29 +105,6 @@ import { runDuration } from "./lib/run-duration";
 import { ExecutionDuration } from "./components/execution-duration";
 import { PRCode } from "./components/pr-code";
 import { PROverview } from "./components/pr-overview";
-
-// The page toolbar and soft panels follow the code graph and repository chat pages.
-const chipCode = "min-w-0 shrink px-1.5 py-0 font-normal wrap-anywhere whitespace-normal";
-const panel = "rounded-2xl bg-[color-mix(in_oklab,var(--muted)_70%,var(--background))] dark:bg-[color-mix(in_oklab,var(--muted)_50%,var(--background))]";
-
-function PageToolbar({ children }: { children: ReactNode }) {
-  const [slot, setSlot] = useState<HTMLElement | null>(null);
-  useLayoutEffect(() => setSlot(document.getElementById(breadcrumbActionsId)), []);
-  return slot && createPortal(children, slot);
-}
-
-function StatusLine({ label, regionLabel, icon: Icon, badge, children }: {
-  label: string; regionLabel?: string; icon: LucideIcon; badge?: ReactNode; children: ReactNode;
-}) {
-  return <section aria-label={regionLabel ?? label} className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
-    <span className="inline-flex items-center gap-1.5">
-      <Icon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
-      <h2 className="font-medium text-foreground/80">{label}</h2>
-      {badge}
-    </span>
-    {children}
-  </section>;
-}
 
 function RunFeedback({ run, repositoryId, admin }: {
   run: Run; repositoryId: number; admin: boolean;
@@ -203,19 +178,6 @@ export function Repositories({ admin, section }: { admin: boolean; section?: "se
   const missingActivity = repos.error ? "Unavailable" : "None recorded";
   return <>
     {selected ? <>
-      <PageToolbar>
-        <Button type="button" variant="ghost" size="icon" className="pointer-coarse:size-11" disabled={syncPending}
-          aria-label={syncPending ? "Queuing sync…" : "Sync"} title="Sync pull requests from GitHub"
-          onClick={() => action.mutate({ path: syncPath }, {
-            onSuccess: () => toast.success("Sync queued", { description: "Pull requests will refresh when it finishes." }),
-          })}><RefreshCw aria-hidden="true" className={syncPending ? "motion-safe:animate-spin" : ""} /></Button>
-        {admin && <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
-          <Link to={`/repositories/${selected.id}/settings?tab=reviews`} aria-label="Review settings" title="Review settings"><Settings2 aria-hidden="true" /></Link>
-        </Button>}
-        <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
-          <a href={`https://github.com/${selected.full_name}`} target="_blank" rel="noreferrer" aria-label="View on GitHub" title="View on GitHub"><ExternalLinkIcon aria-hidden="true" /></a>
-        </Button>
-      </PageToolbar>
       {/* Same quiet title as the pull request page: context line, title, then one line of status. */}
       <header data-slot="page-title" className="mb-6 min-w-0">
         <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
@@ -226,10 +188,25 @@ export function Repositories({ admin, section }: { admin: boolean; section?: "se
           <span aria-hidden="true">·</span>
           <span className="wrap-anywhere font-medium text-foreground/80">{selected.full_name}</span>
         </p>
-        <h1 id="repository-pulls-heading" tabIndex={-1} data-pull-list-focus className="mt-2 text-2xl font-semibold tracking-tight outline-none sm:text-3xl">Pull requests</h1>
+        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-3">
+          <h1 id="repository-pulls-heading" tabIndex={-1} data-pull-list-focus className="min-w-0 flex-1 basis-64 text-2xl font-semibold tracking-tight outline-none sm:text-3xl">Pull requests</h1>
+          <PageActions>
+            <Button type="button" variant="ghost" size="icon" className="pointer-coarse:size-11" disabled={syncPending}
+              aria-label={syncPending ? "Queuing sync…" : "Sync"} title="Sync pull requests from GitHub"
+              onClick={() => action.mutate({ path: syncPath }, {
+                onSuccess: () => toast.success("Sync queued", { description: "Pull requests will refresh when it finishes." }),
+              })}><RefreshCw aria-hidden="true" className={syncPending ? "motion-safe:animate-spin" : ""} /></Button>
+            {admin && <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
+              <Link to={`/repositories/${selected.id}/settings?tab=reviews`} aria-label="Review settings" title="Review settings"><Settings2 aria-hidden="true" /></Link>
+            </Button>}
+            <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
+              <a href={`https://github.com/${selected.full_name}`} target="_blank" rel="noreferrer" aria-label="View on GitHub" title="View on GitHub"><ExternalLinkIcon aria-hidden="true" /></a>
+            </Button>
+          </PageActions>
+        </div>
         <div data-slot="repository-header-summary" className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
-          <StatusLine label="Review policy" regionLabel="Review configuration" icon={GitPullRequest}
-            badge={<Badge variant={selected.enabled ? "default" : "outline"}>{selected.enabled ? "Reviews enabled" : "Paused"}</Badge>}>
+          <StatusLine label="Review policy" regionLabel="Review configuration" icon={GitPullRequest}>
+            <Badge variant={selected.enabled ? "default" : "outline"}>{selected.enabled ? "Reviews enabled" : "Paused"}</Badge>
             {selected.enabled ? <>
               <span>{selected.settings.automatic ? "Automatic reviews" : "Manual reviews only"}</span>
               <dl className="flex items-baseline gap-1.5"><dt>File limit</dt><dd className="text-foreground/80 tabular-nums">{selected.settings.max_files == null ? "No limit" : `${selected.settings.max_files} files per review`}</dd></dl>
@@ -244,7 +221,7 @@ export function Repositories({ admin, section }: { admin: boolean; section?: "se
               <span>PR #{latestReview.number}</span>
               <dl className="flex items-baseline gap-1.5"><dt>Reviewed commit</dt><dd><Badge asChild variant="secondary" className="px-1.5 py-0 font-normal"><code>{latestReview.head_sha.slice(0, 7)}</code></Badge></dd></dl>
               {reviewInProgress && <span>Review in progress</span>}
-              <Link className="inline-flex min-h-6 items-center gap-0.5 rounded-sm font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring pointer-coarse:min-h-11"
+              <Link className={inlineLink}
                 to={`/runs/${latestReview.run_id}`} state={{ inbox: getInboxReturn(location.state), repository: returnPath }}
                 aria-label={`View review for PR #${latestReview.number}`} title={`Reviewed commit ${latestReview.head_sha}`}>
                 View review<ChevronRight aria-hidden="true" className="size-3.5" />
@@ -444,23 +421,6 @@ export function PullDetail({ admin }: { admin: boolean }) {
         </DialogFooter>
       </DialogContent>
     </Dialog>
-    {/* Page actions sit in the breadcrumb toolbar, like the code graph and chat pages. */}
-    <PageToolbar>
-      {repository.chat_settings?.enabled !== false && !pr.ignored && <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
-        <Link to={{ pathname: `/repositories/${repository.id}/chat`, search: "?" + new URLSearchParams({ pr: pr.id }) }}
-          state={{ inbox: inboxReturn, repository: repositoryReturn }} aria-label="Ask about this PR" title="Ask about this PR"><MessageSquare aria-hidden="true" /></Link>
-      </Button>}
-      {/* On the smallest phones the GitHub link moves to the context line so the breadcrumb keeps room. */}
-      <Button asChild variant="ghost" size="icon" className="max-[400px]:hidden pointer-coarse:size-11">
-        <a href={pr.url} target="_blank" rel="noreferrer" aria-label="View on GitHub" title="View on GitHub"><ExternalLinkIcon aria-hidden="true" /></a>
-      </Button>
-      {can_write && pr.state === "open" && <Button size="sm" aria-describedby={reviewUnavailable ? "review-unavailable" : undefined} className="ml-1 rounded-full px-3.5 max-sm:size-9 max-sm:px-0 pointer-coarse:h-11 pointer-coarse:max-sm:w-11"
-        disabled={action.isPending || running || pr.ignored || !repository.enabled || repository.connection_requires_setup}
-        onClick={async () => {
-          const run = await action.mutateAsync({ path: `/pulls/${id}/runs`, body: {} }).catch(() => null);
-          if (run) navigate(`/runs/${run.id}`, { state: { inbox: inboxReturn, repository: repositoryReturn } });
-        }}><Play aria-hidden="true" className="size-3.5 fill-current" /><span className="max-sm:sr-only">Run review</span></Button>}
-    </PageToolbar>
     <div className="min-w-0">
     {/* A quiet title like the chat thread: the context line sits above, the actions live in the toolbar. */}
     <header data-slot="page-title" className="mb-6 min-w-0">
@@ -471,18 +431,34 @@ export function PullDetail({ admin }: { admin: boolean }) {
         <span aria-hidden="true">·</span>
         <span className="inline-flex min-w-0 items-center gap-1.5">
           <GitBranch aria-hidden="true" className="size-3.5 shrink-0" />
-          <Badge asChild variant="secondary" className={chipCode}><code>{pr.head_ref}</code></Badge>
+          <Badge asChild variant="secondary" className={contextCode}><code>{pr.head_ref}</code></Badge>
         </span>
         <span className="inline-flex items-center gap-1.5">
           <GitCommitHorizontal aria-hidden="true" className="size-3.5 shrink-0" />
-          <Badge asChild variant="secondary" className={chipCode}><code title={pr.head_sha}>{pr.head_sha.slice(0, 7)}</code></Badge>
+          <Badge asChild variant="secondary" className={contextCode}><code title={pr.head_sha}>{pr.head_sha.slice(0, 7)}</code></Badge>
         </span>
         {pr.draft && <><span aria-hidden="true">·</span><span>Draft</span></>}
-        <a href={pr.url} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-1 rounded-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring min-[401px]:hidden">GitHub<ArrowUpRight aria-hidden="true" className="size-3.5" /></a>
       </p>
-      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <h1 ref={heading} tabIndex={-1} className="min-w-0 text-2xl font-semibold tracking-tight text-balance wrap-anywhere outline-none sm:text-3xl"><span className="sr-only">#{pr.number} </span>{pr.title}</h1>
-        <Status value={pr.state} />
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-3">
+        <div className="flex min-w-0 flex-1 basis-64 flex-wrap items-center gap-x-3 gap-y-1.5">
+          <h1 ref={heading} tabIndex={-1} className="min-w-0 text-2xl font-semibold tracking-tight text-balance wrap-anywhere outline-none sm:text-3xl"><span className="sr-only">#{pr.number} </span>{pr.title}</h1>
+          <Status value={pr.state} />
+        </div>
+        <PageActions>
+          {repository.chat_settings?.enabled !== false && !pr.ignored && <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
+            <Link to={{ pathname: `/repositories/${repository.id}/chat`, search: "?" + new URLSearchParams({ pr: pr.id }) }}
+              state={{ inbox: inboxReturn, repository: repositoryReturn }} aria-label="Ask about this PR" title="Ask about this PR"><MessageSquare aria-hidden="true" /></Link>
+          </Button>}
+          <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
+            <a href={pr.url} target="_blank" rel="noreferrer" aria-label="View on GitHub" title="View on GitHub"><ExternalLinkIcon aria-hidden="true" /></a>
+          </Button>
+          {can_write && pr.state === "open" && <Button size="sm" aria-describedby={reviewUnavailable ? "review-unavailable" : undefined} className={toolbarAction}
+            disabled={action.isPending || running || pr.ignored || !repository.enabled || repository.connection_requires_setup}
+            onClick={async () => {
+              const run = await action.mutateAsync({ path: `/pulls/${id}/runs`, body: {} }).catch(() => null);
+              if (run) navigate(`/runs/${run.id}`, { state: { inbox: inboxReturn, repository: repositoryReturn } });
+            }}><Play aria-hidden="true" className="size-3.5 fill-current" />Run review</Button>}
+        </PageActions>
       </div>
       <section aria-label="Latest review" className="mt-4 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
@@ -497,7 +473,7 @@ export function PullDetail({ admin }: { admin: boolean }) {
             {latest.head_sha === pr.head_sha ? "Current commit" : "Earlier commit"}
             <Badge asChild variant="secondary" className="px-1.5 py-0 font-normal"><code title={latest.head_sha}>{latest.head_sha.slice(0, 7)}</code></Badge>
           </span>
-          <Link className="inline-flex min-h-6 items-center gap-0.5 rounded-sm font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring pointer-coarse:min-h-11"
+          <Link className={inlineLink}
             to={`/runs/${latest.id}`} state={{ inbox: inboxReturn, repository: repositoryReturn }}>Inspect review<ChevronRight aria-hidden="true" className="size-3.5" /></Link>
         </> : <span>A review records findings and coverage for this commit.</span>}
       </section>
@@ -1073,20 +1049,6 @@ function RunWorkspace({ detail, user, error, tick }: { detail: Schema["RunDetail
   return <>
     {run.engine !== "mortis" && <p role="status" className="mb-6 text-sm text-muted-foreground">This historical review used a retired engine. Its saved results remain available. Start a new Mortis review from the pull request to run analysis again.</p>}
     {pr.ignored && <p className={`mb-6 px-5 py-4 text-sm ${panel}`}><span role="status">This pull request is ignored.</span> <Link to={`/pulls/${pr.id}`} state={returnState} className="underline underline-offset-4">Open the pull request</Link> to restore reviews.</p>}
-    {/* Page actions sit in the breadcrumb toolbar, like the pull request, code graph and chat pages. */}
-    <PageToolbar>
-      <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
-        <Link to={`/pulls/${pr.id}`} state={returnState} aria-label={`Open pull request #${pr.number}`} title={`Open pull request #${pr.number}`}><GitPullRequest aria-hidden="true" /></Link>
-      </Button>
-      {can_write && !pr.ignored && <>
-        {run.engine === "mortis" && run.status === "blocked" && (run.owner_id == null || run.owner_id === user.id) && <Button size="sm" className="ml-1 rounded-full px-3.5 max-sm:size-9 max-sm:px-0 pointer-coarse:h-11 pointer-coarse:max-sm:w-11" disabled={action.isPending} onClick={() => action.mutate({ path: `/runs/${run.id}/retry` })}>
-          <Play aria-hidden="true" className="size-3.5 fill-current" /><span className="max-sm:sr-only">Resume review</span></Button>}
-        {(active(run.status) || run.status === "blocked") && <Button size="sm" variant="outline" className="ml-1 rounded-full px-3.5 max-sm:size-9 max-sm:px-0 pointer-coarse:h-11 pointer-coarse:max-sm:w-11" disabled={action.isPending} onClick={() => action.mutate({ path: `/runs/${run.id}/cancel` })}>
-          <Square aria-hidden="true" className="size-3 fill-current" /><span className="max-sm:sr-only">Cancel review</span></Button>}
-        {["failed", "partially_published"].includes(run.publication) && <Button size="sm" className="ml-1 rounded-full px-3.5 max-sm:size-9 max-sm:px-0 pointer-coarse:h-11 pointer-coarse:max-sm:w-11" disabled={action.isPending} onClick={() => action.mutate({ path: `/runs/${run.id}/publish` })}>
-          <RotateCcw aria-hidden="true" className="size-3.5" /><span className="max-sm:sr-only">Retry GitHub publication</span></Button>}
-      </>}
-    </PageToolbar>
     <div className="mb-6 min-w-0">
       {summaryJob && <PullSummaryActivity runId={run.id} jobId={summaryJob} />}
       {/* Same quiet title as the pull request page: context line, title with its badges, then the stages. */}
@@ -1106,9 +1068,24 @@ function RunWorkspace({ detail, user, error, tick }: { detail: Schema["RunDetail
             <span>{run.head_sha === pr.head_sha ? "Current commit" : "Earlier commit"}</span>
           </span>
         </p>
-        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
-          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Review run</h1>
-          {titleBadges}
+        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-3">
+          <div className="flex min-w-0 flex-1 basis-64 flex-wrap items-center gap-x-3 gap-y-1.5">
+            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Review run</h1>
+            {titleBadges}
+          </div>
+          <PageActions>
+            <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
+              <Link to={`/pulls/${pr.id}`} state={returnState} aria-label={`Open pull request #${pr.number}`} title={`Open pull request #${pr.number}`}><GitPullRequest aria-hidden="true" /></Link>
+            </Button>
+            {can_write && !pr.ignored && <>
+              {run.engine === "mortis" && run.status === "blocked" && (run.owner_id == null || run.owner_id === user.id) && <Button size="sm" className={toolbarAction} disabled={action.isPending} onClick={() => action.mutate({ path: `/runs/${run.id}/retry` })}>
+                <Play aria-hidden="true" className="size-3.5 fill-current" />Resume review</Button>}
+              {(active(run.status) || run.status === "blocked") && <Button size="sm" variant="outline" className={toolbarAction} disabled={action.isPending} onClick={() => action.mutate({ path: `/runs/${run.id}/cancel` })}>
+                <Square aria-hidden="true" className="size-3 fill-current" />Cancel review</Button>}
+              {["failed", "partially_published"].includes(run.publication) && <Button size="sm" className={toolbarAction} disabled={action.isPending} onClick={() => action.mutate({ path: `/runs/${run.id}/publish` })}>
+                <RotateCcw aria-hidden="true" className="size-3.5" />Retry GitHub publication</Button>}
+            </>}
+          </PageActions>
         </div>
         <div className="mt-4">
           <ErrorNotice error={action.error || error} />

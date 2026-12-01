@@ -1250,8 +1250,8 @@ test("repository status line shows successful GitHub checks and the reviewed PR 
   await expect(review).toHaveAttribute("href", "/runs/run");
   await expect(review).toHaveAttribute("title", `Reviewed commit ${"c".repeat(40)}`);
   await expect(latest.getByText("PR #148", { exact: true })).toBeVisible();
-  // The toolbar holds the page actions, like the code graph and chat pages.
-  const toolbar = page.locator("#breadcrumb-actions");
+  // The page actions sit on the title row.
+  const toolbar = header;
   await expect(toolbar.getByRole("link", { name: "View on GitHub" })).toHaveAttribute("href", `https://github.com/${repo.full_name}`);
   await expect(toolbar.getByRole("button", { name: "Sync", exact: true })).toBeVisible();
   await noOverflow(page);
@@ -1271,7 +1271,7 @@ test("repository status line shows successful GitHub checks and the reviewed PR 
   await expect(latest.getByRole("link")).toHaveCount(0);
   await expect(check).toContainText("None recorded");
   await expect(check.getByRole("definition")).toHaveText("0");
-  await page.locator("#breadcrumb-actions").getByRole("link", { name: "Review settings", exact: true }).click();
+  await header.getByRole("link", { name: "Review settings", exact: true }).click();
   await expect(page).toHaveURL(/\/repositories\/22\/settings\?tab=reviews$/);
   await expect(page.getByRole("heading", { name: "Pull request reviews", exact: true })).toBeVisible();
 });
@@ -4299,13 +4299,13 @@ for (const available of [true, false]) {
   });
 }
 
-test("PR toolbar review action updates as a review starts and finishes", async ({ page }) => {
+test("PR title review action updates as a review starts and finishes", async ({ page }) => {
   await mock(page);
   await page.clock.install();
   let status: Run["status"] = "completed";
   await mockPullDetail(page, () => ({ pull_request: pr, repository: repo, runs: [{ ...run, status }], findings: [], can_write: true }));
   await page.goto("/pulls/pr");
-  const header = page.locator("#breadcrumb-actions");
+  const header = page.locator('[data-slot="page-title"]');
   await expect(header.getByRole("button", { name: "Run review", exact: true })).toBeEnabled();
   status = "running";
   await page.clock.fastForward(6000);
@@ -4316,10 +4316,10 @@ test("PR toolbar review action updates as a review starts and finishes", async (
   await expect(header.getByRole("button", { name: "Run review", exact: true })).toBeEnabled();
 });
 
-test("PR toolbar runs a review using the repository default connection", async ({ page }) => {
+test("PR title runs a review using the repository default connection", async ({ page }) => {
   const requests = await mock(page);
   await page.goto("/pulls/pr");
-  const header = page.locator("#breadcrumb-actions");
+  const header = page.locator('[data-slot="page-title"]');
   const review = header.getByRole("button", { name: "Run review", exact: true });
   await expect(review).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Review connection", exact: true })).toHaveCount(0);
@@ -9029,14 +9029,14 @@ for (const state of ["merged", "closed", "paused", "running", "viewer", "fork"] 
     }));
     await page.goto("/pulls/pr");
     const summary = page.getByRole("region", { name: "Latest review" });
-    const header = page.locator("#breadcrumb-actions");
+    const header = page.locator('[data-slot="page-title"]');
     const messages = {
       merged: "Reviews can only run on open pull requests.", closed: "Reviews can only run on open pull requests.", paused: "Reviews are paused.",
       running: "A review is already queued or running.", viewer: "You have read-only access",
       fork: "Fork reviews require a manual start.",
     };
     if (["running", "merged", "closed"].includes(state)) await expect(page.getByText(messages[state], { exact: true })).toHaveCount(0);
-    else await expect(page.locator('[data-slot="page-title"]')).toContainText(messages[state]);
+    else await expect(header).toContainText(messages[state]);
     await expect(summary.getByRole("button")).toHaveCount(0);
     if (["viewer", "merged", "closed"].includes(state)) {
       await expect(header.getByRole("button")).toHaveCount(0);
