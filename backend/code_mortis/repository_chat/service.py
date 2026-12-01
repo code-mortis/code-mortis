@@ -150,7 +150,8 @@ def branch_head(db, repo, branch):
             raise HTTPException(404, "The branch is unavailable.") from None
         raise
     try:
-        return TypeAdapter(GitSha).validate_python((data.get("commit") or {}).get("sha") if isinstance(data, dict) else None)
+        commit = data.get("commit") if isinstance(data, dict) else None
+        return TypeAdapter(GitSha).validate_python(commit.get("sha") if isinstance(commit, dict) else None)
     except ValueError:
         raise HTTPException(422, "GitHub did not return a valid branch head.") from None
 

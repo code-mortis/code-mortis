@@ -915,6 +915,12 @@ test("ask about a pull request and keep its scope in the saved chat", async ({ p
   await expect(page.getByRole("navigation", { name: "Previous chats" }).getByText("PR #12")).toBeVisible();
 });
 
+test("ignore a pull request id that is not one path segment", async ({ page }) => {
+  await mockRepository(page);
+  await page.goto(chatPage + "?pr=" + encodeURIComponent("../settings"));
+  await expect(page.getByRole("combobox", { name: "Scope: Default branch" })).toBeVisible();
+});
+
 test("choose a branch scope before the first message", async ({ page }) => {
   const server = await mockRepository(page);
   await page.goto(chatPage);

@@ -60,7 +60,7 @@ function ArtifactList({ repositoryId }: { repositoryId: string }) {
     <ErrorNotice error={list.error} title="Could not load artifacts" />
     {list.isPending ? <div aria-label="Loading artifacts" className="space-y-2">
       {[0, 1, 2].map((row) => <Skeleton key={row} className="h-14 rounded-lg" />)}
-    </div> : !list.error && items.length === 0 ? <Empty title={kind ? "No artifacts of this kind" : "No artifacts yet"}>
+    </div> : items.length === 0 ? !list.error && <Empty title={kind ? "No artifacts of this kind" : "No artifacts yet"}>
       Ask the chat for a plan, file, chart, or diagram. <Link className="underline" to={base + "/chat"}>Open repository chat</Link>
     </Empty> : <ul aria-label="Artifacts" className="divide-y rounded-lg border">
       {items.map((item) => {
