@@ -14,6 +14,9 @@ type Camera = Point & { scale: number; zoom: number };
 
 const nameOf = (node: GraphNode) => node.path.split("/").at(-1) || node.path;
 const bandRadii = [4.5, 7.5, 11];
+// Dots are drawn smaller than their layout footprint so the graph reads as an airy constellation.
+const dotScale = 0.6;
+const highlightFade = 160;
 const bandDelay = 160;
 const bandFadeDuration = 180;
 
@@ -23,9 +26,12 @@ function fit(nodes: PositionedNode[], size: Size): Camera {
   const right = Math.max(...nodes.map((node) => node.x + node.radius));
   const top = Math.min(...nodes.map((node) => node.y - node.radius));
   const bottom = Math.max(...nodes.map((node) => node.y + node.radius));
-  const padding = 88;
-  const scale = Math.max(0.01, Math.min(2.2, (size.width - padding) / (right - left), (size.height - padding) / (bottom - top)));
-  return { x: (left + right) / 2, y: (top + bottom) / 2, scale, zoom: 1 };
+  // Keep the graph clear of the search dock at the bottom of the view.
+  const dock = Math.min(200, size.height / 3);
+  const scale = Math.max(0.01, Math.min(3.2, (size.width - 96) / (right - left), (size.height - dock - 64) / (bottom - top)));
+  // Shift up only as far as needed to clear the dock.
+  const overlap = Math.max(0, ((bottom - top) * scale + size.height) / 2 + dock - size.height);
+  return { x: (left + right) / 2, y: (top + bottom) / 2 + overlap / scale, scale, zoom: 1 };
 }
 
 function project(point: Point, camera: Camera, size: Size) {
@@ -53,6 +59,24 @@ export function RepositoryGraphCanvas({
   const [hover, setHover] = useState<string | null>(null);
   const [keyboard, setKeyboard] = useState<string | null>(null);
   const [cameraVersion, setCameraVersion] = useState(0);
+  const [fade, setFade] = useState(1);
+  const highlighted = hover ?? keyboard;
+  const wasHighlighted = useRef(false);
+  useLayoutEffect(() => {
+    const entering = !!highlighted && !wasHighlighted.current;
+    wasHighlighted.current = !!highlighted;
+    if (!entering || window.matchMedia("(prefers-reduced-motion: reduce)").matches) { setFade(1); return; }
+    const start = performance.now();
+    let frame = 0;
+    const step = (time: number) => {
+      const progress = Math.min(1, (time - start) / highlightFade);
+      setFade(1 - (1 - progress) ** 3);
+      if (progress < 1) frame = requestAnimationFrame(step);
+    };
+    setFade(0);
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+  }, [highlighted]);
   const sizedNodes = useMemo(() => graph.nodes.map((node) => {
     const share = node.kind === "file" && graph.max_connections > 0
       ? (node.incoming + node.outgoing) / graph.max_connections : 0;
@@ -180,10 +204,9 @@ export function RepositoryGraphCanvas({
       const background = style.getPropertyValue("--background").trim();
       const muted = style.getPropertyValue("--muted-foreground").trim();
       const border = style.getPropertyValue("--border").trim();
-      const caution = style.getPropertyValue("--code-number").trim() || "#946020";
-      const success = style.getPropertyValue("--code-added").trim() || "#58703b";
-      const bandColors = [muted, caution, success];
-      const highlighted = hover ?? keyboard;
+      // Incoming imports use a second hue instead of dashes so both directions read as solid links.
+      const inbound = style.getPropertyValue("--code-function").trim() || muted;
+      const mix = (from: number, to: number) => from + (to - from) * fade;
       const focused = nodes.find((node) => node.path === focus)?.id;
       const emphasis = highlighted ?? focused;
       const neighbors = new Set<string>();
@@ -203,25 +226,23 @@ export function RepositoryGraphCanvas({
         const angle = Math.atan2(to.y - from.y, to.x - from.x);
         const tangentX = Math.cos(angle);
         const tangentY = Math.sin(angle);
-        const startOffset = raised ? source.radius * sourceMotion.radiusScale * scale : 0;
-        const endOffset = target.radius * targetMotion.radiusScale * scale + 2;
+        const startOffset = raised ? source.radius * dotScale * sourceMotion.radiusScale * scale + 1 : 0;
+        const endOffset = target.radius * dotScale * targetMotion.radiusScale * scale + 2;
         if (raised && Math.hypot(to.x - from.x, to.y - from.y) <= startOffset + endOffset) return;
         const endX = to.x - tangentX * endOffset;
         const endY = to.y - tangentY * endOffset;
         ctx.lineWidth = 1;
-        ctx.globalAlpha = (raised ? 0.9 : highlighted ? 0.24 : 0.72) * visibility;
-        ctx.strokeStyle = raised ? (outgoing ? primary : muted) : border;
-        ctx.setLineDash(incoming ? [4, 4] : []);
+        ctx.globalAlpha = (raised ? mix(0.3, 0.9) : highlighted ? mix(0.6, 0.12) : 0.6) * visibility;
+        ctx.strokeStyle = raised ? (outgoing ? primary : inbound) : border;
         ctx.beginPath();
         ctx.moveTo(from.x + tangentX * startOffset, from.y + tangentY * startOffset);
         ctx.lineTo(endX, endY);
         ctx.stroke();
         if (outgoing || incoming) {
-          ctx.setLineDash([]);
           ctx.beginPath();
-          ctx.moveTo(endX - 6 * Math.cos(angle - Math.PI / 6), endY - 6 * Math.sin(angle - Math.PI / 6));
+          ctx.moveTo(endX - 5 * Math.cos(angle - Math.PI / 7), endY - 5 * Math.sin(angle - Math.PI / 7));
           ctx.lineTo(endX, endY);
-          ctx.lineTo(endX - 6 * Math.cos(angle + Math.PI / 6), endY - 6 * Math.sin(angle + Math.PI / 6));
+          ctx.lineTo(endX - 5 * Math.cos(angle + Math.PI / 7), endY - 5 * Math.sin(angle + Math.PI / 7));
           ctx.stroke();
         }
       };
@@ -238,16 +259,27 @@ export function RepositoryGraphCanvas({
         if (!visibility) continue;
         const point = points.get(node.id)!;
         const emphasized = node.id === emphasis;
+        const related = neighbors.has(node.id);
+        const radius = node.radius * dotScale * radiusScale * scale;
+        if (emphasized) {
+          // A soft ring marks the node whose connections are shown.
+          ctx.beginPath();
+          ctx.ellipse(point.x, point.y, radius + 4, radius + 4, 0, 0, Math.PI * 2);
+          ctx.globalAlpha = 0.18 * visibility;
+          ctx.fillStyle = primary;
+          ctx.fill();
+        }
         ctx.beginPath();
-        ctx.arc(point.x, point.y, node.radius * radiusScale * scale, 0, Math.PI * 2);
+        ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
         ctx.globalAlpha = visibility;
         ctx.fillStyle = background;
         ctx.fill();
-        const opacity = highlighted && !emphasized && !neighbors.has(node.id) ? 0.32 : emphasized ? 1 : 0.82;
+        const opacity = emphasized ? 1 : highlighted && !related ? mix(0.82, 0.2) : 0.82;
         ctx.globalAlpha = opacity * visibility;
-        ctx.fillStyle = bandColors[node.band];
+        ctx.fillStyle = emphasized ? primary : highlighted && related ? foreground : muted;
         ctx.fill();
         if (node.id === keyboard) {
+          ctx.globalAlpha = 1;
           ctx.strokeStyle = primary;
           ctx.lineWidth = 1.5;
           ctx.stroke();
@@ -261,7 +293,8 @@ export function RepositoryGraphCanvas({
         const dense = nodes.length > 300;
         const labelLimit = Math.min(Math.floor(8 + camera.zoom * 21), dense ? 16 : nodes.length);
         let checked = 0;
-        ctx.font = "500 12px Inter, sans-serif";
+        const zoomFade = Math.max(0, Math.min(1, (camera.zoom - 0.55) / 0.35));
+        ctx.font = "500 11px Inter Variable, Inter, sans-serif";
         ctx.textBaseline = "top";
         ctx.lineWidth = 3;
         ctx.strokeStyle = background;
@@ -274,18 +307,19 @@ export function RepositoryGraphCanvas({
           const label = nameOf(node);
           const width = ctx.measureText(label).width + 4;
           const x = point.x - width / 2;
-          const y = point.y + node.radius * scale + 4;
+          const y = point.y + node.radius * dotScale * scale + 5;
           if (x < 0 || x + width > size.width || y < 0 || y + 14 > size.height
             || boxes.some((box) => x < box.x + box.width && x + width > box.x && y < box.y + box.height && y + 14 > box.y)
             || !priority && nodes.some((other) => {
               const position = points.get(other.id)!;
-              const radius = other.radius * scale;
+              const radius = other.radius * dotScale * scale;
               return other.id !== node.id && x < position.x + radius && x + width > position.x - radius
                 && y < position.y + radius && y + 14 > position.y - radius;
             })) continue;
           boxes.push({ x, y, width, height: 14 });
-          ctx.globalAlpha = highlighted && order(node) === 3 ? 0.36 : 1;
-          ctx.fillStyle = node.id === emphasis ? primary : foreground;
+          const rank = order(node);
+          ctx.globalAlpha = rank < 3 ? 1 : (highlighted ? mix(1, 0.25) : 1) * zoomFade;
+          ctx.fillStyle = node.id === emphasis ? primary : rank < 3 ? foreground : muted;
           ctx.strokeText(label, x + 2, y);
           ctx.fillText(label, x + 2, y);
         }
@@ -296,7 +330,7 @@ export function RepositoryGraphCanvas({
     const observer = new MutationObserver(draw);
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
     return () => observer.disconnect();
-  }, [bandMotion, byId, camera, direction, dotRevealDuration, focus, graph.edges, hover, keyboard, nodes, revealTime, size]);
+  }, [bandMotion, byId, camera, direction, dotRevealDuration, fade, focus, graph.edges, highlighted, keyboard, nodes, revealTime, size]);
 
   function moveCamera(next: Camera) {
     cameras.current.set(viewKey, next);
@@ -339,7 +373,7 @@ export function RepositoryGraphCanvas({
       if (!opacity) continue;
       const center = project(node, camera, size);
       const delta = Math.hypot(center.x - point.x, center.y - point.y);
-      if (delta < distance && delta <= Math.max(7, node.radius * radiusScale * camera.scale * camera.zoom + 3)) {
+      if (delta < distance && delta <= Math.max(8, node.radius * dotScale * radiusScale * camera.scale * camera.zoom + 4)) {
         closest = node;
         distance = delta;
       }
@@ -403,8 +437,8 @@ export function RepositoryGraphCanvas({
         }
       }} />
     {!ready && (currentLayout?.failed
-      ? <p role="alert" className="pointer-events-none absolute inset-x-0 top-4 text-center text-sm text-muted-foreground">Graph layout is unavailable. Search for an indexed file.</p>
-      : <p role="status" className="pointer-events-none absolute inset-x-0 top-4 text-center text-sm text-muted-foreground">Arranging files…</p>)}
+      ? <p role="alert" className="pointer-events-none absolute inset-x-0 top-1/3 px-6 text-center text-sm text-muted-foreground">Graph layout is unavailable. Search for an indexed file.</p>
+      : <p role="status" className="pointer-events-none absolute inset-x-0 top-1/3 text-center text-sm text-muted-foreground">Arranging files…</p>)}
     {activeNode && <span aria-live="polite" className="sr-only">{activeNode.path}</span>}
     {hoverNode && tooltip && <div role="tooltip" className="pointer-events-none absolute z-10 max-w-52 rounded-md border bg-popover px-2.5 py-2 text-xs text-popover-foreground shadow-sm"
       style={{ left: Math.max(0, Math.min(tooltip.x + 10, size.width - 210)), top: Math.max(0, tooltip.y - 68) }}>

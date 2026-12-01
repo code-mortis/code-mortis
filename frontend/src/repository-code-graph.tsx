@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Reac
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { ArrowLeft, FileCode2, GitBranch, MessageSquare, Network, Search, Settings2, SlidersHorizontal, Unplug } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, FileCode2, Folder, GitBranch, MessageSquare, Network, Search, Settings2, SlidersHorizontal, Unplug } from "lucide-react";
 import { api, type ApiError, type Schema } from "./api";
 import { Code, Empty, ErrorNotice, FeatureOff, Loading, PageTitle } from "./components/common";
 import { RepositoryGraphCanvas, type GraphDirection, type GraphNode, type GraphView } from "./components/repository-graph-canvas";
@@ -12,7 +12,6 @@ import { Button } from "./components/ui/button";
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "./components/ui/combobox";
 import { InputGroupAddon } from "./components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "./components/ui/popover";
-import { useSidebar } from "./components/ui/sidebar";
 
 type Filters = { folder: string; language: string; direction: GraphDirection; hideUnlinked: boolean };
 type FilterOption = { value: string; label: string };
@@ -70,7 +69,7 @@ export default function RepositoryCodeGraph({ admin }: { admin: boolean }) {
     setAttempt((previous) => previous + 1);
     void overview.refetch();
   }
-  return <section className="pb-24" aria-labelledby="repository-code-graph-title">
+  return <section aria-labelledby="repository-code-graph-title">
     {snapshot?.commit_sha && snapshot.snapshot_id && (snapshot.status === "ready" || snapshot.status === "partial")
       ? <GraphWorkspace key={`${repositoryId}:${snapshot.snapshot_id}:${attempt}`} base={base} scope={scope} snapshot={snapshot} commit={snapshot.commit_sha} refresh={refresh} settings={settings} />
       : snapshot?.status === "disabled" ? <>
@@ -179,8 +178,8 @@ function GraphWorkspace({ base, scope, snapshot, commit, refresh, settings }: {
   const [query, setQuery] = useState("");
   const [zoomControls, setZoomControls] = useState<HTMLDivElement | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
+  const dock = useRef<HTMLDivElement>(null);
   const canvasView = useRef<{ graph: GraphView; key: string; focus: string | null }>(null);
-  const { open: sidebarOpen } = useSidebar();
   const filterOptions = useMemo<FilterOptions>(() => {
     const folders = new Set<string>();
     const languages = new Set<string>();
@@ -262,63 +261,39 @@ function GraphWorkspace({ base, scope, snapshot, commit, refresh, settings }: {
     </div>
   </>;
 
+  const notice = [
+    snapshot.status === "partial" && "Some imports could not be resolved.",
+    snapshot.observed_sha && snapshot.observed_sha !== commit && "The default branch has changed since this index was created.",
+    graph?.mode === "folders" && "Folders summarize the index. Select a folder or search for a file.",
+    graph?.truncated && "This view is limited. Narrow the graph or search for a file.",
+  ].filter(Boolean).join(" ");
+  const focusBar = (focusPath || filters.folder) ? <div data-replaces-breadcrumb className="mr-1 flex min-w-0 items-center gap-1 border-r pr-1 sm:pr-2">
+    <Button type="button" variant="ghost" size="icon" aria-label="Repository graph" title="Repository graph" className="pointer-coarse:size-11" onClick={leaveFocus}>
+      <ArrowLeft aria-hidden="true" />
+    </Button>
+    {focus ? <Link relative="path" to={"../code/file?" + new URLSearchParams({ path: focus.path, commit_sha: commit })}
+      className="group flex h-9 min-w-0 items-center gap-2 rounded-md px-2 text-xs max-sm:size-9 max-sm:justify-center max-sm:px-0 pointer-coarse:max-sm:size-11 text-muted-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+      aria-label={"Open " + focus.path} title={focus.path}>
+      <FileCode2 aria-hidden="true" className="size-4 shrink-0 text-primary" />
+      <span className="truncate text-sm font-medium text-foreground max-sm:sr-only sm:max-w-48">{filename(focus.path)}</span>
+      <span className="hidden shrink-0 md:inline">{focus.outgoing} imports · {focus.incoming} imported by</span>
+      <ArrowUpRight aria-hidden="true" className="hidden size-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 sm:block" />
+    </Link> : <span className="flex h-9 min-w-0 items-center gap-2 px-2">
+      <Folder aria-hidden="true" className="size-4 shrink-0 text-primary" />
+      <span className="max-w-28 truncate text-sm font-medium sm:max-w-48">{filters.folder}</span>
+    </span>}
+    {focusPath && <div role="group" aria-label="Connection depth" className="flex shrink-0 items-center gap-0.5 rounded-full bg-muted p-0.5">
+      {([1, 2] as const).map((value) => <button key={value} type="button" aria-pressed={depth === value}
+        className="inline-flex h-7 items-center rounded-full px-2.5 text-xs whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-background aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-xs pointer-coarse:h-10"
+        aria-label={`${value} ${value === 1 ? "hop" : "hops"}`}
+        onClick={() => changeView({ depth: value === 2 ? "2" : null })}>{value}<span className="max-sm:hidden">&nbsp;{value === 1 ? "hop" : "hops"}</span></button>)}
+    </div>}
+  </div> : null;
+  // Chips follow the repository chat composer pickers.
+  const chip = "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs text-muted-foreground pointer-coarse:h-11";
   return <>
-    <CodeGraphHeader actions={<>{settings}<GraphFilters filters={filters} options={filterOptions} focused={!!focusPath} onChange={setFilters} /></>} />
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
-        <span className="inline-flex h-9 shrink-0 items-center gap-2 rounded-md border bg-card px-2.5 text-sm" title={commit}>
-          <GitBranch className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          {snapshot.branch && <span className="max-w-20 truncate font-medium sm:max-w-40">{snapshot.branch}</span>}
-          <code className="border-l pl-2 text-xs text-muted-foreground">{commit.slice(0, 7)}</code>
-        </span>
-        <Combobox items={found.map((node) => node.path)} value={null} inputValue={search} filter={null} autoHighlight
-          onInputValueChange={(value, event) => { if (event.reason === "input-change") setSearch(value); }}
-          onValueChange={(path) => { const node = path ? filesByPath.get(path) : undefined; if (node) selectNode(node); }}>
-          <ComboboxInput ref={searchInput} aria-label="Find a file" placeholder="Find a file…" maxLength={512}
-            className="h-9 flex-1 bg-card sm:w-60 sm:flex-none" showTrigger={false}>
-            <InputGroupAddon align="inline-start"><Search aria-hidden="true" /></InputGroupAddon>
-          </ComboboxInput>
-          <ComboboxContent className="w-80">
-            <ComboboxEmpty className="px-3 py-2">
-              {searchMatches.error ? "Search unavailable. Try a new search." : searchMatches.isFetching || search.trim() !== query ? "Searching files…" : search ? "No matching indexed files." : "Search by filename or path."}
-            </ComboboxEmpty>
-            <ComboboxList>
-              {(path: string) => <ComboboxItem key={path} value={path} className="min-h-11 wrap-anywhere">
-                <span className="min-w-0"><span className="block font-medium">{filename(path)}</span><span className="block text-xs text-muted-foreground">{path}</span></span>
-              </ComboboxItem>}
-            </ComboboxList>
-            {searchMatches.data?.truncated && <p className="px-3 py-2 text-xs text-muted-foreground">Refine your search to see more matches.</p>}
-          </ComboboxContent>
-        </Combobox>
-      </div>
-      <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-        {(focusPath || filters.folder) && <Button variant="ghost" size="sm" onClick={leaveFocus}><ArrowLeft />Repository graph</Button>}
-        {focusPath && <div role="group" aria-label="Connection depth" className="flex gap-0.5 rounded-md bg-muted p-0.5">
-          {([1, 2] as const).map((value) => <Button key={value} size="xs" variant={depth === value ? "outline" : "ghost"}
-            aria-pressed={depth === value} onClick={() => changeView({ depth: value === 2 ? "2" : null })}>{value} {value === 1 ? "hop" : "hops"}</Button>)}
-        </div>}
-        <span className="text-right text-xs text-muted-foreground" aria-live="polite">
-          {graph ? `${graph.total_files} files · ${graph.total_links} resolved imports` : "Loading graph…"}
-        </span>
-      </div>
-    </div>
-    {(snapshot.status === "partial" || (snapshot.observed_sha && snapshot.observed_sha !== commit) || graph?.mode === "folders" || graph?.truncated) && (
-      <p className="mt-2 text-xs text-muted-foreground">
-        {[
-          snapshot.status === "partial" && "Some imports could not be resolved.",
-          snapshot.observed_sha && snapshot.observed_sha !== commit && "The default branch has changed since this index was created.",
-          graph?.mode === "folders" && "Folders summarize the index. Select a folder or search for a file.",
-          graph?.truncated && "This view is limited. Narrow the graph or search for a file.",
-        ].filter(Boolean).join(" ")}
-      </p>
-    )}
-    <div className="relative mt-1 h-[max(22rem,calc(100dvh-20rem))] min-w-0">
-      {view.error ? <ErrorNotice error={view.error} />
-        : graph?.status === "unavailable" || graph?.status === "disabled" ? <Empty title="Graph unavailable"><Button variant="outline" onClick={refresh}>Refresh graph</Button></Empty>
-          : !graph || view.isFetching && scopedView ? <div className="absolute inset-x-0 top-4"><Loading /></div>
-            : !graph.nodes.length ? focusPath ? <Empty title="File not in the index">This file is unavailable in the current index.</Empty>
-              : <Empty title="No matching files"><Button variant="outline" onClick={() => setFilters(defaultFilters)}>Clear filters</Button></Empty>
-              : null}
+    <CodeGraphHeader actions={<>{focusBar}{settings}<GraphFilters filters={filters} options={filterOptions} focused={!!focusPath} onChange={setFilters} /></>} />
+    <div data-slot="code-graph-surface" className="relative isolate -mt-2 -mb-6 h-[max(26rem,calc(100dvh-12.25rem))] min-w-0 lg:-mb-8 lg:h-[max(26rem,calc(100dvh-7.75rem))]">
       {canvasView.current && <div className={`absolute inset-0 ${graphVisible ? "" : "invisible pointer-events-none"}`}>
         <RepositoryGraphCanvas
           graph={canvasView.current.graph} viewKey={canvasView.current.key}
@@ -326,21 +301,56 @@ function GraphWorkspace({ base, scope, snapshot, commit, refresh, settings }: {
           controls={graphVisible ? zoomControls : null} onSelect={selectNode}
         />
       </div>}
+      {!graphVisible && <div className="absolute inset-x-0 top-0 bottom-36 flex items-center justify-center p-6 [&>*]:max-w-md [&>*]:border-0 [&>*]:bg-transparent">
+        {view.error ? <ErrorNotice error={view.error} />
+          : graph?.status === "unavailable" || graph?.status === "disabled" ? <Empty title="Graph unavailable"><Button variant="outline" onClick={refresh}>Refresh graph</Button></Empty>
+            : !graph || view.isFetching && scopedView ? <p role="status" className="text-sm text-muted-foreground">Loading graph…</p>
+              : focusPath ? <Empty title="File not in the index">This file is unavailable in the current index.</Empty>
+                : <Empty title="No matching files"><Button variant="outline" onClick={() => setFilters(defaultFilters)}>Clear filters</Button></Empty>}
+      </div>}
+      {notice && <p className="pointer-events-none absolute top-0 left-0 z-10 max-w-sm text-xs text-pretty text-muted-foreground">{notice}</p>}
+      <footer className="pointer-events-none absolute inset-x-0 bottom-0 z-10 pb-[max(1rem,env(safe-area-inset-bottom))]">
+        <div className="pointer-events-auto mx-auto grid w-full max-w-[46rem] gap-2">
+          {/* Opaque mix of the chat composer tone, so graph lines never show through. */}
+          <div ref={dock} className="relative rounded-3xl bg-[color-mix(in_oklab,var(--muted)_70%,var(--background))] p-2.5 transition-shadow focus-within:ring-2 focus-within:ring-primary/35 dark:bg-[color-mix(in_oklab,var(--muted)_50%,var(--background))]">
+            <Combobox items={found.map((node) => node.path)} value={null} inputValue={search} filter={null} autoHighlight
+              onInputValueChange={(value, event) => { if (event.reason === "input-change") setSearch(value); }}
+              onValueChange={(path) => { const node = path ? filesByPath.get(path) : undefined; if (node) selectNode(node); }}>
+              <ComboboxInput ref={searchInput} aria-label="Find a file" placeholder="Find a file…" maxLength={512}
+                className="h-11 w-full border-0 bg-transparent text-[0.9375rem] max-sm:pr-40 shadow-none has-[[data-slot=input-group-control]:focus-visible]:ring-0 dark:bg-transparent" showTrigger={false}>
+                <InputGroupAddon align="inline-start"><Search aria-hidden="true" className="text-primary" /></InputGroupAddon>
+              </ComboboxInput>
+              {/* Opens above the whole dock at its width, like a command palette. */}
+              <ComboboxContent anchor={dock} side="top" sideOffset={8} className="rounded-2xl p-1.5">
+                <ComboboxEmpty className="px-3 py-2 text-sm text-muted-foreground">
+                  {searchMatches.error ? "Search unavailable. Try a new search." : searchMatches.isFetching || search.trim() !== query ? "Searching files…" : search ? "No matching indexed files." : "Search by filename or path."}
+                </ComboboxEmpty>
+                <ComboboxList>
+                  {(path: string) => <ComboboxItem key={path} value={path} className="group/file min-h-11 gap-2.5 rounded-xl px-2.5 wrap-anywhere data-highlighted:bg-primary/10 data-highlighted:text-foreground">
+                    <FileCode2 aria-hidden="true" className="text-muted-foreground group-data-highlighted/file:text-primary" />
+                    <span className="min-w-0"><span className="block font-medium">{filename(path)}</span><span className="block text-xs text-muted-foreground">{path}</span></span>
+                  </ComboboxItem>}
+                </ComboboxList>
+                {searchMatches.data?.truncated && <p className="px-3 py-2 text-xs text-muted-foreground">Refine your search to see more matches.</p>}
+              </ComboboxContent>
+            </Combobox>
+            <div className="flex min-h-9 flex-wrap items-center gap-1 px-1">
+              <span className={chip} title={commit}>
+                <GitBranch className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                {snapshot.branch && <span className="max-w-24 truncate sm:max-w-40">{snapshot.branch}</span>}
+                <code>{commit.slice(0, 7)}</code>
+              </span>
+              {/* On phones the counts sit at the end of the search row so the controls keep one line. */}
+              <span className="ml-auto px-1.5 text-xs tabular-nums text-muted-foreground max-sm:pointer-events-none max-sm:absolute max-sm:top-2.5 max-sm:right-4 max-sm:flex max-sm:h-11 max-sm:items-center" aria-live="polite">
+                {graph ? `${graph.total_files} files · ${graph.total_links} resolved imports` : "Loading graph…"}
+              </span>
+              {/* Fit sits where the chat composer keeps Send, as the one primary action. */}
+              <div ref={setZoomControls} className="max-sm:ml-auto [&>div]:bg-transparent [&>div]:px-0 [&_button]:rounded-full [&_button:last-child]:ml-1 [&_button:last-child]:bg-primary [&_button:last-child]:text-primary-foreground [&_button:last-child:hover]:bg-primary/90" />
+            </div>
+          </div>
+        </div>
+      </footer>
     </div>
-    <footer className={`fixed inset-x-0 bottom-0 z-10 bg-background px-5 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:px-8 ${sidebarOpen ? "lg:left-(--sidebar-width)" : ""}`}>
-      <div className="mx-auto flex min-h-9 max-w-6xl flex-wrap items-center justify-between gap-2">
-        {focus && <Link relative="path" to={"../code/file?" + new URLSearchParams({ path: focus.path, commit_sha: commit })}
-          className="min-w-0 rounded-sm hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-          aria-label={"Open " + focus.path}>
-          <span className="flex items-start gap-2 text-sm font-semibold">
-            <FileCode2 aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary" />
-            <span className="wrap-anywhere">{filename(focus.path)}</span>
-          </span>
-          <span className="block text-xs text-muted-foreground">{focus.outgoing} imports · {focus.incoming} imported by</span>
-        </Link>}
-        <div ref={setZoomControls} className="ml-auto" />
-      </div>
-    </footer>
   </>;
 }
 
