@@ -990,7 +990,7 @@ test("home has only Inbox while organization and repository pickers open scoped 
   await expect(page.getByRole("navigation", { name: "Repository sections" })).toHaveCount(0);
   await expect(page.locator('[data-slot="sidebar-trigger"]')).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Account menu for @carlos" })).toBeVisible();
-  await page.getByRole("combobox", { name: "Organization: Workspace" }).press("Enter");
+  await page.getByRole("combobox", { name: "Organization: All organizations" }).press("Enter");
   const organization = page.getByRole("combobox", { name: "Find an organization", exact: true });
   await expect(organization).toBeFocused();
   await organization.fill("other");
@@ -1039,6 +1039,27 @@ test("home has only Inbox while organization and repository pickers open scoped 
     await expect(page.getByRole("button", { name: "Open navigation" })).toBeFocused();
   }
   await noOverflow(page);
+});
+
+test("workspace pickers sort repositories, show activity, keep the section and open with a shortcut", async ({ page }) => {
+  await mock(page);
+  await page.route("**/api/v1/repositories", (route) => route.fulfill({ json: [
+    { ...repo, id: 23, full_name: "other/zeta", has_running_review: false },
+    { ...repo, has_running_review: true },
+    { ...repo, id: 24, full_name: "acme/billing", has_running_review: false },
+  ] }));
+  await page.goto("/");
+  const picker = page.getByRole("combobox", { name: "Repository: Choose repository", exact: true });
+  await expect(picker).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+k");
+  await expect(page.getByRole("combobox", { name: "Find a repository", exact: true })).toBeFocused();
+  await expect(page.getByRole("option")).toHaveText(["acme/billing", "acme/payments, activity running", "other/zeta"]);
+  await page.getByRole("option", { name: "acme/billing", exact: true }).click();
+  await expect(page).toHaveURL("/repositories/24/overview");
+  await page.goto("/repositories/24/analytics");
+  await page.getByRole("combobox", { name: "Repository: billing", exact: true }).click();
+  await page.getByRole("option", { name: /^payments/ }).click();
+  await expect(page).toHaveURL("/repositories/22/analytics");
 });
 
 test("repository paths preserve legacy settings links and never fall back from an unknown id", async ({ page }) => {
