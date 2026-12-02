@@ -200,7 +200,7 @@ test("settled graph dots pop on load and file navigation without moving their ce
   }
 });
 
-test("node colors and sizes share the three connection bands", async ({ page }) => {
+test("nodes share one quiet color and size by connection band", async ({ page }) => {
   await mockRepository(page);
   await page.route("**/api/v1" + base + "/view", (route) => route.fulfill({
     json: graph({ nodes: [file(service, 3, 1), files[1], file(files[2].path, 2), files[3]], max_connections: 4 }),
@@ -226,7 +226,7 @@ test("node colors and sizes share the three connection bands", async ({ page }) 
     sampleCanvas.width = sampleCanvas.height = 1;
     const sample = sampleCanvas.getContext("2d")!;
     const style = getComputedStyle(element);
-    return ["--muted-foreground", "--code-number", "--code-added"].every((token) => {
+    return ["--muted-foreground"].every((token) => {
       sample.globalAlpha = 1;
       sample.fillStyle = style.getPropertyValue("--background").trim();
       sample.fillRect(0, 0, 1, 1);
@@ -286,7 +286,7 @@ test("the overview raises hovered connections in the selected direction", async 
       front: drawn.slice(drawn.lastIndexOf("dot") + 1),
       border: stroke("--border"),
       muted: stroke("--muted-foreground"),
-      incoming: stroke("--muted-foreground", "dashed"),
+      incoming: stroke("--code-function"),
       outgoing: stroke("--primary"),
     };
   });
@@ -301,7 +301,7 @@ test("the overview raises hovered connections in the selected direction", async 
   await expect.poll(async () => {
     const { back, front, border, muted, incoming, outgoing } = await paint();
     return back.length === 1 && back[0] === border
-      && front.join("\n") === [incoming, muted, outgoing, outgoing].join("\n");
+      && front.join("\n") === [incoming, incoming, outgoing, outgoing].join("\n");
   }).toBe(true);
   for (const direction of ["incoming", "outgoing"]) {
     await page.getByRole("button", { name: "Filters" }).click();
@@ -311,7 +311,7 @@ test("the overview raises hovered connections in the selected direction", async 
     await canvas(page).hover();
     await expect.poll(async () => {
       const { back, front, border, muted, incoming, outgoing } = await paint();
-      const expected = direction === "incoming" ? [incoming, muted] : [outgoing, outgoing];
+      const expected = direction === "incoming" ? [incoming, incoming] : [outgoing, outgoing];
       return back.length === 2 && back.every((stroke) => stroke === border)
         && front.join("\n") === expected.join("\n");
     }).toBe(true);
@@ -319,7 +319,7 @@ test("the overview raises hovered connections in the selected direction", async 
   expect(calls.some((url) => url.pathname.endsWith(base + "/view") && url.search)).toBe(false);
 });
 
-test("the graph toolbar places the revision before search and the counts at the right edge", async ({ page }) => {
+test("the graph dock holds search above the revision, counts and zoom like the chat composer", async ({ page }) => {
   const calls = await mockRepository(page, { admin: true });
   await page.route(`**/api/v1${base}/view`, (route) => route.fulfill({
     json: graph({ nodes: [files[0]], edges: [], total_files: 1, total_links: 0 }),
@@ -337,28 +337,28 @@ test("the graph toolbar places the revision before search and the counts at the 
   const filtersBox = (await filters.boundingBox())!;
   expect(filtersBox.x).toBeGreaterThan(settingsBox.x + settingsBox.width);
 
-  const badge = page.getByTitle(commit);
+  const footer = page.locator("footer");
+  const badge = footer.getByTitle(commit);
   await expect(badge.getByText(commit.slice(0, 7), { exact: true })).toBeVisible();
   const badgeBox = (await badge.boundingBox())!;
-  const searchBox = (await page.getByRole("combobox", { name: "Find a file" }).boundingBox())!;
-  expect(badgeBox.y).toBeGreaterThan(settingsBox.y + settingsBox.height);
-  expect(badgeBox.x + badgeBox.width).toBeLessThan(searchBox.x);
-  expect(Math.abs(badgeBox.y - searchBox.y)).toBeLessThan(4);
-
-  const footer = page.locator("footer");
+  const searchBox = (await footer.getByRole("combobox", { name: "Find a file" }).boundingBox())!;
+  expect(badgeBox.y).toBeGreaterThan(searchBox.y + searchBox.height - 1);
   const footerBox = (await footer.boundingBox())!;
-  expect(footerBox.y + footerBox.height).toBeCloseTo(page.viewportSize()!.height, 0);
+  expect(Math.abs(footerBox.y + footerBox.height - page.viewportSize()!.height)).toBeLessThan(2);
+  const zoomBox = (await footer.getByLabel("Graph zoom").boundingBox())!;
 
   await expect(canvas(page)).toHaveAttribute("data-ready", "true");
   await canvas(page).click();
   const counts = page.getByText("3 files · 2 resolved imports", { exact: true });
   await expect(counts).toBeVisible();
   const countsBox = (await counts.boundingBox())!;
-  expect(countsBox.x + countsBox.width).toBeCloseTo(filtersBox.x + filtersBox.width, 0);
-  await expect(footer.getByText("service.ts", { exact: true })).toBeVisible();
-  const imports = footer.getByText("1 imports · 1 imported by", { exact: true });
-  await expect(imports).toBeVisible();
-  await expect(footer.getByTitle(commit)).toHaveCount(0);
+  expect(countsBox.x).toBeGreaterThan(badgeBox.x + badgeBox.width);
+  expect(countsBox.y).toBeLessThanOrEqual(zoomBox.y + zoomBox.height);
+  // The focused file joins the breadcrumb actions, so the dock keeps one height.
+  const focused = toolbar.getByRole("link", { name: "Open " + service, exact: true });
+  await expect(focused.getByText("service.ts", { exact: true })).toBeVisible();
+  expect((await focused.boundingBox())!.x + 1).toBeLessThan(settingsBox.x);
+  await expect(footer.getByText("service.ts", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Close file" })).toHaveCount(0);
   expect(calls.some((url) => url.pathname.endsWith(`${base}/source`))).toBe(false);
 });
@@ -369,13 +369,13 @@ test("the focused file link opens and pages through its exact indexed source", a
     (route) => route.fulfill({ status: 503, json: { detail: "Source is temporarily unavailable." } }), { times: 1 });
   await page.goto(base);
   await openFirstNode(page);
-  const footer = page.locator("footer");
-  const link = footer.getByRole("link", { name: "Open " + service });
+  const link = page.locator("#breadcrumb-actions").getByRole("link", { name: "Open " + service });
   await expect(link).toHaveAttribute("href", fileUrl);
-  const icon = (await link.locator("svg").boundingBox())!;
-  const imports = (await link.getByText("1 imports · 1 imported by", { exact: true }).boundingBox())!;
-  expect(imports.x).toBeCloseTo(icon.x, 0);
-  expect(imports.y).toBeGreaterThan(icon.y + icon.height);
+  if (info.project.name === "desktop") {
+    const icon = (await link.locator("svg").first().boundingBox())!;
+    const imports = (await link.getByText("1 imports · 1 imported by", { exact: true }).boundingBox())!;
+    expect(imports.x).toBeGreaterThan(icon.x + icon.width);
+  }
   expect(calls.some((url) => url.pathname.endsWith(base + "/source"))).toBe(false);
   await link.hover();
   await expect(link.getByText("service.ts", { exact: true })).toHaveCSS("text-decoration-line", "none");
@@ -490,7 +490,7 @@ test("selecting a search result focuses the file at the indexed revision without
   await page.getByRole("combobox", { name: "Find a file" }).fill("service.ts");
   await page.getByRole("option", { name: /service.ts/ }).click();
   await expect(page.getByText("3 files · 2 resolved imports")).toBeVisible();
-  await expect(page.locator("footer").getByText("service.ts", { exact: true })).toBeVisible();
+  await expect(page.locator("#breadcrumb-actions").getByText("service.ts", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Close file" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "1 hop" })).toHaveAttribute("aria-pressed", "true");
   await expect(canvas(page)).toBeVisible();
@@ -589,7 +589,7 @@ test("the 5,000-file overview waits for the settled layout and stays searchable"
   await expect(zoom(page)).toHaveText("83%");
   if (info.project.name === "desktop") await page.screenshot({ path: info.outputPath("repository-code-graph.png") });
   await openFirstNode(page);
-  await expect(page.locator("footer").getByText("file-00000.ts", { exact: true })).toBeVisible();
+  await expect(page.locator("#breadcrumb-actions").getByText("file-00000.ts", { exact: true })).toBeVisible();
   await expect(page.getByText("1 files · 0 resolved imports")).toBeVisible();
   expect(calls.some((url) => url.searchParams.get("focus") === "modules/file-00000.ts")).toBe(true);
   await page.getByRole("button", { name: "Repository graph" }).click();
@@ -601,7 +601,7 @@ test("the 5,000-file overview waits for the settled layout and stays searchable"
   await expect(page.getByRole("option", { name: /file-04999.ts/ })).toBeVisible();
   await search.press("ArrowDown");
   await search.press("Enter");
-  await expect(page.locator("footer").getByText("file-04999.ts", { exact: true })).toBeVisible();
+  await expect(page.locator("#breadcrumb-actions").getByText("file-04999.ts", { exact: true })).toBeVisible();
   await expect(canvas(page)).toHaveAttribute("data-ready", "true");
   info.annotations.push({ type: "timing", description: `Overview ${overviewMs} ms. Search and focus ${Date.now() - focusStart} ms.` });
   expect(calls.some((url) => url.searchParams.get("focus") === lastFile)).toBe(true);

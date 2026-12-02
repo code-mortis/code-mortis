@@ -111,7 +111,8 @@ export function AppBreadcrumb({ admin }: { admin: boolean }) {
   if (path === "/") return null;
   // The chat page scrolls the window, so its toolbar stays below the fixed header (same offset as the sidebar).
   const sticky = chatRoute ? "sticky top-14 z-10 -mt-4 bg-background pt-4 pb-3 mb-3" : "mb-6";
-  return <div className={`${sticky} flex min-w-0 items-center gap-2 ${repository ? "lg:min-h-9" : ""}`}>
+  // On phones a page toolbar marked data-replaces-breadcrumb (the focused code graph file) takes the crumbs' place.
+  return <div className={`${sticky} flex min-w-0 items-center gap-2 max-sm:has-[[data-replaces-breadcrumb]]:[&>nav]:hidden ${repository ? "lg:min-h-9" : ""}`}>
     {repository && <SidebarToggle />}
     <Breadcrumb aria-label="Breadcrumb" className="min-w-0 flex-1">
       <BreadcrumbList className="flex-nowrap">

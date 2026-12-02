@@ -1,15 +1,15 @@
-import { cn } from "cn";
 import { ChevronRight, GitPullRequest, ShieldCheck, type LucideIcon } from "lucide-react";
 import { useId, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useApi, type Repository, type Schema } from "../api";
-import { date } from "./common";
-import { RepositoryCardHeading, repositoryActivityLink } from "./repository-header";
-import { Badge } from "./ui/badge";
+import { date, Status } from "./common";
+import { inlineLink, panel } from "./page-header";
+import { SecurityGrade } from "./security-grade";
 
 const numberFormat = new Intl.NumberFormat();
 const scanDateFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-const countLink = "inline-flex min-h-6 min-w-6 items-center justify-end rounded-sm whitespace-nowrap text-primary no-underline hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
+const heroNumber = "text-4xl leading-none font-semibold tracking-tight tabular-nums";
+const heroLink = `${heroNumber} rounded-sm text-primary no-underline hover:text-primary/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`;
 
 export function RepositoryQuickView({ repository }: { repository: Repository }) {
   const { id, enabled, settings } = repository;
@@ -26,37 +26,41 @@ export function RepositoryQuickView({ repository }: { repository: Repository }) 
   const lastCompletedScan = security.error ? undefined : security.data?.last_completed_scan_at;
   const outdatedGrade = summary?.grade && summary.freshness === "outdated";
 
+  const policy = !enabled ? "Paused" : settings.automatic ? "Automatic" : "Manual only";
+
   return <div className="mb-6 grid gap-3.5 md:grid-cols-2">
     <QuickViewCard
-      title="Reviews" icon={GitPullRequest} to={reviewsPath}
-      badge={<Badge variant={enabled ? "default" : "outline"}>
-        {enabled ? "Enabled" : "Paused"}
-      </Badge>}
-      count={reviews.error ? undefined : reviews.data?.total}
-      pending={reviews.isPending}
+      title="Reviews" icon={GitPullRequest} to={reviewsPath} linkLabel="View pull requests"
+      hero={needsReviewCount === undefined ? <span>{needsReview.isPending ? "Loading pull requests…" : "PRs needing review unavailable"}</span> : <>
+        <Link className={heroLink} to={`${reviewsPath}?${needsReviewFilters}`}
+          aria-label={`${numberFormat.format(needsReviewCount)} ${needsReviewCount === 1 ? "PR" : "PRs"} needing review`}>
+          {numberFormat.format(needsReviewCount)}
+        </Link>
+        {needsReviewCount === 1 ? "PR needing review" : "PRs needing review"}
+      </>}
       details={[
-        ["Automatic reviews", enabled && settings.automatic ? "On" : "Off"],
-        ["PRs needing review", needsReviewCount === undefined ? needsReview.isPending ? "Loading…" : "Unavailable"
-          : <Link className={countLink} to={`${reviewsPath}?${needsReviewFilters}`}
-            aria-label={`${numberFormat.format(needsReviewCount)} ${needsReviewCount === 1 ? "PR" : "PRs"} needing review`}>
-            {numberFormat.format(needsReviewCount)}
-          </Link>],
+        ["Open findings", reviews.error ? "Unavailable" : reviews.data ? numberFormat.format(reviews.data.total) : "Loading…"],
+        ["Review policy", policy],
       ]}
     />
     <QuickViewCard
-      title="Security" icon={ShieldCheck} to={securityPath}
-      badge={summary && <Badge variant={summary.grade ? "default" : "outline"}
-        title={outdatedGrade ? "Grade is from an older revision" : undefined}>
-        {summary.grade ? `Grade ${summary.grade}` : summary.latest_scan_id ? "Unrated" : "Unscanned"}
-        {outdatedGrade && " · Outdated"}
-      </Badge>}
-      count={counts ? counts.open ?? 0 : undefined}
-      pending={security.isPending}
+      title="Security" icon={ShieldCheck} to={securityPath} linkLabel="View security"
+      badge={summary && <>
+        <SecurityGrade showLabel showIcon={false} repositoryId={id} summary={summary} />
+        {outdatedGrade && <Status value="outdated" label="Outdated" />}
+      </>}
+      hero={!counts ? <span>{security.isPending ? "Loading findings…" : "Finding count unavailable"}</span> : <>
+        <Link className={heroLink} to={securityPath}
+          aria-label={`${numberFormat.format(counts.open ?? 0)} open ${counts.open === 1 ? "finding" : "findings"}`}>
+          {numberFormat.format(counts.open ?? 0)}
+        </Link>
+        {counts.open === 1 ? "open finding" : "open findings"}
+      </>}
       details={[
-        ["Priority findings", openSeverities ? <span className="flex flex-wrap justify-end gap-x-2 gap-y-1">
+        ["Priority findings", openSeverities ? <span className="flex flex-wrap justify-end gap-x-3 gap-y-1">
           {(["critical", "high"] as const).map((severity) => {
             const count = openSeverities[severity] ?? 0;
-            return <Link key={severity} className={countLink} to={`${securityPath}?severity=${severity}`}
+            return <Link key={severity} className={inlineLink} to={`${securityPath}?severity=${severity}`}
               aria-label={`${numberFormat.format(count)} open ${severity} ${count === 1 ? "finding" : "findings"}`}>
               {numberFormat.format(count)} {severity}
             </Link>;
@@ -70,36 +74,33 @@ export function RepositoryQuickView({ repository }: { repository: Repository }) 
   </div>;
 }
 
-function QuickViewCard({ title, icon, to, badge, count, pending, details }: {
+// Same soft panel, label and link styles as the repository status strips.
+function QuickViewCard({ title, icon: Icon, to, linkLabel, badge, hero, details }: {
   title: string;
   icon: LucideIcon;
   to: string;
-  badge: ReactNode;
-  count?: number;
-  pending: boolean;
+  linkLabel: string;
+  badge?: ReactNode;
+  hero: ReactNode;
   details: [string, ReactNode][];
 }) {
   const heading = useId();
-  return <section aria-labelledby={heading} className="flex min-w-0 flex-col rounded-lg border border-[#dce1d9] bg-card px-[17px] pt-3.5 text-[#202c26] [--quick-view-muted:#606a62] dark:border-border dark:text-foreground dark:[--quick-view-muted:var(--muted-foreground)]">
-    <RepositoryCardHeading label={title} icon={icon} id={heading}>
-      {badge}
-    </RepositoryCardHeading>
-    <p className="mt-[7px] mb-[11px] flex min-h-[42px] flex-wrap items-baseline gap-x-2 text-sm text-(--quick-view-muted)">
-      {count === undefined ? pending ? "Loading findings…" : "Finding count unavailable" : <>
-        <strong className="text-4xl leading-[1.18] font-[650] tracking-[-0.04em] text-[#202c26] tabular-nums dark:text-foreground">{numberFormat.format(count)}</strong>
-        {count === 1 ? "open finding" : "open findings"}
-      </>}
-    </p>
-    <dl className="mb-[11px] space-y-[5px] text-[13px] leading-[19px]">
-      {details.map(([label, value]) => <div key={label} className="grid grid-cols-[1fr_minmax(0,1fr)] items-baseline gap-2">
-        <dt className="text-(--quick-view-muted)">{label}</dt>
-        <dd className="text-right font-[550] wrap-anywhere">{value}</dd>
+  return <section aria-labelledby={heading} className={`${panel} flex min-w-0 flex-col rounded-xl px-5 py-4`}>
+    <div className="flex min-h-6 flex-wrap items-center justify-between gap-2">
+      <h2 id={heading} className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+        <Icon aria-hidden="true" className="size-3.5 shrink-0" />{title}
+      </h2>
+      {badge && <div className="flex flex-wrap items-center gap-1.5">{badge}</div>}
+    </div>
+    <p className="mt-2 flex min-h-11 flex-wrap items-baseline gap-x-2 text-sm text-muted-foreground">{hero}</p>
+    <dl className="mt-3 space-y-1.5 text-[13px]">
+      {details.map(([label, value]) => <div key={label} className="flex items-baseline justify-between gap-3">
+        <dt className="text-muted-foreground">{label}</dt>
+        <dd className="text-right font-medium wrap-anywhere">{value}</dd>
       </div>)}
     </dl>
-    <div className="mt-auto border-t border-inherit">
-      <Link to={to} className={cn(repositoryActivityLink, "gap-0.5 font-[650] sm:min-h-9")}>
-        View {title.toLowerCase()}<ChevronRight aria-hidden="true" className="size-3.5" />
-      </Link>
-    </div>
+    <Link to={to} className={`${inlineLink} mt-auto w-fit pt-4 text-sm`}>
+      {linkLabel}<ChevronRight aria-hidden="true" className="size-3.5" />
+    </Link>
   </section>;
 }

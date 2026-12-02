@@ -16,6 +16,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { Button } from "./ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./ui/sheet";
+import { panel, listPanel } from "./page-header";
 
 type SavedFinding = Schema["CodeFinding"];
 const views = ["diff", "findings", "dependencies", "definitions", "source"] as const;
@@ -205,7 +206,7 @@ export function PRCode({ prId, repositoryId, admin, canWrite, renderFinding }: {
     <div className="grid min-w-0 items-start gap-6 lg:grid-cols-[minmax(0,280px)_minmax(0,1fr)]">
       <section aria-label="Changed files" className="min-w-0 space-y-3">
         <div className="flex min-h-9 flex-wrap items-center gap-x-2"><h3 className="text-sm font-semibold">Changed files <span className="ml-1 font-normal tabular-nums text-muted-foreground">{workspace.files.length}</span></h3>{(data.comparison_truncated || data.metadata_truncated) && <StatusHint value="partial" label="Limited comparison">{data.metadata_truncated ? "The file inventory reached its display limit. Search covers only returned files." : "GitHub returned at most 300 files. This list and its search may be incomplete."}</StatusHint>}</div>
-        <div className="divide-y overflow-hidden rounded-lg border bg-card">
+        <div className={listPanel}>
           {workspace.files.slice((workspace.page - 1) * 10, workspace.page * 10).map((file) => {
             const state = data.file_states[data.files.indexOf(file)], active = file.path === path || file.previous_path === path;
             const count = findingCount(state, findings), status = findings.length === 1 && !["any", "none"].includes(findings[0]) ? findings[0] : findings.length && !findings.includes("any") ? "matching" : "saved";
@@ -229,7 +230,7 @@ export function PRCode({ prId, repositoryId, admin, canWrite, renderFinding }: {
             <Tooltip><TooltipTrigger asChild><Button variant="ghost" size="icon" className="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9" aria-label="Next file" disabled={sequenceIndex === workspace.files.length - 1} onClick={() => selectFile(sequenceIndex + 1)}><ChevronRight /></Button></TooltipTrigger><TooltipContent>Next file · Alt+↓</TooltipContent></Tooltip>
           </nav>}
         </div>
-        {path && <Tabs className="min-w-0 gap-0 overflow-hidden rounded-lg border bg-card" value={view} onValueChange={(value) => change({ code_view: value, code_occurrence: null, graph_file: (value === "diff" || value === "findings") ? data.files.find((f) => f.previous_path === path)?.path ?? path : path })}>
+        {path && <Tabs className={`${panel} min-w-0 gap-0 overflow-hidden rounded-xl`} value={view} onValueChange={(value) => change({ code_view: value, code_occurrence: null, graph_file: (value === "diff" || value === "findings") ? data.files.find((f) => f.previous_path === path)?.path ?? path : path })}>
           <TabsList aria-label="File information" variant="line" className="w-full max-w-full flex-wrap justify-start border-b bg-muted/50 p-1 group-data-[orientation=horizontal]/tabs:h-auto">{views.map((value) => <TabsTrigger key={value} value={value} disabled={!selectedFile && (value === "diff" || value === "findings")} title={value === "diff" ? comparisonDescription : undefined} aria-description={value === "diff" ? comparisonDescription : undefined} className="h-9 flex-none group-data-[orientation=horizontal]/tabs:after:bottom-[-4px]" onPointerEnter={() => workspace.prefetch({ view: value === "findings" ? "diff" : value })} onPointerLeave={() => workspace.prefetch()} onFocus={() => workspace.prefetch({ view: value === "findings" ? "diff" : value })} onBlur={() => workspace.prefetch()}>{value[0].toUpperCase() + value.slice(1)}</TabsTrigger>)}</TabsList>
           {(["diff", "findings"] as const).map((value) => <TabsContent key={value} value={value} className="min-w-0"><FileReview view={value} key={`${path}:${data.head_sha}:${data.base_sha}:${data.policy_digest}`} query={{ ...fileQuery, data: workspace.data?.diff }} onRefresh={refresh} occurrenceId={params.get("code_occurrence")} openFinding={(item, element) => { trigger.current = element; change({ code_occurrence: item.occurrence_id, finding_tab: null }); }} closeFinding={() => change({ code_occurrence: null, finding_tab: null })} restoreFocus={() => (trigger.current?.isConnected ? trigger.current : heading.current)?.focus()} renderFinding={renderFinding} /></TabsContent>)}
           {contentView !== "diff" && <div className="min-w-0">

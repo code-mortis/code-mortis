@@ -9,6 +9,7 @@ import { ErrorNotice, Loading, Markdown } from "./common";
 import { clampGraphZoom, GraphZoomControls } from "./graph-zoom-controls";
 import { repositoryActivityLink } from "./repository-header";
 import { Button } from "./ui/button";
+import { panel } from "./page-header";
 
 type Diagram = Schema["SummaryDiagram"];
 type Group = Schema["CodeGroup"];
@@ -174,7 +175,7 @@ function SavedOverview({ summary }: { summary: Schema["PullOverviewSummary"] }) 
     }} />}
     {hasChanges && <OverviewSection title="Grouped changes" detailsRef={changes}
       meta={groups.length > 0 && <span>{count} {count === 1 ? "file" : "files"} in {groups.length} {groups.length === 1 ? "group" : "groups"}</span>}>
-      <div className={cn("grid min-w-0 overflow-hidden rounded-lg border bg-card", groups.length > 0 && "md:grid-cols-[minmax(12rem,1fr)_minmax(0,2fr)]")}>
+      <div className={cn(panel, "grid min-w-0 overflow-hidden rounded-xl", groups.length > 0 && "md:grid-cols-[minmax(12rem,1fr)_minmax(0,2fr)]")}>
         {groups.length > 0 && <ul className="divide-y border-b md:border-r md:border-b-0">
           {groups.map((group) => {
             const files = new Set(group.paths).size;

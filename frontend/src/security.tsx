@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { usePagedList } from "./hooks/use-paged-list";
 import { useActivityRead } from "./hooks/use-activity-read";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ArrowUpRight, ChevronDown, ChevronRight, Circle, CircleCheck, CircleDot, CircleSlash, CircleX, ClipboardCheck, Download, FileCode2, GitBranch, GitCommitHorizontal, Globe, History, LockKeyhole, MoreHorizontal, Pause, Play, RefreshCw, Settings2, Shield, ShieldCheck, TriangleAlert } from "lucide-react";
+import { ArrowUpRight, ChevronDown, ChevronRight, Circle, CircleCheck, CircleDot, CircleSlash, CircleX, ClipboardCheck, Download, ExternalLink as ExternalLinkIcon, FileCode2, ListPlus, Square, RotateCcw, GitBranch, GitCommitHorizontal, Globe, History, LockKeyhole, MoreHorizontal, Pause, Play, RefreshCw, Settings2, Shield, ShieldCheck, TriangleAlert } from "lucide-react";
 import { api, ApiError, useAction, useApi, type Connection, type Schema } from "./api";
 import { Code } from "./components/code";
 import { CoverageGroup } from "./components/coverage-group";
@@ -17,7 +17,7 @@ import { findingOrderings, normalizeOrdering, snapshotOrderings } from "./lib/or
 import { Pagination } from "./components/pagination";
 import { FindingCard, FindingCategory } from "./components/finding-card";
 import { SearchSelect } from "./components/search-select";
-import { RepositoryHeader, RepositorySettingsShortcut, RepositorySummaryCard, repositoryActivityLink } from "./components/repository-header";
+import { cellAction, contextCode, inlineLink, listPanel, PageActions, panel, StatusCell, StatusStrip, toolbarAction } from "./components/page-header";
 import { SecurityGrade, SecurityGradeBadge, securityFreshness, securityStates } from "./components/security-grade";
 import { StageCard } from "./components/stage-card";
 import { Button } from "./components/ui/button";
@@ -50,7 +50,7 @@ const object = (value: unknown): Record<string, unknown> => value && typeof valu
 const entries = (value: unknown): Record<string, unknown>[] => Array.isArray(value) ? value.map(object) : [];
 const count = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value.toLocaleString() : "Unknown";
 const metadataLink = "rounded-sm no-underline outline-offset-2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring";
-const disclosure = "group rounded-lg border bg-card p-4 sm:p-5";
+const disclosure = `group ${panel} rounded-xl p-4 sm:p-5`;
 const disclosureSummary = "flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 text-sm font-medium outline-offset-4 focus-visible:outline-2 focus-visible:outline-ring sm:min-h-8 [&::-webkit-details-marker]:hidden";
 const stageDescriptions: Record<string, [string, string]> = {
   snapshot: ["Snapshot", "Prepare regular repository files from the saved commit without executing repository code."],
@@ -69,7 +69,7 @@ function useReturnFocus(returnTo?: HTMLElement | null) {
   };
 }
 
-function ScanStages({ scan, assessment, uncertain }: { scan: Scan; assessment?: Schema["SecurityAssessmentSummary"]; uncertain: number }) {
+function ScanStages({ scan, assessment, uncertain, statistics }: { scan: Scan; assessment?: Schema["SecurityAssessmentSummary"]; uncertain: number; statistics: ReactNode }) {
   const names = [...Object.keys(stageDescriptions),
     ...Object.keys(scan.stages).filter((name) => !Object.hasOwn(stageDescriptions, name))];
   const stages = names.map((name) => {
@@ -123,7 +123,9 @@ function ScanStages({ scan, assessment, uncertain }: { scan: Scan; assessment?: 
         : scan.status === "blocked" ? "Waiting to continue. Completed results are saved."
           : scan.status === "failed" ? "Scan stopped after an error. Review Activity for details."
             : scan.status === "cancelled" ? "Scan cancelled. Completed results remain available." : "Stage details are not available yet.";
-  return <StageCard label="Scan stages" status={scan.status} progress={progress ?? null} detailsLabel="Scan stage details"
+  return <StageCard label="Scan stages" status={scan.status} progress={progress ?? null} detailsLabel="Scan stage details" statistics={statistics}
+    // Scan statistics run longer than review statistics, so narrow cards reserve one more line.
+    statisticsClassName="min-h-[5.875rem]"
     progressLabel={progress ? "Scan progress count" : "Stage progress unavailable"}
     explanation={progressStage?.failed ? `${explanation} ${progressStage.failed}.` : explanation}
     title={<span role="group" aria-label="Scan progress details" className="inline-flex max-w-full items-start gap-2 text-base font-medium leading-6">
@@ -177,7 +179,7 @@ export function SecurityOverview({ user }: { user: User }) {
           { key: "status", label: "Repository security status", values: params.getAll("status"), choices: Object.entries(securityStates).map(([value, name]) => ({ value, name, count: data?.status_counts?.[value] ?? 0 })) },
         ]} ordering={{ value: ordering, defaultValue: "-updated_at", options: orderings, onChange: (value) => change("ordering", value) }} /></div>
       {query.isPending ? <Loading /> : !rows.length && !query.error ? <Empty title={data?.registered_total ? "No matching repositories" : "No repositories available"}>{data?.registered_total ? "Change the search or filters to see other repositories." : "Connect a repository through GitHub settings to start scanning."}</Empty> :
-        <div className="overflow-hidden rounded-lg border bg-card">
+        <div className={listPanel}>
           <div aria-hidden="true" data-slot="security-repository-heading" className="inbox-row-grid hidden border-b bg-muted/30 px-5 py-3 text-xs font-medium text-muted-foreground md:grid"><span>Repository</span><span>Scan status</span><span>Open findings</span><span>Latest scan</span><span /></div>
           {rows.map(({ repository: repo, summary }) => {
             const Visibility = repo.private ? LockKeyhole : Globe;
@@ -327,31 +329,43 @@ export function SecurityRepository({ user }: { user: User }) {
   const freshness = securityFreshness[summary.freshness ?? "unavailable"];
   const currentHead = hasScan ? summary.head_sha : null;
   return <>
-    <RepositoryHeader title="Security" repository={repo} actions={(query.data.can_write !== false || user.role === "admin") && <>
-      {query.data.can_write !== false && <>
-        <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" disabled={query.data.finding_count === 0} onClick={() => { setQueuedIssues(0); setCreatingIssues(true); }}>Create GitHub issues</Button>
-        <Button size="sm" className="min-h-11 sm:min-h-8" disabled={active(summary.latest_status ?? "")} onClick={() => setScanning(true)}><Play aria-hidden="true" className="size-3.5" />Run scan</Button>
-      </>}
-      {user.role === "admin" && <RepositorySettingsShortcut repositoryId={repo.id} section="scan-limits" />}
-    </>}>
-      <RepositorySummaryCard label="Saved grade" icon={ShieldCheck} badgeInHeading timestamp={summary.graded_at}
-        badge={<SecurityGrade showLabel showIcon={false} repositoryId={repo.id} summary={summary} />}
-        details={summary.graded_at && summary.grade_sha ? [
-          ["Graded commit", <code title={summary.grade_sha}>{summary.grade_sha.slice(0, 7)}</code>],
-        ] : undefined}
-        note={summary.graded_at ? undefined : "A finished report establishes the first grade."} />
-      <RepositorySummaryCard label="Freshness check" icon={RefreshCw} badgeInHeading timestamp={summary.checked_at}
-        badge={hasScan && <span aria-label="Scan freshness" className="text-xs font-medium">{summary.freshness === "outdated" ? <Status value="outdated" label={freshness} /> : freshness}</span>}
-        details={currentHead ? [["Current commit", <code title={currentHead}>{currentHead.slice(0, 7)}</code>]] : undefined}>
-        {!summary.checked_at && "No check recorded"}
-      </RepositorySummaryCard>
-      <RepositorySummaryCard label="Latest scan" icon={History} regionLabel="Latest security scan"
-        timestamp={hasScan ? summary.latest_at : undefined}
-        details={hasScan ? [["Scan status", label(summary.latest_status ?? "unknown")]] : undefined}
-        action={hasScan && <Link className={repositoryActivityLink} to={`/security/scans/${summary.latest_scan_id}`}>Inspect scan<ChevronRight aria-hidden="true" className="size-3.5" /></Link>}>
-        {!hasScan && "No scans recorded"}
-      </RepositorySummaryCard>
-    </RepositoryHeader>
+    {/* Title with page links, then the status strip; repository identity lives on the Overview. */}
+    <header data-slot="page-title" className="mb-6 min-w-0">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+        <h1 className="min-w-0 flex-1 basis-64 text-2xl font-semibold tracking-tight sm:text-3xl">Security</h1>
+        <PageActions>
+          {user.role === "admin" && <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
+            <Link to={`/repositories/${repo.id}/settings?tab=scan-limits`}><Settings2 aria-hidden="true" />Scan settings</Link>
+          </Button>}
+          <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
+            <a href={`https://github.com/${repo.full_name}`} target="_blank" rel="noreferrer"><ExternalLinkIcon aria-hidden="true" />View on GitHub</a>
+          </Button>
+        </PageActions>
+      </div>
+      <StatusStrip>
+        <StatusCell label="Saved grade" icon={ShieldCheck} value={<SecurityGrade showLabel showIcon={false} repositoryId={repo.id} summary={summary} />}
+          action={query.data.can_write !== false && <button type="button" className={cellAction} disabled={query.data.finding_count === 0}
+            onClick={() => { setQueuedIssues(0); setCreatingIssues(true); }}><ListPlus aria-hidden="true" />Create GitHub issues</button>}>
+          {summary.graded_at ? <>
+            {summary.grade_sha && <dl className="flex items-baseline gap-1.5"><dt>Commit</dt><dd><code title={summary.grade_sha} className="font-mono text-foreground/80">{summary.grade_sha.slice(0, 7)}</code></dd></dl>}
+            <time dateTime={summary.graded_at}>{date(summary.graded_at)}</time>
+          </> : <span>A finished report establishes the first grade.</span>}
+        </StatusCell>
+        <StatusCell label="Freshness check" icon={RefreshCw}
+          value={hasScan ? <span aria-label="Scan freshness">{summary.freshness === "outdated" ? <Status value="outdated" label={freshness} /> : freshness}</span> : <span>No scan yet</span>}
+          action={query.data.can_write !== false && <button type="button" className={cellAction} disabled={active(summary.latest_status ?? "")} onClick={() => setScanning(true)}>
+            <Play aria-hidden="true" className="fill-current" />Run scan</button>}>
+          {/* A current scan already covers the head commit, so only a stale or unknown scan names it. */}
+          {currentHead && summary.freshness !== "current" && <dl className="flex items-baseline gap-1.5"><dt>Current commit</dt><dd><code title={currentHead} className="font-mono text-foreground/80">{currentHead.slice(0, 7)}</code></dd></dl>}
+          {summary.checked_at ? <span>Checked <time dateTime={summary.checked_at}>{date(summary.checked_at)}</time></span> : <span>No check recorded</span>}
+        </StatusCell>
+        <StatusCell label="Latest scan" regionLabel="Latest security scan" icon={History}
+          value={hasScan ? <span aria-label="Scan status"><Status value={summary.latest_status ?? "unknown"} label={label(summary.latest_status ?? "unknown")} /></span> : <span>No scans recorded</span>}
+          action={hasScan && <Link className={inlineLink} to={`/security/scans/${summary.latest_scan_id}`}>Inspect scan<ChevronRight aria-hidden="true" className="size-3.5" /></Link>}>
+          {hasScan && summary.latest_at && <time dateTime={summary.latest_at}>{date(summary.latest_at)}</time>}
+        </StatusCell>
+      </StatusStrip>
+    </header>
     {queuedIssues > 0 && <p role="status" className="mb-4 text-sm">{queuedIssues} GitHub {queuedIssues === 1 ? "issue" : "issues"} queued. Publication status is shown on each finding.</p>}
     <Tabs value={tab} onValueChange={setTab}><TabsList variant="page" aria-label="Repository security">
       {findingViews.map((view) => <TabsTrigger key={view.value} value={view.value}>{view.name} <span className="text-xs font-normal tabular-nums text-muted-foreground">{stateCounts?.[view.state] ?? 0}</span></TabsTrigger>)}
@@ -472,9 +486,9 @@ function Findings({ repositoryId, scanId, state }: { repositoryId: number; scanI
     {query.error && <div className="mb-4 space-y-2"><ErrorNotice error={query.error} />{!denied && <Button variant="outline" size="sm" onClick={() => query.refetch()}>Retry findings</Button>}</div>}
     {query.isPending ? <Loading /> : !denied && (total ? <section aria-label={scanId ? "Findings recorded in this scan" : "Repository findings"} aria-busy={query.isPlaceholderData}>
       {groups.filter((group) => group.total > 0).map((group) => <section key={group.state} aria-label={`${label(group.state)} findings`}>
-        <div className="flex flex-col divide-y overflow-hidden rounded-lg border bg-card">
+        <div className={`${listPanel} flex flex-col`}>
           {group.items.map((finding) => <FindingCard key={finding.id} evidence={{ path: finding.path, content: finding.title, severity: finding.severity, category: finding.kind }}
-            state={<SecurityStatus value={finding.state} />} onClick={() => change("finding", finding.id)} />)}
+            onClick={() => change("finding", finding.id)} />)}
           <Pagination {...pagination(group)} label={`${group.state} findings`} />
         </div>
       </section>)}
@@ -537,40 +551,58 @@ export function SecurityScan({ user }: { user: User }) {
     .filter((problem) => problem && problem !== scan.error)
     .map(engineDiagnostic);
   return <>
-    <PageTitle title="Security scan" titleMeta={<>
-      <Status value={scan.status} label={scan.status === "partial" ? "Partial" : undefined} />
-      {scan.grade && <SecurityBadge description={scan.status === "partial" || uncertain > 0 ? "Grade based on confirmed findings." : "The grade saved with this scan. Current repository risk is shown separately."}>
-        <SecurityGradeBadge grade={scan.grade} label={`Security ${scan.grade}`} />
-      </SecurityBadge>}
-    </>} actions={<>
-      <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" disabled={!Object.keys(report).length}><Download aria-hidden="true" className="size-3.5" />Download report<ChevronDown aria-hidden="true" className="size-3.5" /></Button></DropdownMenuTrigger>
-        <DropdownMenuContent align="end">{(["markdown", "json"] as const).map((format) => <DropdownMenuItem asChild key={format}><a href={`/api/v1/security/scans/${scan.id}/report?format=${format}`} download>Download {format === "json" ? "JSON" : "Markdown"}</a></DropdownMenuItem>)}</DropdownMenuContent>
-      </DropdownMenu>
-      {canWrite && active(scan.status) && <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" disabled={action.isPending} onClick={() => action.mutate({ path: `/security/scans/${scan.id}/cancel` })}>Cancel scan</Button>}
-      {canRetry && <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={() => setRetrying("retry")}><RefreshCw aria-hidden="true" className="size-3.5" />Retry scan</Button>}
-      {canWrite && !active(scan.status) && <Button size="sm" className="min-h-11 sm:min-h-8" onClick={() => setRetrying("new")}><Play aria-hidden="true" className="size-3.5" />Rescan repository</Button>}
-    </>} footer={<>
-      {retiredEngine && <p role="status" className="mt-3 text-sm text-muted-foreground">This historical scan used a retired engine. Its saved results remain available. Rescan repository starts a new Mortis scan.</p>}
-      <ErrorNotice error={action.error} />
-      <ScanStages scan={scan} assessment={query.data.assessment} uncertain={uncertain} />
-      <p aria-label="Scan statistics" className="mt-2 flex flex-col gap-x-3 gap-y-1 text-xs text-muted-foreground sm:flex-row sm:flex-wrap">
-        <span>Duration: <strong className="font-semibold text-foreground"><ExecutionDuration run={scan} /></strong></span>
-        <span>{count(work.analysis_completed)} of {count(work.analysis_total)} source files analyzed · {count(work.completed)} completed work units · {count(work.failed)} failed · {count(scan.progress.tokens)} tokens</span>
-      </p>
-    </>}>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
+    {/* Same quiet title as the review run page: context line, title with its badges, then the stages. */}
+    <header data-slot="page-title" className="mb-6 min-w-0">
+      <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+        <Link to={`/security/repositories/${repo.id}`} className="inline-flex min-w-0 items-center gap-1.5 rounded-sm font-medium text-foreground/80 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+          <Shield aria-hidden="true" className="size-3.5 shrink-0 text-primary" /><span className="wrap-anywhere">{repo.full_name}</span>
+        </Link>
+        <span aria-hidden="true">·</span>
         <span>{retiredEngine ? "Retired engine" : "Mortis"}</span>
         <span className="inline-flex min-w-0 items-center gap-1.5">
           <GitBranch aria-hidden="true" className="size-3.5 shrink-0" />
-          <Badge asChild variant="secondary" className="min-w-0 shrink px-1.5 py-0 font-normal wrap-anywhere whitespace-normal"><code>{scan.branch}</code></Badge>
+          <Badge asChild variant="secondary" className={contextCode}><code>{scan.branch}</code></Badge>
         </span>
         <span className="inline-flex items-center gap-1.5">
           <GitCommitHorizontal aria-hidden="true" className="size-3.5 shrink-0" />
           <Badge asChild variant="secondary" className="px-1.5 py-0 font-normal"><code title={scan.head_sha}>{scan.head_sha.slice(0, 7)}</code></Badge>
         </span>
+        <span aria-hidden="true">·</span>
         <time dateTime={scan.created_at}>{date(scan.created_at)}</time>
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-3">
+          <div className="flex min-w-0 flex-1 basis-64 flex-wrap items-center gap-x-3 gap-y-1.5">
+          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Security scan</h1>
+          <Status value={scan.status} label={scan.status === "partial" ? "Partial" : undefined} />
+          {scan.grade && <SecurityBadge description={scan.status === "partial" || uncertain > 0 ? "Grade based on confirmed findings." : "The grade saved with this scan. Current repository risk is shown separately."}>
+            <SecurityGradeBadge grade={scan.grade} label={`Security ${scan.grade}`} />
+          </SecurityBadge>}
+        </div>
+          <PageActions>
+            <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
+              <Link to={`/security/repositories/${repo.id}`}><Shield aria-hidden="true" />Repository security</Link>
+            </Button>
+            <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="sm" className="pointer-coarse:h-11" disabled={!Object.keys(report).length}><Download aria-hidden="true" />Download report<ChevronDown aria-hidden="true" className="size-3.5" /></Button></DropdownMenuTrigger>
+              <DropdownMenuContent align="end">{(["markdown", "json"] as const).map((format) => <DropdownMenuItem asChild key={format}><a href={`/api/v1/security/scans/${scan.id}/report?format=${format}`} download>Download {format === "json" ? "JSON" : "Markdown"}</a></DropdownMenuItem>)}</DropdownMenuContent>
+            </DropdownMenu>
+            {canWrite && active(scan.status) && <Button variant="outline" size="sm" className={toolbarAction} disabled={action.isPending} onClick={() => action.mutate({ path: `/security/scans/${scan.id}/cancel` })}>
+              <Square aria-hidden="true" className="size-3 fill-current" />Cancel scan</Button>}
+            {canRetry && <Button variant="outline" size="sm" className={toolbarAction} onClick={() => setRetrying("retry")}>
+              <RotateCcw aria-hidden="true" className="size-3.5" />Retry scan</Button>}
+            {canWrite && !active(scan.status) && <Button size="sm" className={toolbarAction} onClick={() => setRetrying("new")}>
+              <Play aria-hidden="true" className="size-3.5 fill-current" />Rescan repository</Button>}
+          </PageActions>
+        </div>
+      {retiredEngine && <p role="status" className="mt-3 text-sm text-muted-foreground">This historical scan used a retired engine. Its saved results remain available. Rescan repository starts a new Mortis scan.</p>}
+      <div className="mt-4">
+        <ErrorNotice error={action.error} />
+        {/* Statistics sit inside the stage card, like the review run page. */}
+        <ScanStages scan={scan} assessment={query.data.assessment} uncertain={uncertain} statistics={<p aria-label="Scan statistics" className="flex flex-wrap gap-x-3">
+          <span>Duration: <strong className="font-semibold text-foreground"><ExecutionDuration run={scan} /></strong></span>
+          <span>{count(work.analysis_completed)} of {count(work.analysis_total)} source files analyzed · {count(work.completed)} completed work units · {count(work.failed)} failed · {count(scan.progress.tokens)} tokens</span>
+        </p>} />
       </div>
-    </PageTitle>
+    </header>
     {scanError && <div className="mb-5"><ErrorNotice error={scanError} tone={scan.status === "partial" ? "warning" : "error"} /></div>}
     <Tabs value={tab} onValueChange={setTab}><TabsList variant="page" aria-label="Security scan" className="mb-4">
       {findingViews.map((view) => <TabsTrigger key={view.value} value={view.value}>{view.name} <span className="text-xs font-normal tabular-nums text-muted-foreground">{query.data.finding_state_counts?.[view.state] ?? 0}</span></TabsTrigger>)}
@@ -638,7 +670,7 @@ function SecurityAssessments({ scan, summary, onOpen }: {
       ]}>
       {data && <span role="status" className="sr-only">{data.total} of {data.registered_total} assessments</span>}
     </FilterBar>
-    <section aria-label="Security assessments" className={items.length ? "flex flex-col divide-y overflow-hidden rounded-lg border bg-card" : undefined}>
+    <section aria-label="Security assessments" className={items.length ? `${listPanel} flex flex-col` : undefined}>
       {!data && query.isPending ? <Loading /> : items.length ? items.map((item) => <FindingCard key={item.id}
         evidence={{ ...item.proposal, content: item.proposal.title }} state={<AssessmentBadge item={item} inCard />}
         onClick={(event) => onOpen(item.id, event.currentTarget)} />) : !query.error && <Empty title={data?.registered_total ? "No assessments match these filters" : "No candidates to assess"}>

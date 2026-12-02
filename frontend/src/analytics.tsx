@@ -15,6 +15,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "./components/ui/popover
 import { Tabs, TabsList, TabsTrigger } from "./components/ui/tabs";
 import { useUrlTab } from "./hooks/use-url-tab";
 import { analyticsLabel as label, analyticsPercent as percent, analyticsRange, analyticsTabs, calendarDate, localDate } from "./lib/analytics";
+import { panel } from "./components/page-header";
 
 const number = (value: number | null | undefined) => <AnalyticsNumber value={value} />;
 const panelGrid = "grid min-w-0 gap-4 @min-[48rem]/analytics:grid-cols-12";
@@ -36,7 +37,7 @@ function DateFilter({ id, name, value, onChange }: { id: string; name: string; v
 }
 
 function Metrics({ items }: { items: { label: string; value: ReactNode }[] }) {
-  return <dl className="grid grid-cols-2 rounded-lg border bg-card @min-[34rem]/analytics:grid-cols-4">
+  return <dl className={`${panel} grid grid-cols-2 rounded-xl @min-[34rem]/analytics:grid-cols-4`}>
     {items.map((item) => <div key={item.label}
       className="min-w-0 px-3.5 py-3 even:border-s [&:nth-child(n+3)]:border-t @min-[34rem]/analytics:[&:nth-child(n+2)]:border-s @min-[34rem]/analytics:[&:nth-child(n+3)]:border-t-0">
       <dt className="text-xs leading-tight font-medium text-muted-foreground">{item.label}</dt>

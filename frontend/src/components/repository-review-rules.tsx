@@ -17,6 +17,7 @@ import { Input } from "./ui/input";
 import { Popover, PopoverAnchor, PopoverContent } from "./ui/popover";
 import { Switch } from "./ui/switch";
 import { Textarea } from "./ui/textarea";
+import { listPanel } from "./page-header";
 
 type RuleDraft = Schema["ReviewRule"] & { glob: string; active: boolean };
 type Rule = Schema["StoredReviewRule"] & RuleDraft;
@@ -339,7 +340,7 @@ export function RepositoryReviewRules({ repository }: { repository: Repository }
       </FilterBar>
     </div>
     {!!saveError && !editor && deleting === null && <div className="mb-4"><ErrorNotice error={saveError} /></div>}
-    {rows.length > 0 ? <div className="settings-container overflow-hidden rounded-lg border bg-card">
+    {rows.length > 0 ? <div className={`${listPanel} settings-container`}>
       <div aria-hidden="true" className="settings-record settings-rule-row settings-list-heading border-b bg-muted/30 px-4 py-3 text-xs font-medium text-muted-foreground md:px-5">
         <span>Rule</span><span>Targets</span><span>Created</span><span>Updated</span><span>Status</span><span />
       </div>

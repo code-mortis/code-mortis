@@ -198,7 +198,7 @@ test("open repository chat from Code graph and reopen its saved answer and files
   const chatLink = navigation.getByRole("link", { name: "Repository chat", exact: true });
   await expect(chatLink).toBeVisible();
   const navLabels = await navigation.getByRole("link").allTextContents();
-  expect(navLabels[navLabels.indexOf("Code graph") + 1]).toBe("Repository chat");
+  expect(navLabels[navLabels.indexOf("Code graph") - 1]).toBe("Repository chat");
   await chatLink.click();
   await expect(page.getByRole("heading", { name: "Repository chat", exact: true })).toBeVisible();
   if (mobile) await page.getByRole("button", { name: "Open navigation" }).click();

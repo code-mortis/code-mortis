@@ -1,8 +1,9 @@
-import { ChevronRight, CircleCheck, GitPullRequest, Shield, ShieldCheck } from "lucide-react";
+import { ChevronRight, CircleCheck, GitPullRequest, History, Shield, ShieldCheck } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, useApi, type Schema } from "../api";
 import { date, ErrorNotice } from "./common";
+import { panel } from "./page-header";
 import { Button } from "./ui/button";
 
 const monthFormat = new Intl.DateTimeFormat(undefined, { month: "short", timeZone: "UTC", calendar: "gregory" });
@@ -10,15 +11,17 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
 const resultDateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 const numberFormat = new Intl.NumberFormat();
 const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+// Steps mix in oklab so each one is clearly lighter than the last in both themes.
 const levels = [
-  { minimum: 0, label: "0 runs", fill: "bg-[color-mix(in_srgb,var(--foreground)_6%,var(--card))]" },
-  { minimum: 1, label: "1–2 runs", fill: "bg-[color-mix(in_srgb,var(--primary)_32%,var(--card))]" },
-  { minimum: 3, label: "3–4 runs", fill: "bg-[color-mix(in_srgb,var(--primary)_54%,var(--card))]" },
-  { minimum: 5, label: "5–7 runs", fill: "bg-[color-mix(in_srgb,var(--primary)_77%,var(--card))]" },
+  { minimum: 0, label: "0 runs", fill: "bg-[color-mix(in_oklab,var(--foreground)_8%,var(--panel))]" },
+  { minimum: 1, label: "1–2 runs", fill: "bg-[color-mix(in_oklab,var(--primary)_30%,var(--panel))]" },
+  { minimum: 3, label: "3–4 runs", fill: "bg-[color-mix(in_oklab,var(--primary)_55%,var(--panel))]" },
+  { minimum: 5, label: "5–7 runs", fill: "bg-[color-mix(in_oklab,var(--primary)_78%,var(--panel))]" },
   { minimum: 8, label: "8 or more runs", fill: "bg-primary" },
 ];
 const weekLayout = { gridTemplateRows: "repeat(7, minmax(0, 1fr))" };
-const cardClass = "rounded-xl border bg-card px-4 py-5 sm:px-6";
+// sm:px-5 leaves room for a 54-week year (847px) in the 896px content column.
+const cardClass = `${panel} rounded-xl px-4 py-5 sm:px-5`;
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
 export function RepositoryActivity({ repositoryId }: { repositoryId: number }) {
@@ -47,23 +50,26 @@ export function RepositoryActivity({ repositoryId }: { repositoryId: number }) {
 
 function RecentResults({ results }: { results: Schema["RepositoryResult"][] }) {
   return <section aria-labelledby="repository-recent-results" className="mt-6 min-w-0">
-    <h2 id="repository-recent-results" className="mb-2 px-1 text-sm font-semibold">Recent results</h2>
-    <ol className="divide-y overflow-hidden rounded-lg border bg-card text-card-foreground">
+    <h2 id="repository-recent-results" className="mb-2 flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
+      <History aria-hidden="true" className="size-3.5 shrink-0" />Recent results
+    </h2>
+    <ol className={`${panel} divide-y divide-border/70 overflow-hidden rounded-xl`}>
       {results.map((result) => {
         const isReview = result.kind === "review" || result.kind === "review_fix";
         const isFix = result.kind === "review_fix" || result.kind === "scan_fix";
         const Icon = isFix ? CircleCheck : isReview ? GitPullRequest : Shield;
         const label = isFix ? "Fix verified" : isReview ? "Review completed"
           : result.scan_status === "partial" ? "Partial security scan" : "Security scan completed";
-        const detail = isReview && result.pr_number != null ? `PR #${result.pr_number} · ${result.title}` : result.title;
+        // The subject (PR, file, finding or branch) leads; the event type is secondary.
+        const subject = isReview && result.pr_number != null ? `PR #${result.pr_number} · ${result.title}` : result.title;
         const path = `${isReview ? "/runs/" : "/security/scans/"}${encodeURIComponent(result.run_id)}`;
         const to = result.finding_id ? `${path}?${new URLSearchParams({ tab: "resolved", finding: result.finding_id })}` : path;
         return <li key={`${result.kind}:${result.run_id}:${result.finding_id ?? ""}`}>
-          <Link to={to} className="flex min-w-0 items-center gap-2.5 px-3.5 py-2.5 no-underline hover:bg-muted/50 focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring sm:gap-3 sm:px-4">
+          <Link to={to} className="flex min-w-0 items-center gap-2.5 px-4 py-3 no-underline hover:bg-foreground/5 focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring sm:gap-3 sm:px-5">
             <Icon aria-hidden="true" className="size-4 shrink-0 text-primary" />
             <span className="min-w-0 flex-1 space-y-0.5">
-              <span className="block text-sm font-medium">{label}</span>
-              <span className="line-clamp-2 text-xs wrap-anywhere text-muted-foreground">{detail}</span>
+              <span className="line-clamp-2 block text-sm font-medium wrap-anywhere">{subject}</span>
+              <span className="block text-xs text-muted-foreground">{label}</span>
             </span>
             <time dateTime={result.at} title={date(result.at)} className="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground">
               {resultDateFormat.format(new Date(result.at))}
@@ -199,7 +205,7 @@ function ActivityCalendar({ days }: { days: Schema["RepositoryActivity"]["days"]
                     </span>
                   ))}
               </div>
-              <div aria-hidden="true" className="sticky left-0 z-10 col-start-1 row-start-2 grid gap-[3px] bg-card text-xs text-muted-foreground shadow-[-2px_0_var(--card)]" style={weekLayout}>
+              <div aria-hidden="true" className="sticky left-0 z-10 col-start-1 row-start-2 grid gap-[3px] bg-(--panel) text-xs text-muted-foreground shadow-[-2px_0_var(--panel)]" style={weekLayout}>
                 {weekdays.map((day, index) => <span key={day} className="self-center leading-none">{[1, 3, 5].includes(index) ? day : ""}</span>)}
               </div>
               <div role="group" aria-label="Daily activity. Use the arrow keys to inspect dates." className="col-start-2 row-start-2 grid grid-flow-col gap-[3px]" style={{ ...columns, ...weekLayout }}>
@@ -230,10 +236,10 @@ function ActivityCalendar({ days }: { days: Schema["RepositoryActivity"]["days"]
               <dt className="text-muted-foreground">Review runs</dt><dd className="text-right font-semibold">{numberFormat.format(selected.reviews)}</dd>
               <dt className="text-muted-foreground">Security scans</dt><dd className="text-right font-semibold">{numberFormat.format(selected.scans)}</dd>
             </dl>
+            <p className="mt-1.5 text-muted-foreground">Counted on the day each run was created.</p>
           </div>}
         </div>
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t pt-3 text-xs text-muted-foreground">
-          <p>Runs counted on the day they were created</p>
+        <div className="mt-3 flex flex-wrap items-center justify-end gap-x-4 gap-y-2 border-t border-border/70 pt-3 text-xs text-muted-foreground">
           <div role="group" className="flex items-center gap-1.5" aria-label={`Runs per day. ${levels.map((level) => level.label).join(", ")}.`}>
             <span aria-hidden="true">Runs per day</span><span aria-hidden="true">0</span>
             {levels.map((level) => <span key={level.minimum} aria-hidden="true" title={level.label} className={`size-3 rounded-[3px] ${level.fill}`} />)}

@@ -52,7 +52,7 @@ function ArtifactList({ repositoryId }: { repositoryId: string }) {
   return <section className="mx-auto w-full max-w-[52rem]">
     <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight">Chat artifacts</h1>
+        <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Chat artifacts</h1>
         <p className="mt-1 text-sm text-muted-foreground">Plans, files, charts, and diagrams saved in your chats for this repository.</p>
       </div>
       <KindPicker value={kind} onChange={setKind} />

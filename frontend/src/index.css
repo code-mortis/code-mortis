@@ -265,8 +265,9 @@
 @container pull-requests (min-width: 42rem) {
   .pull-request-row-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 7.5rem 5.5rem 6.5rem 6rem 2rem;
+    grid-template-columns: minmax(0, 1fr) 7.5rem 5.5rem 8rem 6rem 2rem;
   }
+  .pull-request-row-grid[data-no-state] { grid-template-columns: minmax(0, 1fr) 7.5rem 8rem 6rem 2rem; }
   .pull-request-row-grid > :first-child { grid-column: auto; padding-inline-end: 0; }
   .pull-request-row-actions { position: static; justify-self: end; }
 }

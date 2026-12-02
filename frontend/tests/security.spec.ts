@@ -435,7 +435,7 @@ for (const grade of ["A", "D"]) test(`finished reports show grade ${grade} witho
   const trigger = page.locator("span[data-security-badge]");
   const gradeBadge = trigger.locator('[data-slot="badge"]');
   await expect(gradeBadge).toHaveText(`Security ${grade}`);
-  await expect(gradeBadge).toHaveClass(grade === "A" ? /text-success/ : /text-destructive/);
+  await expect(gradeBadge).toHaveClass(grade === "A" ? /text-primary/ : /text-destructive/);
   const status = page.locator('[data-slot="badge"]').filter({ hasText: /^Partial$/ }).first();
   await expect(status).toBeVisible();
   await expect(status).toHaveClass(/text-warning/);
@@ -757,7 +757,7 @@ for (const theme of ["light", "dark"] as const) {
     await expect(cards).toHaveCount(3);
     await expect(cards.first()).toContainText("Dockerfile");
     await expect(cards.first()).toContainText("No HEALTHCHECK defined");
-    await expect(cards.first().locator('[data-slot="badge"]')).toHaveCount(3);
+    await expect(cards.first().locator('[data-slot="badge"]')).toHaveCount(2);
     await expect(report.locator('[data-slot="tooltip-trigger"]')).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Inspect finding", exact: true })).toHaveCount(0);
     await expect(page.getByRole("heading", { name: /^(How to fix it|How to verify the fix)$/ })).toHaveCount(0);
@@ -765,7 +765,7 @@ for (const theme of ["light", "dark"] as const) {
       const before = await cards.first().evaluate((node) => getComputedStyle(node).backgroundColor);
       await cards.first().hover();
       await expect.poll(() => cards.first().evaluate((node) => getComputedStyle(node).backgroundColor)).not.toBe(before);
-      await cards.first().getByText("open", { exact: true }).hover();
+      await cards.first().locator('[data-slot="badge"]').first().hover();
       await expect(page.getByRole("tooltip")).toHaveCount(0);
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -1140,8 +1140,7 @@ for (const status of ["queued", "running", "blocked", "completed", "partial", "f
     const writes = await mock(page, { latestStatus: status, running: status === "running" });
     await page.goto("/security/repositories/22");
     const latest = page.getByRole("region", { name: "Latest security scan", exact: true });
-    await expect(latest.getByText("Scan status", { exact: true })).toBeVisible();
-    await expect(latest.getByRole("definition")).toHaveText(new RegExp(`^${status}$`, "i"));
+    await expect(latest.getByLabel("Scan status", { exact: true })).toHaveText(new RegExp(`^${status}$`, "i"));
     const inspect = latest.getByRole("link", { name: "Inspect scan", exact: true });
     await expect(inspect).toHaveAttribute("href", "/security/scans/scan");
     const run = page.getByRole("button", { name: "Run scan", exact: true });
@@ -1171,7 +1170,7 @@ for (const head of ["b".repeat(40), null]) test(`repository freshness shows the 
   const freshness = summary.getByRole("region", { name: "Freshness check", exact: true });
   await expect(summary.getByRole("region")).toHaveCount(3);
   await expect(latest.locator("time")).toHaveAttribute("datetime", at);
-  await expect(latest.getByRole("definition")).toHaveCSS("font-size", "12px");
+  await expect(latest.locator("time")).toHaveCSS("font-size", "12px");
   await expect(latest.locator("code")).toHaveCount(0);
   await expect(latest.getByRole("heading").locator("..").getByRole("link", { name: "Inspect scan" })).toBeVisible();
   await expect(freshness.locator("time")).toHaveAttribute("datetime", at);
@@ -1182,48 +1181,25 @@ for (const head of ["b".repeat(40), null]) test(`repository freshness shows the 
     await expect(freshness.locator("code")).toHaveText("bbbbbbb");
     await expect(freshness.locator("code")).toHaveAttribute("title", head);
     await expect(freshness.locator("code")).toHaveCSS("font-size", "12px");
-    for (const card of [grade, freshness, latest]) {
-      const [timestamp, term, value] = await Promise.all([
-        card.locator("time").boundingBox(), card.getByRole("term").boundingBox(), card.getByRole("definition").boundingBox(),
-      ]);
-      expect(timestamp!.y).toBeCloseTo(term!.y, 0);
-      expect(timestamp!.x).toBeGreaterThan(value!.x + value!.width);
+    // Each status cell keeps its time after its details.
+    for (const card of [grade, freshness]) {
+      const [timestamp, value] = await Promise.all([card.locator("time").boundingBox(), card.getByRole("definition").boundingBox()]);
+      expect(timestamp!.x > value!.x + value!.width || timestamp!.y > value!.y).toBe(true);
     }
-    const [gradeBox, freshnessBox, scanBox] = await Promise.all([grade.boundingBox(), freshness.boundingBox(), latest.boundingBox()]);
-    if (info.project.name === "mobile") {
-      expect(freshnessBox!.y).toBeGreaterThanOrEqual(gradeBox!.y + gradeBox!.height);
-      expect(scanBox!.y).toBeGreaterThanOrEqual(freshnessBox!.y + freshnessBox!.height);
-    } else {
-      expect([freshnessBox!.y, scanBox!.y]).toEqual([gradeBox!.y, gradeBox!.y]);
-      expect(freshnessBox!.x).toBeGreaterThan(gradeBox!.x);
-      expect(scanBox!.x).toBeGreaterThan(freshnessBox!.x);
-      expect(gradeBox!.height).toBeLessThan(140);
-    }
-    await page.locator('[data-slot="page-title"]').screenshot({ path: info.outputPath("security-summary-cards.png") });
-    if (info.project.name === "desktop") {
-      await page.setViewportSize({ width: 1140, height: 900 });
-      const [gradeBox, freshnessBox, scanBox, summaryBox] = await Promise.all([
-        grade.boundingBox(), freshness.boundingBox(), latest.boundingBox(), summary.boundingBox(),
-      ]);
-      expect(freshnessBox!.y).toBe(gradeBox!.y);
-      expect(freshnessBox!.x).toBeGreaterThan(gradeBox!.x);
-      expect(scanBox!.y).toBeGreaterThan(gradeBox!.y + gradeBox!.height);
-      expect(scanBox!.width).toBeCloseTo(summaryBox!.width);
-      await page.locator('[data-slot="page-title"]').screenshot({ path: info.outputPath("security-summary-cards-narrow.png") });
-    }
+    await page.locator('[data-slot="page-title"]').screenshot({ path: info.outputPath("security-summary.png") });
   } else await expect(freshness.locator("code")).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(writes).toHaveLength(0);
 });
 
-test("repository without a scan keeps three summary cards and omits the inspection link", async ({ page }) => {
+test("repository without a scan keeps three status groups and omits the inspection link", async ({ page }) => {
   const writes = await mock(page, { canWrite: false, summary: { latest_scan_id: null, latest_status: null, latest_at: null, checked_at: null } });
   await page.goto("/security/repositories/22");
   await expect(page.getByRole("heading", { level: 1, name: "Security", exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "Inspect scan", exact: true })).toHaveCount(0);
   await expect(page.locator('[data-slot="repository-header-summary"]').getByRole("region")).toHaveCount(3);
   await expect(page.getByRole("region", { name: "Latest security scan", exact: true })).toContainText("No scans recorded");
-  await expect(page.getByText("Scan status", { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel("Scan status", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Freshness check", exact: true })).toContainText("No check recorded");
   expect(writes).toHaveLength(0);
 });
@@ -1244,10 +1220,8 @@ test("running scan stages explain validated file progress without changing the s
   const stages = page.getByRole("region", { name: "Scan stages" });
   const title = page.getByRole("heading", { name: "Security scan", exact: true });
   await expect(title.locator("..").getByText(/^running$/i).locator(".lucide-loader-circle")).toBeVisible();
-  const [outcome, statistics] = await Promise.all([
-    stages.boundingBox(), page.getByLabel("Scan statistics").boundingBox(),
-  ]);
-  expect(statistics!.y).toBeGreaterThan(outcome!.y + outcome!.height);
+  // Statistics sit inside the stage card, below its divider, like the review run page.
+  await expect(stages.locator(".stage-divider").getByLabel("Scan statistics")).toBeVisible();
   const animation = () => stages.locator(".stage-divider").evaluate((element) => {
     const style = getComputedStyle(element, "::before");
     return { name: style.animationName, state: style.animationPlayState, transform: style.transform };
@@ -1331,12 +1305,12 @@ test("focus strip updates validated progress and the current stage across pollin
   saved.stages.assessment.failed = 1;
   await page.clock.fastForward(5000);
   await expect(track.getByLabel("Scan progress count")).toHaveText("8 / 32 candidates");
-  await expect(track.locator("p")).toHaveText("Validating findings against source evidence. 1 failed.");
+  await expect(track.locator("p:not([aria-label])")).toHaveText("Validating findings against source evidence. 1 failed.");
   await expect(details.getByText("1 failed", { exact: true })).toBeVisible();
   assessment = { total: 32, status_counts: { completed: 8, failed: 2, running: 22 }, revision: "2" };
   await page.clock.fastForward(5000);
   await expect(track.getByLabel("Scan progress count")).toHaveText("8 / 32 candidates");
-  const caption = track.locator("p");
+  const caption = track.locator("p:not([aria-label])");
   await expect(caption).toHaveText("Validating findings against source evidence. 2 failed.");
   expect(await caption.evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(true);
   await expect(details.getByText("2 failed", { exact: true })).toBeVisible();
@@ -1378,7 +1352,7 @@ test("focus strip keeps its rows and report tabs fixed across every stage and ou
     await page.setViewportSize({ width, height: 960 });
     await page.goto("/security/scans/scan");
     await expect(current).toContainText("Waiting to start");
-    await expect(stages.locator("p")).toHaveText("Waiting for a worker to start the scan.");
+    await expect(stages.locator("p:not([aria-label])")).toHaveText("Waiting for a worker to start the scan.");
     await expect(count).toHaveText("—");
     expect(await stages.locator(".stage-divider").evaluate((element) => getComputedStyle(element, "::before").animationName)).toBe("none");
     const initial = await geometry();
@@ -1392,9 +1366,9 @@ test("focus strip keeps its rows and report tabs fixed across every stage and ou
       saved.stages[names[index]] = { status: "running" };
       await page.clock.fastForward(5000);
       await expect(current).toContainText(names[index] === "verification" ? "Fix verification" : names[index][0].toUpperCase() + names[index].slice(1));
-      await expect(stages.locator("p")).toHaveText(explanations[index]);
+      await expect(stages.locator("p:not([aria-label])")).toHaveText(explanations[index]);
       expect(await stages.locator(".stage-divider").evaluate((element) => getComputedStyle(element, "::before").animationName)).toBe("stage-sweep");
-      expect(await stages.locator("p").evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(true);
+      expect(await stages.locator("p:not([aria-label])").evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(true);
       await expect(count).toHaveText("—");
       expect(await geometry()).toEqual(initial);
       if (["analysis", "assessment", "verification"].includes(names[index])) {
@@ -1415,7 +1389,7 @@ test("focus strip keeps its rows and report tabs fixed across every stage and ou
       await expect(current).toContainText(title);
       expect(await stages.locator(".stage-divider").evaluate((element) => getComputedStyle(element, "::before").animationName)).toBe("none");
       await expect(stages).not.toContainText("Report ready");
-      expect(await stages.locator("p").evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(true);
+      expect(await stages.locator("p:not([aria-label])").evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(true);
       await expect(count).toHaveText("117 / 163 files");
       expect(await geometry()).toEqual(initial);
       expect(await stages.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
@@ -1479,7 +1453,7 @@ test("security grades and scan stages keep their help while finding and scan sta
   await expect(status).toBeVisible();
   const card = page.locator('[data-slot="finding-card"]');
   await expect(card).toBeVisible();
-  await expect(card.locator('[data-slot="badge"]')).toHaveCount(3);
+  await expect(card.locator('[data-slot="badge"]')).toHaveCount(2);
   await expect(page.locator('main [data-slot="tooltip-trigger"]')).toHaveCount(1);
   await expect(page.locator('main [data-slot="badge"][tabindex="0"]')).toHaveCount(0);
   if (info.project.name === "desktop") {
@@ -1762,7 +1736,7 @@ test("scan history fills missing grades without substituting a previous grade", 
     await expect(row.locator("a")).toHaveCount(0);
   }
   await page.getByRole("button", { name: "Previous scan history", exact: true }).click();
-  await expect(completed.locator('[data-slot="badge"]').last()).toHaveClass(/text-success/);
+  await expect(completed.locator('[data-slot="badge"]').last()).toHaveClass(/text-primary/);
   await expect(completed.locator('[data-slot="badge"] svg')).toHaveCount(0);
   const warning = page.locator('[data-slot="security-scan-row"][href="/security/scans/warnings"]');
   await expect(warning.locator('[data-slot="security-grade-letter"]')).toHaveText("D");
@@ -1929,7 +1903,7 @@ test("scan findings filter new and repeated observations like review runs withou
   await expect(list.locator('[data-slot="finding-card"]')).toHaveCount(10);
   await list.getByRole("button", { name: "Next open findings", exact: true }).click();
   await expect(list.locator('[data-slot="finding-card"]')).toHaveCount(1);
-  await expect(list.getByText("open", { exact: true })).toHaveCount(1);
+  await expect(list.getByText("open", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("status").filter({ hasText: "21 of 24 findings" })).toBeAttached();
   await page.getByRole("button", { name: "Edit Result: Open repeats", exact: true }).click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
