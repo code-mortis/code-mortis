@@ -4618,6 +4618,30 @@ test("repository summary Regenerate in Settings fills a draft that waits for Sav
   expect(requests.filter(({ method }) => method === "PUT")).toHaveLength(0);
 });
 
+test("repository summary Regenerate replays its generation key after a lost response", async ({ page }) => {
+  await mock(page);
+  await page.route("**/api/v1/repositories", (route) => route.fulfill({ json: [{
+    ...repo, settings: { ...repo.settings, background: "Technical context about payment processing.", project_summary: paymentsSummary },
+  }] }));
+  const keys: string[] = [];
+  await page.route("**/api/v1/repositories/22/background", (route) => {
+    keys.push(route.request().postDataJSON().generation_id);
+    return keys.length === 1 ? route.abort("failed") : route.fulfill({ status: 202, json: { id: "summary-draft", status: "queued" } });
+  });
+  await page.route("**/api/v1/repositories/22/background/summary-draft", (route) => route.fulfill({
+    json: { id: "summary-draft", mode: "summary_draft", status: "done", project_summary: "Replayed summary." },
+  }));
+  await page.goto("/repositories/22/settings?tab=context");
+  const regenerate = page.getByRole("button", { name: "Regenerate summary", exact: true });
+  await regenerate.click();
+  await expect.poll(() => keys.length).toBe(1);
+  await expect(regenerate).toBeEnabled();
+  await regenerate.click();
+  await expect(page.getByRole("textbox", { name: "Repository summary", exact: true })).toHaveValue("Replayed summary.");
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).toBe(keys[0]);
+});
+
 test("repository summary generation retries and displays the saved paragraph on Overview", async ({ page }) => {
   await mock(page);
   let projectSummary: string | null = null;

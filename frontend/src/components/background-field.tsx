@@ -137,13 +137,17 @@ export function BackgroundField({ repositoryId, connectionId, model, defaultMode
       void result.refetch();
       return;
     }
-    const attemptId = crypto.randomUUID();
-    const body: Schema["BackgroundInput"] = { mode: "summary_draft", generation_id: attemptId, model };
+    // A lost response may have created the job, so a retry replays its key, inputs and revision.
+    const replay = summaryDraft && !!generationId && request.current.body?.mode === "summary_draft"
+      && request.current.body.generation_id === generationId;
+    const attemptId = replay ? generationId : crypto.randomUUID();
+    const body: Schema["BackgroundInput"] = replay && request.current.body
+      ? request.current.body : { mode: "summary_draft", generation_id: attemptId, model };
     setAutoSave(false);
     setSummaryDraft(true);
     setUndo(undefined);
     setGenerationId(attemptId);
-    request.current = { revision: revision.current, previous: value, body };
+    if (!replay) request.current = { revision: revision.current, previous: value, body };
     setError(undefined);
     setFailedJob(undefined);
     setMessage("");
@@ -152,7 +156,7 @@ export function BackgroundField({ repositoryId, connectionId, model, defaultMode
       if (mounted.current) setJobId(created.id);
     } catch (error) {
       if (mounted.current && cancelledId.current !== attemptId) {
-        setGenerationId(undefined);
+        if (!isBackgroundConnectionError(error)) setGenerationId(undefined);
         if (request.current.revision !== revision.current) setMessage(STALE_MESSAGE);
         else setError(error);
       }
