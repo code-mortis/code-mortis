@@ -11,6 +11,7 @@ Self-hosted GitHub pull request reviews and repository security scans powered by
 - Findings triage, run history, coverage, and model usage in one workspace.
 - Shared model connections for OpenAI-compatible APIs, Anthropic, and Amazon Bedrock.
 - Built-in code graph indexing for PR context and code navigation, enabled per repository in Settings.
+- Private repository chat that answers from code, findings, and the code graph at a recorded commit, or from the changes in a pull request or branch. Enabled per repository in Settings.
 - Scoped REST API tokens and one MCP connection for reviews, security, indexed code, and optional management. A [Noodle collection](collections/code-mortis/README.md) is included for the REST API.
 
 ## Connect an MCP client

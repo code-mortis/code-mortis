@@ -25,8 +25,8 @@ Run from the Code Mortis repository root. Read `AGENTS.md`, the local setup in
 | --- | --- |
 | Mounted frontend source | Vite HMR normally suffices; check the browser before restarting. |
 | Mounted API source | Uvicorn reload normally suffices; the same code may also be imported by workers. |
-| Review, security, verification or summary workflows | Restart affected long-lived Celery consumers after draining. |
-| Shared inference, settings or models | Trace imports across review, security, verification, summary and other affected workers; API reload alone is insufficient. |
+| Review, security, verification, summary or chat workflows | Restart affected long-lived Celery consumers after draining. |
+| Shared inference, settings or models | Trace imports across review, security, verification, summary, chat and other affected workers; API reload alone is insufficient. |
 | Jobs, queues or scheduling | Inspect `backend/code_mortis/jobs.py` routing and beat schedule; include affected consumers and scheduler. |
 | Dependency lockfiles or Docker build inputs | Rebuild and recreate affected services; restart alone retains the old image. |
 | Environment or Compose settings | Recreate affected services; restarting does not apply changed container configuration. |

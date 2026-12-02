@@ -34,7 +34,7 @@ bun run test
 
 - Keep the `uv` and Bun lockfiles current. Add a focused runnable check for non-trivial behavior changes.
 - For API contract changes, run `uv run python -m code_mortis.manage export-openapi` from `backend/`, then `bun run api:types` from `frontend/`. Include the generated `frontend/src/api.generated.ts` diff.
-- Check queued, running, and reserved tasks and drain active work before restarting affected development workers. Shared inference changes affect the review, security, verification, and summary workers.
+- Check queued, running, and reserved tasks and drain active work before restarting affected development workers. Shared inference changes affect the review, security, verification, summary, and chat workers.
 - Report local and mocked results separately from hosted CI and live integration results.
 
 ## Repository skills

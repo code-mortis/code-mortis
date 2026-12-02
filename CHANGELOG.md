@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.5
+
+- Ask questions about a repository in **Repository chat**. Each chat is private to the person who started it and reads code, findings, and the optional Code Graph at the commit it recorded. A chat can also focus on the changes in a pull request or branch. Answers stream as they are written, cite their sources, link to findings, and can include saved documents, charts, and diagrams. Choose the model and reasoning effort for each message.
+- Administrators enable chat and set its connection, model, and limits per repository in **Settings → Chat**. Chat is off for repositories that existed before this release and on by default for repositories added later.
+- Chats run on a dedicated `chat-worker` service, so they do not delay PR summaries. The worker runs four chats at a time (`CM_CHAT_CONCURRENCY`), with at most two for each repository. The sync worker also runs the chat dispatcher.
+- Repository pages share one layout: a status strip under the title with each action beside its state, labelled actions, and soft panels for lists and settings. **Regenerate summary** moves from Overview to **Settings → Context** and fills a draft that waits for **Save**.
+- Security scans finish as completed when every stage ran and only a proposed finding needs more verification. A retry rechecks those proposals. An assessment interrupted during a history recheck resumes without overwriting findings. A verified recurrence reopens a closed GitHub issue.
+- Analytics groups finding category variants under one key. Saved findings keep their original values.
+- Status colors, severity charts, and light and dark surfaces have more consistent contrast.
+
+### Upgrade
+
+Back up PostgreSQL and `CM_ENCRYPTION_KEY`. Download `compose.yaml` and `manage.py` from the v0.1.5 GitHub Release into your existing Compose project. Keep its `.env` and volumes. Run `docker compose pull` followed by `docker compose up -d --wait --remove-orphans`. The new `chat-worker` service starts with the stack.
+
+The migrations from v0.1.4 add the repository chat tables and the `chat_settings` column, keep chat off for existing repositories, and mark historical scans complete when only a proposal verdict was inconclusive. To change chat concurrency, set `CM_CHAT_CONCURRENCY` in `.env` so the worker and the dispatcher use the same value.
+
+For Coolify, set the image anchor in `compose.coolify.yaml` to `codemortis/code-mortis:0.1.5` after publication and redeploy the existing resource. The Coolify overlay already includes the `chat-worker` service and its health check. [Coolify deployment instructions](https://github.com/code-mortis/code-mortis#deploy-with-coolify)
+
 ## 0.1.4
 
 - MCP clients can read three workflow guides, one each for PR reviews, security findings, and code graph change impact. Clients that support MCP Tasks can follow reviews, scans, and repository background drafts after reconnecting. Clients that support elicitation can prompt for a scan connection or a triage reason, or open the issue approval page.
