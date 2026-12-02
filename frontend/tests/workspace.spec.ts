@@ -4642,6 +4642,41 @@ test("repository summary Regenerate replays its generation key after a lost resp
   expect(keys[1]).toBe(keys[0]);
 });
 
+test("Overview with a saved summary offers retry for a failed summary job", async ({ page }) => {
+  await mock(page);
+  await page.route("**/api/v1/repositories", (route) => route.fulfill({ json: [{
+    ...repo, settings: { ...repo.settings, background: "Technical context about payment processing.", project_summary: paymentsSummary },
+  }] }));
+  await page.route("**/api/v1/repositories/22/background/summary-failed", (route) => route.fulfill({
+    json: { id: "summary-failed", mode: "summary_refresh", status: "failed", error: "The provider timed out." },
+  }));
+  const starts: unknown[] = [];
+  await page.route("**/api/v1/repositories/22/background", (route) => {
+    starts.push(route.request().postDataJSON());
+    return route.fulfill({ status: 202, json: { id: "summary-retry", status: "queued" } });
+  });
+  await page.route("**/api/v1/repositories/22/background/summary-retry", (route) => route.fulfill({
+    json: { id: "summary-retry", mode: "summary_refresh", status: "done", project_summary: paymentsSummary },
+  }));
+  await page.addInitScript(() => sessionStorage.setItem("repository-summary-job:22", "summary-failed"));
+  await page.goto("/repositories/22/overview");
+  await expect(page.getByText("The provider timed out.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Edit summary", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Retry generation", exact: true }).click();
+  await expect.poll(() => starts).toEqual([expect.objectContaining({ mode: "summary_refresh" })]);
+  await expect(page.getByRole("button", { name: "Retry generation", exact: true })).toHaveCount(0);
+});
+
+test("Overview with a saved summary shows only Edit summary when no job runs", async ({ page }) => {
+  await mock(page);
+  await page.route("**/api/v1/repositories", (route) => route.fulfill({ json: [{
+    ...repo, settings: { ...repo.settings, background: "Technical context about payment processing.", project_summary: paymentsSummary },
+  }] }));
+  await page.goto("/repositories/22/overview");
+  await expect(page.getByRole("link", { name: "Edit summary", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /generat|Check status/i })).toHaveCount(0);
+});
+
 test("repository summary generation retries and displays the saved paragraph on Overview", async ({ page }) => {
   await mock(page);
   let projectSummary: string | null = null;

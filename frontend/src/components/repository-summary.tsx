@@ -133,9 +133,12 @@ function GenerateRepositorySummary({ repository }: { repository: Repository }) {
       : <Sparkles aria-hidden="true" />}
     {actionLabel}
   </Button>;
-  // Regenerating lives in Settings beside the summary text; Overview keeps only the way there.
+  // Regenerating lives in Settings beside the summary text; Overview keeps only the way there,
+  // plus the way to follow or recover a job already started from here.
+  const recovery = !needsSetup && (pending || !!error || lostStatus || !!readyContext);
   const actions = savedSummary && (
     <div className="ml-auto flex shrink-0 items-center gap-1 self-center">
+      {recovery && generationAction}
       <Button asChild variant="ghost" size="sm" className={headerActionClass}>
         <Link to={`${settings}?tab=context`}><Pencil aria-hidden="true" />Edit summary</Link>
       </Button>
