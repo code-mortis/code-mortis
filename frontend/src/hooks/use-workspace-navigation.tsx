@@ -3,6 +3,11 @@ import { useLocation, useMatch } from "react-router-dom";
 import { useAction, useApi, type Repository, type Schema } from "../api";
 import { getDetailPath } from "../lib/navigation";
 
+export const organizationSections = ["repositories", "custom-rules", "settings"] as const;
+export type OrganizationSection = typeof organizationSections[number];
+export const isOrganizationSection = (value?: string): value is OrganizationSection =>
+  organizationSections.includes(value as OrganizationSection);
+
 export const hasActivity = (repo: Repository) => repo.has_running_review || ["queued", "running", "blocked"].includes(repo.security?.latest_status ?? "");
 
 function useNavigation() {
@@ -39,7 +44,9 @@ function useNavigation() {
   const organization = organizations.find((name) => name.toLowerCase() === owner?.toLowerCase());
   const section = overviewRoute ? "overview" : analyticsRoute ? "analytics" : settingsRoute ? "settings"
     : customRulesRoute ? "custom-rules" : codeGraphRoute || graphFileRoute ? "code-graph" : chatRoute ? "repository-chat" : securityRoute || scanRoute ? "security" : "pulls";
-  const organizationSection = !repository && organization ? organizationRoute?.params.section : undefined;
+  const requestedSection = organizationRoute?.params.section;
+  // Unknown sections are not organization pages; they render "Page not found" without organization navigation.
+  const organizationSection = !repository && organization && isOrganizationSection(requestedSection) ? requestedSection : undefined;
   return { directory, repositories, organizations, organization, organizationSection, repository, section, sync };
 }
 

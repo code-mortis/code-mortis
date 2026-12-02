@@ -9924,7 +9924,11 @@ test("organization settings keep a draft on conflict and keep the form after sav
   await expect(errors).toContainText("changed while you were editing");
   await expect(form.getByLabel("Include bot pull requests", { exact: true })).toBeChecked();
   await expect(form.getByRole("status")).toHaveText("Unsaved changes");
+  await page.getByRole("navigation", { name: "Organization settings sections" }).getByRole("link", { name: "Security scans" }).click();
+  await form.getByLabel("Parallel scan tasks", { exact: true }).fill("99");
   await errors.getByRole("button", { name: "Discard my changes and load the latest settings" }).click();
+  await expect(form.getByLabel("Parallel scan tasks", { exact: true })).toHaveValue("4");
+  await page.getByRole("navigation", { name: "Organization settings sections" }).getByRole("link", { name: "Pull request reviews" }).click();
   await expect(form.getByLabel("Include bot pull requests", { exact: true })).not.toBeChecked();
   await expect(form.getByLabel("Review language", { exact: true })).toHaveValue("German");
   await form.getByLabel("Include bot pull requests", { exact: true }).click();
@@ -9934,6 +9938,44 @@ test("organization settings keep a draft on conflict and keep the form after sav
   // Saving keeps the same form, so the selected section and keyboard context survive.
   expect(await formElement!.evaluate((element) => element.isConnected)).toBe(true);
   await expect(form.getByRole("status")).toHaveText("");
+});
+
+test("organization apply confirms the previewed template version and unknown sections are not organization pages", async ({ page }) => {
+  await mock(page);
+  await page.clock.install();
+  let saved: Schema["OrganizationSettingsOut"] = { ...organizationDefaults, updated_at: at };
+  const applies: Schema["OrganizationApplyInput"][] = [];
+  await page.route("**/api/v1/organizations/acme/settings", (route) => route.fulfill({ json: saved }));
+  await page.route("**/api/v1/organizations/acme/settings/apply", (route) => {
+    const body: Schema["OrganizationApplyInput"] = route.request().postDataJSON();
+    applies.push(body);
+    if (body.expected_updated_at !== saved.updated_at) {
+      return route.fulfill({ status: 409, json: { detail: "Organization settings changed. Reload settings and try again." } });
+    }
+    return route.fulfill({ json: { applied: !body.dry_run, repositories: [
+      { id: 22, full_name: "acme/payments", changes: [{ field: "settings.effort", before: "medium", after: "high" }] },
+    ] } });
+  });
+  await page.goto("/organizations/acme/settings");
+  const form = page.getByRole("form", { name: "Organization settings" });
+  await form.getByRole("button", { name: "Apply to existing repositories" }).click();
+  const dialog = page.getByRole("dialog", { name: "Apply to existing repositories?" });
+  await expect(dialog).toContainText("Review effort: medium → high");
+  // Another administrator saves while the preview is open; the clean form adopts the new version.
+  saved = { ...saved, review: { ...saved.review, effort: "low" }, updated_at: "2026-10-05T14:00:00Z" };
+  await page.clock.fastForward(20_000);
+  const refetched = page.waitForResponse((response) => response.url().endsWith("/api/v1/organizations/acme/settings")
+    && response.request().method() === "GET");
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  expect((await (await refetched).json()).updated_at).toBe("2026-10-05T14:00:00Z");
+  await dialog.getByRole("button", { name: "Apply to 1 repository", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Organization settings changed");
+  expect(applies.at(-1)).toEqual({ dry_run: false, expected_updated_at: at, repository_ids: [22] });
+
+  await page.goto("/organizations/acme/unknown");
+  await expect(page.getByRole("navigation", { name: "Breadcrumb" }).locator('[aria-current="page"]')).toHaveText("Page not found");
+  await expect(page.getByRole("navigation", { name: "Organization sections" })).toHaveCount(0);
+  await expect(page.locator('[data-slot="sidebar-trigger"]')).toHaveCount(0);
 });
 
 test("organization custom rules stay hidden from members", async ({ page }) => {

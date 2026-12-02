@@ -222,7 +222,7 @@ def collect(repo, env, sha, stopped, *, exclusions=""):
             continue
         metadata, path = entry.split("\t", 1)
         mode, kind, _, size = metadata.split()
-        category = None if file_policy.excluded(path, {"exclusions": file_policy.patterns(exclusions)}) else source_kind(path)
+        category = None if file_policy.excluded(path, {"exclusions": file_policy.patterns(exclusions, limit=file_policy.MERGED_PATTERN_CHARS)}) else source_kind(path)
         if mode in {"100644", "100755"} and kind == "blob" and category and int(size) <= 64_000:
             candidates.append((category, path))
     candidates.sort(key=lambda item: (item[1].count("/"), item[1]))

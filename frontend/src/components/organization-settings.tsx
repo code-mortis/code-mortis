@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { Fragment, useEffect, useId, useState } from "react";
 import { Navigate, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { FolderGit2, Gauge, GitPullRequest, Plug, Shield, Sparkles } from "lucide-react";
@@ -77,7 +77,9 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
   const [conflict, setConflict] = useState(false);
   const [invalid, setInvalid] = useState<ReadonlySet<string>>(() => new Set());
   const [error, setError] = useState<unknown>();
-  const [preview, setPreview] = useState<Preview | null>(null);
+  // The preview keeps the template version it was computed from; confirming sends that version as the fence.
+  const [preview, setPreview] = useState<(Preview & { fence: string | null }) | null>(null);
+  const [fieldsVersion, setFieldsVersion] = useState(0);
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial) || invalid.size > 0;
   function adopt(next: Saved) {
     setBaseline(next);
@@ -146,7 +148,8 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
   async function openPreview() {
     setError(undefined);
     try {
-      setPreview(await apply.mutateAsync({ dry_run: true, expected_updated_at: baseline.updated_at ?? null }));
+      const fence = baseline.updated_at ?? null;
+      setPreview({ ...await apply.mutateAsync({ dry_run: true, expected_updated_at: fence }), fence });
     } catch (failure) {
       setError(failure);
     }
@@ -177,6 +180,7 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
         setError(undefined);
         save.mutate();
       }}>
+        <Fragment key={fieldsVersion}>
         <section hidden={section !== "reviews"} data-settings-section="reviews" aria-labelledby={`${id}-reviews`} className="space-y-6">
           <div>
             <h2 id={`${id}-reviews`} className="text-xl font-semibold tracking-tight">Pull request reviews</h2>
@@ -338,12 +342,20 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
           </div>
         </section>
 
+        </Fragment>
+
         <footer className="sticky bottom-0 z-10 mt-8 space-y-3 bg-background py-4">
           {!!(connections.error || error) && <div role="region" aria-label="Settings errors" tabIndex={0}
             className="max-h-[25dvh] space-y-3 overflow-y-auto rounded-md">
             <ErrorNotice error={connections.error} />
             <ErrorNotice error={error} />
-            {conflict && <Button type="button" variant="outline" onClick={() => { setError(undefined); adopt(saved); }}>
+            {conflict && <Button type="button" variant="outline" onClick={() => {
+              setError(undefined);
+              adopt(saved);
+              // Number fields keep typed text until they remount, so the discard starts them fresh.
+              setInvalid(new Set());
+              setFieldsVersion((version) => version + 1);
+            }}>
               Discard my changes and load the latest settings
             </Button>}
           </div>}
@@ -382,7 +394,7 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
           <DialogClose asChild><Button type="button" variant="outline" disabled={apply.isPending}>Cancel</Button></DialogClose>
           {changed.length > 0 && <Button type="button" disabled={apply.isPending} onClick={async () => {
             try {
-              await apply.mutateAsync({ dry_run: false, expected_updated_at: baseline.updated_at ?? null, repository_ids: changed.map((repo) => repo.id) });
+              await apply.mutateAsync({ dry_run: false, expected_updated_at: preview!.fence, repository_ids: changed.map((repo) => repo.id) });
               setPreview(null);
               await cache.invalidateQueries({ queryKey: ["/repositories"], exact: true });
               toast.success(changed.length === 1 ? "Settings applied to 1 repository." : `Settings applied to ${changed.length} repositories.`);

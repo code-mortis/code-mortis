@@ -33,13 +33,14 @@ MANDATORY = sorted({
 TEXT_CONTEXT = [f"**/*.{ext}" for ext in "md markdown mdx rst txt adoc json yaml yml toml sql html css astro".split()]
 
 
-# Each source (organization, repository) allows 4,000 characters; effective settings join both.
-MAX_PATTERN_CHARS = 2 * 4000 + 1
+SOURCE_PATTERN_CHARS = 4000
+# Effective settings join organization and repository patterns; only server-built merges use this bound.
+MERGED_PATTERN_CHARS = 2 * SOURCE_PATTERN_CHARS + 1
 
 
-def patterns(value=""):
-    if not isinstance(value, str) or len(value) > MAX_PATTERN_CHARS:
-        raise ValueError("Additional file exclusions must be at most 4,000 characters.")
+def patterns(value="", *, limit=SOURCE_PATTERN_CHARS):
+    if not isinstance(value, str) or len(value) > limit:
+        raise ValueError(f"Additional file exclusions must be at most {limit:,} characters.")
     result = sorted({p.strip() for p in re.split(r"[,\n]", value) if p.strip()})
     if any(p.startswith("!") for p in result):
         raise ValueError("Additional file exclusions only remove files; inclusion overrides are not allowed.")
@@ -60,7 +61,7 @@ def effective_settings(repo):
 
 
 def policy(settings):
-    return {"version": VERSION, "exclusions": patterns(settings.get("exclusions", ""))}
+    return {"version": VERSION, "exclusions": patterns(settings.get("exclusions", ""), limit=MERGED_PATTERN_CHARS)}
 
 
 def matches(path, pattern):
@@ -82,6 +83,6 @@ def excluded(path, rules=None):
 
 def review_rules(options):
     rules = dict(options.get("rules") or {})
-    rules["exclude"] = [*rules.get("exclude", []), *MANDATORY, *patterns(options.get("exclusions", ""))]
+    rules["exclude"] = [*rules.get("exclude", []), *MANDATORY, *patterns(options.get("exclusions", ""), limit=MERGED_PATTERN_CHARS)]
     rules["include"] = [*rules.get("include", []), *TEXT_CONTEXT]
     return rules

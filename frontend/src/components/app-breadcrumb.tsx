@@ -3,7 +3,7 @@ import { Link, useLocation, useMatch } from "react-router-dom";
 import { useApi, type Schema } from "../api";
 import { getInboxReturn } from "../lib/inbox-filters";
 import { getDetailPath, getRepositoryReturn } from "../lib/navigation";
-import { useWorkspaceNavigation } from "../hooks/use-workspace-navigation";
+import { isOrganizationSection, useWorkspaceNavigation } from "../hooks/use-workspace-navigation";
 import { SidebarToggle, useOrganizationSidebar } from "./app-sidebar";
 import { Button } from "./ui/button";
 import {
@@ -81,7 +81,7 @@ export function AppBreadcrumb({ admin }: { admin: boolean }) {
     }
   } else if (path === "/repositories" || pullListRoute || repositorySettingsRoute || customRulesRoute || overviewRoute || analyticsRoute || codeGraphRoute || chatRoute || artifactsRoute || graphFileRoute) {
     crumbs.push({ label: analyticsRoute ? "Analytics" : overviewRoute ? "Overview" : chatRoute ? "Repository chat" : artifactsRoute ? "Artifacts" : "Repositories", to: path });
-  } else if (organizationRoute) {
+  } else if (organizationRoute && isOrganizationSection(organizationRoute.params.section)) {
     const owner = organizationRoute.params.owner ?? "";
     const repositoriesPath = `/organizations/${encodeURIComponent(owner)}/repositories`;
     crumbs.push({ label: owner || "Repositories", to: repositoriesPath });

@@ -229,3 +229,15 @@ def test_sync_gives_transferred_repositories_their_new_organization_context(remo
     with transaction() as db:
         assert db.get(Repository, 22).organization_context == {
             "exclusions": "generated-docs/**", "background": "Owner context."}
+
+
+def test_single_sources_keep_their_pattern_bound_while_merged_policy_accepts_both():
+    from code_mortis.core import file_policy
+
+    source = "a" * 4001
+    with pytest.raises(ValueError, match="at most 4,000 characters"):
+        file_policy.patterns(source)
+    merged = "\n".join(["o" * 4000, "r" * 4000])
+    assert len(file_policy.policy({"exclusions": merged})["exclusions"]) == 2
+    with pytest.raises(ValueError, match="at most 8,001 characters"):
+        file_policy.policy({"exclusions": merged + "xx"})
