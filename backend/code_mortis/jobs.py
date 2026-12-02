@@ -24,6 +24,7 @@ from code_mortis.models import (
     Finding,
     Installation,
     Job,
+    OrganizationSettings,
     PullRequest,
     Repository,
     ReviewRun,
@@ -93,6 +94,7 @@ def sync_repositories(installation_id: int):
         installation.account_id = remote_installation.account.id
         token = github.installation_token(db, installation.id)
         remote = github.pages("/installation/repositories", token, "repositories")
+        organization = db.get(OrganizationSettings, installation.account_id)
         active_ids = set()
         for data in remote:
             active_ids.add(data["id"])
@@ -109,6 +111,8 @@ def sync_repositories(installation_id: int):
                 organizations.seed_new_repository(db, repo, installation.account_id)
             repo.active, repo.full_name, repo.private = True, data["full_name"], data["private"]
             repo.installation_id = installation.id
+            # A repository transferred between accounts takes its new organization's context.
+            organizations.refresh_repository_context(db, repo, installation.account_id, row=organization)
         installations.deactivate_repositories(db, db.scalars(select(Repository).where(
             Repository.installation_id == installation.id, Repository.id.not_in(active_ids),
         )), "GitHub App access to this repository was removed.")

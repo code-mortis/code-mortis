@@ -735,6 +735,11 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
               <p className="mt-1 text-sm text-muted-foreground">Give reviewers context and choose which files to exclude.</p>
             </div>
             {section === "context" && generation && <GenerationActivity repositoryId={repo.id} jobId={generation} />}
+            {repo.organization_context?.background && <div role="note" aria-label="Organization context" className="space-y-2 rounded-md border p-4 text-sm">
+              <p className="font-medium">Organization context</p>
+              <p className="text-xs text-muted-foreground">Reviewers receive this before the project context below. Change it in the organization settings.</p>
+              <p className="whitespace-pre-wrap break-words text-muted-foreground">{repo.organization_context.background}</p>
+            </div>}
             <BackgroundField
               repositoryId={repo.id}
               connectionId={connection}
@@ -761,7 +766,8 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
             />
             <Field
               label="Additional file exclusions"
-              hint="Comma-separated glob patterns, such as fixtures/**. These add to the mandatory policy for reviews, context, and code graph indexing. Inclusion overrides are not allowed."
+              hint={<>Comma-separated glob patterns, such as fixtures/**. These add to the mandatory policy for reviews, context, and code graph indexing. Inclusion overrides are not allowed.
+                {repo.organization_context?.exclusions && <span className="mt-1 block break-words">Organization exclusions also apply: <code>{repo.organization_context.exclusions.split(/[,\n]/).map((item) => item.trim()).filter(Boolean).join(", ")}</code></span>}</>}
             >
               {(id) => (
                 <Input

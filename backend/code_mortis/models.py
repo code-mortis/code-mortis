@@ -147,6 +147,8 @@ class Repository(Base):
     last_pr_sync_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     code_graph_limits: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'::json"))
+    # Copy of the organization's exclusions and background; see core.organizations.effective_settings.
+    organization_context: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'::json"))
 
 
 class RepositoryChat(Base):
@@ -212,6 +214,9 @@ class OrganizationSettings(Base):
     review: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'::json"))
     scan: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'::json"))
     chat: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'::json"))
+    # Live values that add to each repository's own exclusions and background.
+    exclusions: Mapped[str] = mapped_column(Text, default="", server_default="")
+    background: Mapped[str] = mapped_column(Text, default="", server_default="")
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 

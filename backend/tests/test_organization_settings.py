@@ -36,6 +36,7 @@ def test_settings_default_to_new_repository_values_and_save_with_a_concurrency_f
                    "effort": "medium", "review_sensitivity": "balanced", "language": "English"},
         "scan": {"effort": "high", "concurrency": 4, "exclusions": ""},
         "chat": {"enabled": True},
+        "context": {"exclusions": "", "background": ""},
     }
     saved = save(client)
     assert saved.status_code == 200, saved.text
@@ -150,3 +151,74 @@ def test_settings_require_admin_and_an_active_account(organization, client, case
     assert client.post(f"{path}/apply", json={"dry_run": True, "expected_updated_at": None}).status_code == expected
     with transaction() as db:
         assert db.scalars(select(OrganizationSettings)).all() == []
+
+
+CONTEXT = {"exclusions": "vendor-src/**\nlegacy/**", "background": "Acme services use Python 3.13 and FastAPI."}
+
+
+def test_context_adds_to_repository_policy_runs_and_chat_evidence(organization, client, github_stub, monkeypatch):
+    from code_mortis.code_graph import service as graphs
+    from code_mortis.code_graph import store
+    from code_mortis.core import file_policy
+    from code_mortis.models import PullRequest, User
+    from code_mortis.reviews import service as reviews
+
+    refreshed = []
+    monkeypatch.setattr(graphs, "schedule_refresh", lambda db, repository_id, **kwargs: refreshed.append(repository_id))
+    with transaction() as db:
+        repo = db.get(Repository, 22)
+        repo.settings = {**repo.settings, "exclusions": "fixtures/**", "background": "Payments owns refunds."}
+    saved = save(client, {**TEMPLATE, "context": CONTEXT})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["context"] == CONTEXT
+    assert refreshed == [22]
+    with transaction() as db:
+        repo = db.get(Repository, 22)
+        assert repo.organization_context == CONTEXT
+        assert repo.settings["exclusions"] == "fixtures/**"  # The repository's own value is unchanged.
+        assert store.policy(repo)["exclusions"] == ["fixtures/**", "legacy/**", "vendor-src/**"]
+        effective = file_policy.effective_settings(repo)
+        assert effective["background"] == f"{CONTEXT['background']}\n\nPayments owns refunds."
+        run = reviews.create_run(db, db.get(PullRequest, "pr"), repo, "manual", db.get(User, 7))
+        settings = run.config["settings"]
+        assert file_policy.policy(settings)["exclusions"] == ["fixtures/**", "legacy/**", "vendor-src/**"]
+        assert settings["background"].startswith(CONTEXT["background"])
+
+    monkeypatch.setattr(github, "visible_repositories", lambda db, user: [db.get(Repository, 22)])
+    listed = client.get("/api/v1/repositories").json()[0]
+    assert listed["organization_context"] == CONTEXT and listed["settings"]["exclusions"] == "fixtures/**"
+
+    # Saving the same context again leaves graphs alone; clearing it removes the copy.
+    updated_at = saved.json()["updated_at"]
+    unchanged = save(client, {**TEMPLATE, "context": CONTEXT}, updated_at)
+    assert unchanged.status_code == 200 and refreshed == [22]
+    cleared = save(client, {**TEMPLATE, "context": {"exclusions": "", "background": ""}}, unchanged.json()["updated_at"])
+    assert cleared.status_code == 200 and refreshed == [22, 22]
+    with transaction() as db:
+        repo = db.get(Repository, 22)
+        assert repo.organization_context == {} and store.policy(repo)["exclusions"] == ["fixtures/**"]
+
+
+def test_context_rejects_inclusion_overrides_and_full_bounds_still_merge(organization, client, monkeypatch):
+    from code_mortis.code_graph import service as graphs
+    from code_mortis.code_graph import store
+
+    monkeypatch.setattr(graphs, "schedule_refresh", lambda *args, **kwargs: None)
+    rejected = save(client, {**TEMPLATE, "context": {"exclusions": "!src/**", "background": ""}})
+    assert rejected.status_code == 422
+    longest = ",".join(f"o{index:04d}/**" for index in range(444))[:4000].rstrip(",")
+    assert save(client, {**TEMPLATE, "context": {"exclusions": longest, "background": ""}}).status_code == 200
+    with transaction() as db:
+        repo = db.get(Repository, 22)
+        repo.settings = {**repo.settings, "exclusions": longest.replace("o", "r")}
+        assert len(store.policy(repo)["exclusions"]) > 800
+
+
+def test_sync_gives_transferred_repositories_their_new_organization_context(remote, client):
+    with transaction() as db:
+        db.add(OrganizationSettings(account_id=7, exclusions="generated-docs/**", background="Owner context."))
+        db.get(Repository, 22).organization_context = {"exclusions": "old/**", "background": "Old org."}
+    jobs.sync_repositories(10)
+    with transaction() as db:
+        assert db.get(Repository, 22).organization_context == {
+            "exclusions": "generated-docs/**", "background": "Owner context."}

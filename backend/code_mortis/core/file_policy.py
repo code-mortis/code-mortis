@@ -33,13 +33,30 @@ MANDATORY = sorted({
 TEXT_CONTEXT = [f"**/*.{ext}" for ext in "md markdown mdx rst txt adoc json yaml yml toml sql html css astro".split()]
 
 
+# Each source (organization, repository) allows 4,000 characters; effective settings join both.
+MAX_PATTERN_CHARS = 2 * 4000 + 1
+
+
 def patterns(value=""):
-    if not isinstance(value, str) or len(value) > 4000:
+    if not isinstance(value, str) or len(value) > MAX_PATTERN_CHARS:
         raise ValueError("Additional file exclusions must be at most 4,000 characters.")
     result = sorted({p.strip() for p in re.split(r"[,\n]", value) if p.strip()})
     if any(p.startswith("!") for p in result):
         raise ValueError("Additional file exclusions only remove files; inclusion overrides are not allowed.")
     return result
+
+
+def effective_settings(repo):
+    """Repository settings with organization exclusions and background added before the repository's own.
+
+    Read live file policy and project context through this function, never from repo.settings directly.
+    """
+    settings = dict(repo.settings or {})
+    inherited = getattr(repo, "organization_context", None) or {}
+    for key, separator in (("exclusions", "\n"), ("background", "\n\n")):
+        parts = [value for value in (inherited.get(key, ""), settings.get(key, "")) if value and value.strip()]
+        settings[key] = separator.join(parts)
+    return settings
 
 
 def policy(settings):

@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import { Navigate, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { GitPullRequest, Plug, Shield, Sparkles } from "lucide-react";
+import { FolderGit2, GitPullRequest, Plug, Shield, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { api, useApi, type Connection, type Schema } from "../api";
 import { ExecutionLimitField, languages, reviewSensitivities } from "../settings";
@@ -16,7 +16,7 @@ import { Switch } from "./ui/switch";
 import { Textarea } from "./ui/textarea";
 
 type Saved = Schema["OrganizationSettingsOut"];
-type Draft = Pick<Saved, "connection_id" | "review" | "scan" | "chat">;
+type Draft = Pick<Saved, "connection_id" | "review" | "scan" | "chat" | "context">;
 type Preview = Schema["OrganizationApplyOut"];
 
 const fieldLabels: Record<string, string> = {
@@ -60,11 +60,11 @@ export function OrganizationSettings({ admin }: { admin: boolean }) {
 function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved: Saved }) {
   const id = useId();
   const location = useLocation();
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const cache = useQueryClient();
   const connections = useApi<Connection[]>("/connections");
   const sharedConnections = connections.data?.filter((item) => item.kind === "api") ?? [];
-  const initial: Draft = { connection_id: saved.connection_id ?? null, review: saved.review, scan: saved.scan, chat: saved.chat };
+  const initial: Draft = { connection_id: saved.connection_id ?? null, review: saved.review, scan: saved.scan, chat: saved.chat, context: saved.context };
   const [draft, setDraft] = useState<Draft>(initial);
   const [invalid, setInvalid] = useState<ReadonlySet<string>>(() => new Set());
   const [error, setError] = useState<unknown>();
@@ -76,6 +76,7 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
     { value: "scans", label: "Security scans", icon: Shield },
     { value: "chat", label: "Chat", icon: Sparkles },
     { value: "connection", label: "AI defaults", icon: Plug },
+    { value: "context", label: "Project context", icon: FolderGit2 },
   ];
   const section = sections.find(({ value }) => value === params.get("tab"))?.value ?? "reviews";
   const sensitivityIndex = Math.max(0, reviewSensitivities.findIndex((item) => item.value === draft.review.review_sensitivity));
@@ -98,6 +99,9 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
   }
   function scan<K extends keyof Draft["scan"]>(key: K, value: Draft["scan"][K]) {
     setDraft((current) => ({ ...current, scan: { ...current.scan, [key]: value } }));
+  }
+  function context<K extends keyof Draft["context"]>(key: K, value: Draft["context"][K]) {
+    setDraft((current) => ({ ...current, context: { ...current.context, [key]: value } }));
   }
   function trackInvalid(fieldId: string, isInvalid: boolean) {
     setInvalid((current) => {
@@ -130,12 +134,24 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
     <div className="grid gap-6 border-t pt-6 lg:grid-cols-[192px_minmax(0,1fr)] lg:gap-8">
       <SettingsNavigation label="Organization settings sections" value={section}
         items={sections.map((item) => ({ ...item, to: `?tab=${item.value}`, state: location.state }))} />
-      <form aria-label="Organization settings" className="min-w-0 max-w-2xl" onSubmit={(event) => {
+      <form aria-label="Organization settings" className="min-w-0 max-w-2xl" onInvalidCapture={(event) => {
+        event.preventDefault();
+        const invalidField = event.currentTarget.querySelector<HTMLInputElement>(":invalid");
+        if (!invalidField || invalidField !== event.target) return;
+        setError(new Error(invalidField.validationMessage));
+        const target = invalidField.closest<HTMLElement>("[data-settings-section]")?.dataset.settingsSection;
+        if (target && target !== section) {
+          const next = new URLSearchParams(params);
+          next.set("tab", target);
+          setParams(next, { state: location.state });
+        }
+        requestAnimationFrame(() => invalidField.focus());
+      }} onSubmit={(event) => {
         event.preventDefault();
         setError(undefined);
         save.mutate();
       }}>
-        <section hidden={section !== "reviews"} aria-labelledby={`${id}-reviews`} className="space-y-6">
+        <section hidden={section !== "reviews"} data-settings-section="reviews" aria-labelledby={`${id}-reviews`} className="space-y-6">
           <div>
             <h2 id={`${id}-reviews`} className="text-xl font-semibold tracking-tight">Pull request reviews</h2>
             <p className="mt-1 text-sm text-muted-foreground">Choose how reviews behave in new repositories.</p>
@@ -189,7 +205,7 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
           </section>
         </section>
 
-        <section hidden={section !== "scans"} aria-labelledby={`${id}-scans`} className="space-y-6">
+        <section hidden={section !== "scans"} data-settings-section="scans" aria-labelledby={`${id}-scans`} className="space-y-6">
           <div>
             <h2 id={`${id}-scans`} className="text-xl font-semibold tracking-tight">Security scans</h2>
             <p className="mt-1 text-sm text-muted-foreground">Choose how new scans run in new repositories.</p>
@@ -222,7 +238,7 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
           </div>
         </section>
 
-        <section hidden={section !== "chat"} aria-labelledby={`${id}-chat`} className="space-y-6">
+        <section hidden={section !== "chat"} data-settings-section="chat" aria-labelledby={`${id}-chat`} className="space-y-6">
           <h2 id={`${id}-chat`} className="text-xl font-semibold tracking-tight">Repository chat</h2>
           <div className={listPanel}>
             <SwitchRow id={`${id}-chat-enabled`} label="Enable repository chat"
@@ -231,7 +247,7 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
           </div>
         </section>
 
-        <section hidden={section !== "connection"} aria-labelledby={`${id}-connection`} className="space-y-6">
+        <section hidden={section !== "connection"} data-settings-section="connection" aria-labelledby={`${id}-connection`} className="space-y-6">
           <div>
             <h2 id={`${id}-connection`} className="text-xl font-semibold tracking-tight">AI defaults</h2>
             <p className="mt-1 text-sm text-muted-foreground">New repositories use this connection and model. Reviews still need to be turned on for each repository.</p>
@@ -251,6 +267,29 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
             path={draft.connection_id ? `/connections/${draft.connection_id}/models` : undefined}
             enabled={!!selectedConnection} emptyLabel={selectedConnection?.model || "Use connection model"}
             hint="Choose an AI connection to load its models." />
+        </section>
+
+        <section hidden={section !== "context"} data-settings-section="context" aria-labelledby={`${id}-context`} className="space-y-6">
+          <div>
+            <h2 id={`${id}-context`} className="text-xl font-semibold tracking-tight">Project context</h2>
+            <p className="mt-1 text-sm text-muted-foreground">These values apply to every repository in this organization now, and add to each repository’s own values.</p>
+          </div>
+          <Field label="Organization context" hint="Reviewers receive this text before each repository’s own project context. Describe shared stacks, conventions and ownership.">
+            {(fieldId) => <Textarea id={fieldId} rows={6} maxLength={20000} value={draft.context.background ?? ""}
+              onChange={(event) => context("background", event.target.value)} />}
+          </Field>
+          <Field label="Additional file exclusions"
+            hint="Separate glob patterns with commas or new lines, such as vendor-src/**. These add to each repository’s exclusions for reviews, context and code graph indexing. Inclusion overrides are not allowed.">
+            {(fieldId) => <Textarea id={fieldId} rows={3} maxLength={4000} value={draft.context.exclusions ?? ""}
+              onChange={(event) => {
+                const input = event.currentTarget;
+                input.setCustomValidity(input.value.split(/[,\n]/).some((pattern) => pattern.trim().startsWith("!"))
+                  ? "Inclusion overrides are not allowed." : "");
+                trackInvalid(fieldId, !input.validity.valid);
+                context("exclusions", input.value);
+              }} />}
+          </Field>
+          <p className="text-xs text-muted-foreground">Changing exclusions schedules a fresh code graph index for repositories that use one.</p>
         </section>
 
         <footer className="sticky bottom-0 z-10 mt-8 space-y-3 bg-background py-4">

@@ -22,7 +22,7 @@ from code_mortis.schemas import code_graph as contracts
 MAX_STORE_BYTES = 1024 * 1024 * 1024
 MAX_REPOSITORY_BYTES = 256 * 1024 * 1024
 def policy(repo):
-    return {**file_policy.policy(repo.settings),
+    return {**file_policy.policy(file_policy.effective_settings(repo)),
             "limits": contracts.CodeGraphLimits.model_validate(getattr(repo, "code_graph_limits", None) or {}).model_dump()}
 
 

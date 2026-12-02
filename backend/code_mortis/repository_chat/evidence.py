@@ -734,8 +734,9 @@ def collect(db, chat, actor, terms, question, *, stopped=lambda: False, settings
         **({"chat_focus": f"this chat is about the changes in {clean(redact, scope_label(chat), 300)}; "
                           "the pinned revision is its head"} if chat.base_sha else {}),
     }, revision=chat.commit_sha)
+    configured = file_policy.effective_settings(repo)
     settings_context = {key: value for key, limit in (("project_summary", 900), ("background", 2800))
-                        if (value := clean(redact, repo.settings.get(key), limit).strip())}
+                        if (value := clean(redact, configured.get(key), limit).strip())}
     if settings_context:
         evidence.add("context", "Configured project context", {
             "scope": "saved repository settings; this description can predate the pinned code revision",

@@ -8,6 +8,7 @@ copy, so later template changes never alter saved repository settings silently.
 from fastapi import HTTPException
 from sqlalchemy import func, select
 
+from code_mortis.core import file_policy
 from code_mortis.models import Connection, Installation, OrganizationSettings, Repository
 from code_mortis.schemas.common import (
     OrganizationChatDefaults,
@@ -89,12 +90,46 @@ def seed_new_repository(db, repo, account_id):
     row = db.get(OrganizationSettings, account_id) if account_id else None
     if row is not None:
         apply_template(db, row, repo)
+        repo.organization_context = context_of(row)
 
 
-def account_repositories(db, account_id):
-    return db.scalars(select(Repository).join(Installation, Installation.id == Repository.installation_id).where(
-        Installation.account_id == account_id, Installation.active.is_(True), Repository.active.is_(True),
-    ).order_by(Repository.full_name)).all()
+def context_of(row):
+    """The organization values that add to repository exclusions and background."""
+    return {"exclusions": row.exclusions, "background": row.background} if row and (row.exclusions or row.background) else {}
+
+
+def effective_settings(repo):
+    return file_policy.effective_settings(repo)
+
+
+def execution_context(repo):
+    """Exclusions and background to place in an immutable run snapshot after settings validation."""
+    effective = effective_settings(repo)
+    return {"exclusions": effective["exclusions"], "background": effective["background"]}
+
+
+def refresh_repository_context(db, repo, account_id, *, row=None):
+    """Store the current organization context on a repository; refresh its graph when its policy changes."""
+    from code_mortis.code_graph import service as graphs
+    from code_mortis.code_graph import store
+
+    row = row if row is not None else (db.get(OrganizationSettings, account_id) if account_id else None)
+    context = context_of(row)
+    if (repo.organization_context or {}) == context:
+        return False
+    before = store.policy(repo)
+    repo.organization_context = context
+    if repo.id is not None and before != store.policy(repo):
+        graphs.schedule_refresh(db, repo.id, retry=True)
+    return True
+
+
+def account_repositories(db, account_id, *, active_only=True):
+    query = select(Repository).join(Installation, Installation.id == Repository.installation_id).where(
+        Installation.account_id == account_id)
+    if active_only:
+        query = query.where(Installation.active.is_(True), Repository.active.is_(True))
+    return db.scalars(query.order_by(Repository.full_name)).all()
 
 
 def _repository_default(section, key):

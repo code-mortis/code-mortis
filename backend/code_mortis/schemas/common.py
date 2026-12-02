@@ -293,11 +293,24 @@ class OrganizationChatDefaults(StrictModel):
     enabled: bool = True
 
 
+class OrganizationContext(StrictModel):
+    """Organization values that add to each repository's own exclusions and background."""
+    exclusions: str = Field(default="", max_length=4000)
+    background: str = Field(default="", max_length=20000)
+
+    @field_validator("exclusions")
+    @classmethod
+    def deny_only_exclusions(cls, value):
+        file_policy.patterns(value)
+        return value
+
+
 class OrganizationSettingsInput(StrictModel):
     connection_id: str | None = Field(default=None, min_length=1, max_length=36)
     review: OrganizationReviewDefaults = Field(default_factory=OrganizationReviewDefaults)
     scan: OrganizationScanDefaults = Field(default_factory=OrganizationScanDefaults)
     chat: OrganizationChatDefaults = Field(default_factory=OrganizationChatDefaults)
+    context: OrganizationContext = Field(default_factory=OrganizationContext)
     expected_updated_at: AwareDatetime | None = None
 
 
@@ -307,6 +320,7 @@ class OrganizationSettingsOut(StrictModel):
     review: OrganizationReviewDefaults
     scan: OrganizationScanDefaults
     chat: OrganizationChatDefaults
+    context: OrganizationContext
     updated_at: AwareDatetime | None
 
 
@@ -600,6 +614,7 @@ class RepositoryOut(ORMModel):
     settings: RepoSettingsWithSummary
     review_rules: ReviewRules = Field(default_factory=list)
     organization_rule_count: int = 0
+    organization_context: OrganizationContext = Field(default_factory=OrganizationContext)
     chat_settings: ChatSettings = Field(default_factory=ChatSettings)
     scan_settings: ScanSettings = Field(default_factory=ScanSettings)
     open_prs: int = 0

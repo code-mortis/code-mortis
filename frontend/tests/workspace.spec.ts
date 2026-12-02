@@ -9788,7 +9788,7 @@ test("organization settings save templates and apply them after a preview", asyn
   const defaults: Schema["OrganizationSettingsOut"] = {
     account: "acme", connection_id: null, updated_at: null,
     review: { model: "", automatic: true, include_bot_prs: false, auto_resolve: false, effort: "medium", review_sensitivity: "balanced", language: "English" },
-    scan: { effort: "high", concurrency: 4, exclusions: "" }, chat: { enabled: true },
+    scan: { effort: "high", concurrency: 4, exclusions: "" }, chat: { enabled: true }, context: { exclusions: "", background: "" },
   };
   let saved = defaults;
   const puts: Schema["OrganizationSettingsInput"][] = [];
@@ -9797,7 +9797,7 @@ test("organization settings save templates and apply them after a preview", asyn
     if (route.request().method() === "GET") return route.fulfill({ json: saved });
     const body: Schema["OrganizationSettingsInput"] = route.request().postDataJSON();
     puts.push(body);
-    saved = { ...saved, connection_id: body.connection_id ?? null, review: body.review!, scan: body.scan!, chat: body.chat!, updated_at: at };
+    saved = { ...saved, connection_id: body.connection_id ?? null, review: body.review!, scan: body.scan!, chat: body.chat!, context: body.context!, updated_at: at };
     return route.fulfill({ json: saved });
   });
   await page.route("**/api/v1/organizations/acme/settings/apply", (route) => {
@@ -9813,7 +9813,7 @@ test("organization settings save templates and apply them after a preview", asyn
   await expect(page.getByRole("navigation", { name: "Breadcrumb" }).locator('[aria-current="page"]')).toHaveText("Organization settings");
   const form = page.getByRole("form", { name: "Organization settings" });
   await expect(page.getByRole("navigation", { name: "Organization settings sections" }).getByRole("link"))
-    .toHaveText(["Pull request reviews", "Security scans", "Chat", "AI defaults"]);
+    .toHaveText(["Pull request reviews", "Security scans", "Chat", "AI defaults", "Project context"]);
   await form.getByLabel("Review effort", { exact: true }).click();
   await page.getByRole("option", { name: "high", exact: true }).click();
   await expect(form.getByRole("status")).toHaveText("Unsaved changes");
@@ -9824,7 +9824,7 @@ test("organization settings save templates and apply them after a preview", asyn
   await form.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Organization settings saved.", { exact: true })).toBeVisible();
   expect(puts).toEqual([{ connection_id: "connection", review: { ...defaults.review, effort: "high" },
-    scan: defaults.scan, chat: defaults.chat, expected_updated_at: null }]);
+    scan: defaults.scan, chat: defaults.chat, context: defaults.context, expected_updated_at: null }]);
 
   await form.getByRole("button", { name: "Apply to existing repositories" }).click();
   const dialog = page.getByRole("dialog", { name: "Apply to existing repositories?" });
@@ -9836,6 +9836,40 @@ test("organization settings save templates and apply them after a preview", asyn
   await expect(page.getByText("Settings applied to 1 repository.", { exact: true })).toBeVisible();
   expect(applies).toEqual([{ dry_run: true, expected_updated_at: at },
     { dry_run: false, expected_updated_at: at, repository_ids: [22] }]);
+  await noOverflow(page);
+});
+
+test("organization context saves on the organization page and shows on repository settings", async ({ page }) => {
+  await mock(page);
+  let saved: Schema["OrganizationSettingsOut"] = {
+    account: "acme", connection_id: null, updated_at: null,
+    review: { model: "", automatic: true, include_bot_prs: false, auto_resolve: false, effort: "medium", review_sensitivity: "balanced", language: "English" },
+    scan: { effort: "high", concurrency: 4, exclusions: "" }, chat: { enabled: true }, context: { exclusions: "", background: "" },
+  };
+  await page.route("**/api/v1/organizations/acme/settings", (route) => {
+    if (route.request().method() === "PUT") {
+      const body: Schema["OrganizationSettingsInput"] = route.request().postDataJSON();
+      saved = { ...saved, context: body.context!, updated_at: at };
+    }
+    return route.fulfill({ json: saved });
+  });
+  await page.goto("/organizations/acme/settings?tab=context");
+  const form = page.getByRole("form", { name: "Organization settings" });
+  await form.getByLabel("Organization context", { exact: true }).fill("Acme services use FastAPI.");
+  const exclusions = form.getByLabel("Additional file exclusions", { exact: true });
+  await exclusions.fill("!src/**");
+  await form.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Settings errors" })).toContainText("Inclusion overrides are not allowed.");
+  await exclusions.fill("vendor-src/**\nlegacy/**");
+  await form.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Organization settings saved.", { exact: true })).toBeVisible();
+  expect(saved.context).toEqual({ background: "Acme services use FastAPI.", exclusions: "vendor-src/**\nlegacy/**" });
+
+  await page.route("**/api/v1/repositories", (route) => route.fulfill({ json: [{ ...repo, organization_context: saved.context }] }));
+  await page.goto("/repositories/22/settings?tab=context");
+  const note = page.getByRole("note", { name: "Organization context" });
+  await expect(note).toContainText("Acme services use FastAPI.");
+  await expect(page.getByRole("form", { name: "Repository settings" })).toContainText("Organization exclusions also apply: vendor-src/**, legacy/**");
   await noOverflow(page);
 });
 

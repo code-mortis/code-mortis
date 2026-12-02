@@ -15,6 +15,7 @@ from code_mortis.schemas.common import (
     OrganizationApplyInput,
     OrganizationApplyOut,
     OrganizationApplyRepository,
+    OrganizationContext,
     OrganizationReviewRules,
     OrganizationSettingsInput,
     OrganizationSettingsOut,
@@ -72,6 +73,7 @@ def settings_out(installation, row):
     return OrganizationSettingsOut(
         account=installation.account, connection_id=row.connection_id if row else None,
         review=review, scan=scan, chat=chat, updated_at=row.updated_at if row else None,
+        context=OrganizationContext(exclusions=row.exclusions if row else "", background=row.background if row else ""),
     )
 
 
@@ -98,7 +100,11 @@ def update_organization_settings(owner: Owner, body: OrganizationSettingsInput, 
         db.add(row)
     row.connection_id = body.connection_id
     row.review, row.scan, row.chat = body.review.model_dump(), body.scan.model_dump(), body.chat.model_dump()
+    row.exclusions, row.background = body.context.exclusions, body.context.background
     row.updated_at = now()
+    # Exclusions and background apply live, so every repository of the account receives them now.
+    for repo in organizations.account_repositories(db, installation.account_id, active_only=False):
+        organizations.refresh_repository_context(db, repo, installation.account_id, row=row)
     db.flush()
     return settings_out(installation, row)
 

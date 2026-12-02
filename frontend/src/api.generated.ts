@@ -4722,6 +4722,22 @@ export interface components {
             enabled: boolean;
         };
         /**
+         * OrganizationContext
+         * @description Organization values that add to each repository's own exclusions and background.
+         */
+        OrganizationContext: {
+            /**
+             * Exclusions
+             * @default
+             */
+            exclusions: string;
+            /**
+             * Background
+             * @default
+             */
+            background: string;
+        };
+        /**
          * OrganizationReviewDefaults
          * @description Repository review settings that an organization template copies. Defaults match a new repository.
          */
@@ -4797,6 +4813,7 @@ export interface components {
             review?: components["schemas"]["OrganizationReviewDefaults"];
             scan?: components["schemas"]["OrganizationScanDefaults"];
             chat?: components["schemas"]["OrganizationChatDefaults"];
+            context?: components["schemas"]["OrganizationContext"];
             /** Expected Updated At */
             expected_updated_at?: string | null;
         };
@@ -4809,6 +4826,7 @@ export interface components {
             review: components["schemas"]["OrganizationReviewDefaults"];
             scan: components["schemas"]["OrganizationScanDefaults"];
             chat: components["schemas"]["OrganizationChatDefaults"];
+            context: components["schemas"]["OrganizationContext"];
             /** Updated At */
             updated_at: string | null;
         };
@@ -5168,6 +5186,7 @@ export interface components {
              * @default 0
              */
             organization_rule_count: number;
+            organization_context?: components["schemas"]["OrganizationContext"];
             chat_settings?: components["schemas"]["ChatSettings"];
             scan_settings?: components["schemas"]["ScanSettings"];
             /**
