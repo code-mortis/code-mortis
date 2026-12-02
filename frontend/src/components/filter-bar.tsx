@@ -80,11 +80,11 @@ export function FilterBar<Key extends string>({ query = "", searchResetKey = 0, 
     <div className="flex min-w-0 flex-wrap items-center gap-2 sm:flex-1">
       {onSearch && <div className="relative w-full sm:w-56">
         <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" aria-hidden="true" />
-        <Input ref={searchInput} aria-label={searchLabel} placeholder={searchPlaceholder} className="h-9 bg-card pl-9 pr-9" value={draft.value} maxLength={INBOX_QUERY_MAX_LENGTH} onChange={(event) => setDraft({ query, searchResetKey, value: event.target.value })} />
+        <Input ref={searchInput} aria-label={searchLabel} placeholder={searchPlaceholder} className="h-9 border-border pl-9 pr-9 dark:border-input" value={draft.value} maxLength={INBOX_QUERY_MAX_LENGTH} onChange={(event) => setDraft({ query, searchResetKey, value: event.target.value })} />
         {draft.value && <Button variant="ghost" size="icon" className="absolute right-0 top-0" aria-label="Clear search" onClick={() => { setDraft({ query, searchResetKey, value: "" }); onSearch(""); searchInput.current?.focus(); }}><X className="size-3.5" /></Button>}
       </div>}
       {filters.length > 0 && <DropdownMenu modal={false}>
-        <DropdownMenuTrigger asChild><Button ref={filtersButton} variant="outline" className="bg-card"><ListFilter className="text-muted-foreground" />Filters</Button></DropdownMenuTrigger>
+        <DropdownMenuTrigger asChild><Button ref={filtersButton} variant="outline"><ListFilter className="text-muted-foreground" />Filters</Button></DropdownMenuTrigger>
         <DropdownMenuContent align="start" collisionPadding={16} className="w-56 max-w-[calc(100vw-2rem)]" onCloseAutoFocus={(event) => {
           if (!pendingFilter.current) return;
           // Open after the menu releases focus so it cannot dismiss the popover.
@@ -101,7 +101,7 @@ export function FilterBar<Key extends string>({ query = "", searchResetKey = 0, 
         const names = filter.values.map((value) => filter.choices.find((choice) => choice.value === value)?.name ?? value);
         const active = isActive(filter);
         if (!active && open !== filter.key) return null;
-        return <div key={filter.key} className="flex max-w-full min-w-0 items-center rounded-md border bg-card shadow-xs dark:border-input">
+        return <div key={filter.key} className="flex max-w-full min-w-0 items-center rounded-md border bg-background shadow-xs dark:border-input dark:bg-input/30">
           <Popover open={open === filter.key} onOpenChange={(value) => { setOpen(value ? filter.key : null); setOptionQuery(""); }}>
             <PopoverTrigger asChild><Button variant="ghost" className={`h-[34px] min-w-0 shrink gap-2 px-3 ${active ? "rounded-r-none" : ""}`} aria-label={`Edit ${filter.label}: ${names.join(", ") || "Any"}`}>
               <PlusCircle className="size-4 text-muted-foreground" /><span className="shrink-0">{filter.label}</span>
