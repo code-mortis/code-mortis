@@ -109,7 +109,7 @@ function ProviderLogo({ logo, className = "" }: { logo: string; className?: stri
     className={`size-4 shrink-0 ${logo === "claude" ? "" : logo === "litellm" ? "dark:brightness-0 dark:invert" : "dark:invert"} ${className}`}
   />;
 }
-const languages = ["Arabic", "Bengali", "Bulgarian", "Catalan", "Chinese (Simplified)", "Chinese (Traditional)", "Croatian", "Czech", "Danish", "Dutch", "English", "Finnish", "French", "German", "Greek", "Hebrew", "Hindi", "Hungarian", "Indonesian", "Italian", "Japanese", "Korean", "Malay", "Norwegian", "Persian", "Polish", "Portuguese", "Romanian", "Russian", "Serbian", "Slovak", "Spanish", "Swedish", "Tamil", "Thai", "Turkish", "Ukrainian", "Urdu", "Vietnamese"];
+export const languages = ["Arabic", "Bengali", "Bulgarian", "Catalan", "Chinese (Simplified)", "Chinese (Traditional)", "Croatian", "Czech", "Danish", "Dutch", "English", "Finnish", "French", "German", "Greek", "Hebrew", "Hindi", "Hungarian", "Indonesian", "Italian", "Japanese", "Korean", "Malay", "Norwegian", "Persian", "Polish", "Portuguese", "Romanian", "Russian", "Serbian", "Slovak", "Spanish", "Swedish", "Tamil", "Thai", "Turkish", "Ukrainian", "Urdu", "Vietnamese"];
 function parseObject(value: string, label: string) {
   let data: unknown;
   try {
@@ -128,13 +128,13 @@ function memberRoleLabel(role: string) {
   return role;
 }
 
-const reviewSensitivities = [
+export const reviewSensitivities = [
   { value: "low_noise", label: "Low noise", description: "Material bugs with likely triggers." },
   { value: "balanced", label: "Balanced", description: "Actionable bugs and edge cases." },
   { value: "broad", label: "Broad", description: "Also minor bugs and rare cases." },
 ] as const;
 
-function ExecutionLimitField({ id, label, hint, min, max, value, fallback, unsetLabel = "Unlimited", onChange, onInvalidDraft }: {
+export function ExecutionLimitField({ id, label, hint, min, max, value, fallback, unsetLabel = "Unlimited", onChange, onInvalidDraft }: {
   id: string;
   label: string;
   hint: string;

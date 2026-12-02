@@ -11,6 +11,7 @@ from redis import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import and_, case, func, or_, select, update
 
+from code_mortis.core import organizations
 from code_mortis.core.analysis import cancel_tasks_in_transaction, fingerprint
 from code_mortis.core.config import settings
 from code_mortis.core.db import now, transaction
@@ -104,6 +105,8 @@ def sync_repositories(installation_id: int):
                     private=data["private"],
                 )
                 db.add(repo)
+                # New repositories copy the organization template; reviews stay off until enabled.
+                organizations.seed_new_repository(db, repo, installation.account_id)
             repo.active, repo.full_name, repo.private = True, data["full_name"], data["private"]
             repo.installation_id = installation.id
         installations.deactivate_repositories(db, db.scalars(select(Repository).where(

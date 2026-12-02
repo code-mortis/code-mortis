@@ -256,6 +256,84 @@ class OrganizationReviewRules(StrictModel):
     rules: ReviewRules
 
 
+class OrganizationReviewDefaults(StrictModel):
+    """Repository review settings that an organization template copies. Defaults match a new repository."""
+    model: str = Field(default="", max_length=150)
+    automatic: bool = True
+    include_bot_prs: bool = False
+    auto_resolve: bool = False
+    effort: Literal["low", "medium", "high"] = "medium"
+    review_sensitivity: Literal["low_noise", "balanced", "broad"] = "balanced"
+    language: str = Field(default="English", min_length=1, max_length=100)
+
+    @field_validator("model")
+    @classmethod
+    def trim_model(cls, value):
+        return value.strip()
+
+    @field_validator("language", mode="before")
+    @classmethod
+    def trim_language(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class OrganizationScanDefaults(StrictModel):
+    effort: Literal["low", "medium", "high"] = "high"
+    concurrency: int = Field(default=4, ge=1, le=8, strict=True)
+    exclusions: str = Field(default="", max_length=4000)
+
+    @field_validator("exclusions")
+    @classmethod
+    def valid_exclusions(cls, value):
+        file_policy.patterns(value)
+        return value
+
+
+class OrganizationChatDefaults(StrictModel):
+    enabled: bool = True
+
+
+class OrganizationSettingsInput(StrictModel):
+    connection_id: str | None = Field(default=None, min_length=1, max_length=36)
+    review: OrganizationReviewDefaults = Field(default_factory=OrganizationReviewDefaults)
+    scan: OrganizationScanDefaults = Field(default_factory=OrganizationScanDefaults)
+    chat: OrganizationChatDefaults = Field(default_factory=OrganizationChatDefaults)
+    expected_updated_at: AwareDatetime | None = None
+
+
+class OrganizationSettingsOut(StrictModel):
+    account: str
+    connection_id: str | None
+    review: OrganizationReviewDefaults
+    scan: OrganizationScanDefaults
+    chat: OrganizationChatDefaults
+    updated_at: AwareDatetime | None
+
+
+class OrganizationApplyInput(StrictModel):
+    dry_run: bool
+    expected_updated_at: AwareDatetime | None
+    repository_ids: list[int] = Field(default_factory=list, max_length=5000)
+
+
+class OrganizationApplyChange(StrictModel):
+    field: str
+    before: str | int | bool | None
+    after: str | int | bool | None
+
+
+class OrganizationApplyRepository(StrictModel):
+    id: int
+    full_name: str
+    changes: list[OrganizationApplyChange]
+    skipped_reason: str | None = None
+
+
+class OrganizationApplyOut(StrictModel):
+    repositories: list[OrganizationApplyRepository]
+    applied: bool
+
+
 class ReviewRulesPreviewInput(StrictModel):
     path: str = Field(min_length=1, max_length=4096)
     rules: ReviewRules

@@ -27,6 +27,7 @@ function OrganizationSidebar({ organization, section }: { organization: string; 
   const items = [
     { key: "repositories", label: "Repositories", path: base + "/repositories", icon: FolderGit2 },
     { key: "custom-rules", label: "Custom rules", path: base + "/custom-rules", icon: ListChecks },
+    { key: "settings", label: "Organization settings", path: base + "/settings", icon: Settings },
   ];
   return <SidebarFrame label="Organization sections">
     <SidebarMenu>

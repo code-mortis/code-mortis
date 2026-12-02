@@ -9756,7 +9756,7 @@ test("organization custom rules use glob targets and link from repository rules"
   const toggle = page.getByRole("button", { name: "Open navigation", exact: true });
   if (page.viewportSize()!.width < 1024) await toggle.click();
   const sections = page.getByRole("navigation", { name: "Organization sections" });
-  await expect(sections.getByRole("link")).toHaveText(["Repositories", "Custom rules"]);
+  await expect(sections.getByRole("link")).toHaveText(["Repositories", "Custom rules", "Organization settings"]);
   await expect(sections.getByRole("link", { name: "Custom rules", exact: true })).toHaveAttribute("aria-current", "page");
   const close = page.getByRole("button", { name: "Close navigation", exact: true });
   if (await close.isVisible()) await close.click();
@@ -9783,10 +9783,68 @@ test("organization custom rules use glob targets and link from repository rules"
   await noOverflow(page);
 });
 
+test("organization settings save templates and apply them after a preview", async ({ page }) => {
+  await mock(page);
+  const defaults: Schema["OrganizationSettingsOut"] = {
+    account: "acme", connection_id: null, updated_at: null,
+    review: { model: "", automatic: true, include_bot_prs: false, auto_resolve: false, effort: "medium", review_sensitivity: "balanced", language: "English" },
+    scan: { effort: "high", concurrency: 4, exclusions: "" }, chat: { enabled: true },
+  };
+  let saved = defaults;
+  const puts: Schema["OrganizationSettingsInput"][] = [];
+  const applies: Schema["OrganizationApplyInput"][] = [];
+  await page.route("**/api/v1/organizations/acme/settings", (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: saved });
+    const body: Schema["OrganizationSettingsInput"] = route.request().postDataJSON();
+    puts.push(body);
+    saved = { ...saved, connection_id: body.connection_id ?? null, review: body.review!, scan: body.scan!, chat: body.chat!, updated_at: at };
+    return route.fulfill({ json: saved });
+  });
+  await page.route("**/api/v1/organizations/acme/settings/apply", (route) => {
+    const body: Schema["OrganizationApplyInput"] = route.request().postDataJSON();
+    applies.push(body);
+    return route.fulfill({ json: { applied: !body.dry_run, repositories: [
+      { id: 22, full_name: "acme/payments", changes: [{ field: "settings.effort", before: "medium", after: "high" },
+        { field: "connection_id", before: null, after: "connection" }] },
+      { id: 24, full_name: "acme/locked", changes: [], skipped_reason: "You need write access to this repository on GitHub." },
+    ] } });
+  });
+  await page.goto("/organizations/acme/settings");
+  await expect(page.getByRole("navigation", { name: "Breadcrumb" }).locator('[aria-current="page"]')).toHaveText("Organization settings");
+  const form = page.getByRole("form", { name: "Organization settings" });
+  await expect(page.getByRole("navigation", { name: "Organization settings sections" }).getByRole("link"))
+    .toHaveText(["Pull request reviews", "Security scans", "Chat", "AI defaults"]);
+  await form.getByLabel("Review effort", { exact: true }).click();
+  await page.getByRole("option", { name: "high", exact: true }).click();
+  await expect(form.getByRole("status")).toHaveText("Unsaved changes");
+  await expect(form.getByRole("button", { name: "Apply to existing repositories" })).toBeDisabled();
+  await page.getByRole("navigation", { name: "Organization settings sections" }).getByRole("link", { name: "AI defaults" }).click();
+  await form.getByLabel("Default AI connection", { exact: true }).click();
+  await page.getByRole("option", { name: "Team reviews", exact: true }).click();
+  await form.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Organization settings saved.", { exact: true })).toBeVisible();
+  expect(puts).toEqual([{ connection_id: "connection", review: { ...defaults.review, effort: "high" },
+    scan: defaults.scan, chat: defaults.chat, expected_updated_at: null }]);
+
+  await form.getByRole("button", { name: "Apply to existing repositories" }).click();
+  const dialog = page.getByRole("dialog", { name: "Apply to existing repositories?" });
+  await expect(dialog).toContainText("acme/payments");
+  await expect(dialog).toContainText("Review effort: medium → high");
+  await expect(dialog).toContainText("AI connection: No connection → Team reviews");
+  await expect(dialog).toContainText("Skipped: You need write access to this repository on GitHub.");
+  await dialog.getByRole("button", { name: "Apply to 1 repository", exact: true }).click();
+  await expect(page.getByText("Settings applied to 1 repository.", { exact: true })).toBeVisible();
+  expect(applies).toEqual([{ dry_run: true, expected_updated_at: at },
+    { dry_run: false, expected_updated_at: at, repository_ids: [22] }]);
+  await noOverflow(page);
+});
+
 test("organization custom rules stay hidden from members", async ({ page }) => {
   await mock(page, { role: "member" });
-  await page.route("**/api/v1/organizations/acme/review-rules", () => { throw new Error("Members must not load organization rules."); });
+  await page.route("**/api/v1/organizations/acme/**", () => { throw new Error("Members must not load organization data."); });
   await page.goto("/organizations/acme/custom-rules");
+  await expect(page).toHaveURL("/organizations/acme/repositories");
+  await page.goto("/organizations/acme/settings");
   await expect(page).toHaveURL("/organizations/acme/repositories");
   await expect(page.getByRole("navigation", { name: "Organization sections" })).toHaveCount(0);
   await expect(page.locator('[data-slot="sidebar-trigger"]')).toHaveCount(0);

@@ -204,6 +204,17 @@ class CustomReviewRule(Base):
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class OrganizationSettings(Base):
+    """Templates for new repositories of a GitHub account, keyed by account ID."""
+    __tablename__ = "organization_settings"
+    account_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    connection_id: Mapped[str | None] = mapped_column(ForeignKey("connections.id"))
+    review: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'::json"))
+    scan: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'::json"))
+    chat: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'::json"))
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class CodeGraphRepository(Base):
     __tablename__ = "code_graph_repositories"
     repository_id: Mapped[int] = mapped_column(ForeignKey("repositories.id", ondelete="CASCADE"), primary_key=True)

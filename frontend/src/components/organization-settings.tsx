@@ -1,0 +1,307 @@
+import { useId, useState } from "react";
+import { Navigate, useLocation, useParams, useSearchParams } from "react-router-dom";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { GitPullRequest, Plug, Shield, Sparkles } from "lucide-react";
+import { toast } from "sonner";
+import { api, useApi, type Connection, type Schema } from "../api";
+import { ExecutionLimitField, languages, reviewSensitivities } from "../settings";
+import { ErrorNotice, Field, Loading, PageTitle } from "./common";
+import { ModelPicker } from "./model-picker";
+import { listPanel } from "./page-header";
+import { SearchSelect } from "./search-select";
+import { SettingsNavigation } from "./settings-navigation";
+import { Button } from "./ui/button";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
+import { Switch } from "./ui/switch";
+import { Textarea } from "./ui/textarea";
+
+type Saved = Schema["OrganizationSettingsOut"];
+type Draft = Pick<Saved, "connection_id" | "review" | "scan" | "chat">;
+type Preview = Schema["OrganizationApplyOut"];
+
+const fieldLabels: Record<string, string> = {
+  connection_id: "AI connection",
+  "settings.model": "Model",
+  "settings.automatic": "Automatic reviews",
+  "settings.include_bot_prs": "Bot pull requests",
+  "settings.auto_resolve": "Resolve verified fixes",
+  "settings.effort": "Review effort",
+  "settings.review_sensitivity": "Finding sensitivity",
+  "settings.language": "Review language",
+  "scan_settings.effort": "Scan reasoning effort",
+  "scan_settings.concurrency": "Parallel scan tasks",
+  "scan_settings.exclusions": "AI path exclusions",
+  "chat_settings.enabled": "Repository chat",
+};
+
+function SwitchRow({ id, label, hint, checked, onChange }: {
+  id: string; label: string; hint: string; checked: boolean; onChange: (value: boolean) => void;
+}) {
+  return <div className="flex items-start justify-between gap-4 p-5">
+    <div className="space-y-2">
+      <label htmlFor={id} className="text-sm font-medium">{label}</label>
+      <p id={`${id}-hint`} className="text-xs leading-relaxed text-muted-foreground">{hint}</p>
+    </div>
+    <Switch id={id} aria-describedby={`${id}-hint`} checked={checked} onCheckedChange={onChange} className="mt-0.5 shrink-0" />
+  </div>;
+}
+
+export function OrganizationSettings({ admin }: { admin: boolean }) {
+  const { owner = "" } = useParams();
+  const endpoint = `/organizations/${encodeURIComponent(owner)}/settings`;
+  const saved = useApi<Saved>(endpoint, false, admin);
+  if (!admin) return <Navigate to={`/organizations/${encodeURIComponent(owner)}/repositories`} replace />;
+  if (saved.isPending) return <Loading />;
+  if (saved.error) return <div className="space-y-3"><ErrorNotice error={saved.error} />
+    <Button variant="outline" onClick={() => saved.refetch()}>Retry organization settings</Button></div>;
+  return <OrganizationSettingsForm key={`${owner.toLowerCase()}:${saved.data.updated_at ?? ""}`} endpoint={endpoint} saved={saved.data} />;
+}
+
+function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved: Saved }) {
+  const id = useId();
+  const location = useLocation();
+  const [params] = useSearchParams();
+  const cache = useQueryClient();
+  const connections = useApi<Connection[]>("/connections");
+  const sharedConnections = connections.data?.filter((item) => item.kind === "api") ?? [];
+  const initial: Draft = { connection_id: saved.connection_id ?? null, review: saved.review, scan: saved.scan, chat: saved.chat };
+  const [draft, setDraft] = useState<Draft>(initial);
+  const [invalid, setInvalid] = useState<ReadonlySet<string>>(() => new Set());
+  const [error, setError] = useState<unknown>();
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const dirty = JSON.stringify(draft) !== JSON.stringify(initial) || invalid.size > 0;
+  const selectedConnection = sharedConnections.find((item) => item.id === draft.connection_id);
+  const sections = [
+    { value: "reviews", label: "Pull request reviews", icon: GitPullRequest },
+    { value: "scans", label: "Security scans", icon: Shield },
+    { value: "chat", label: "Chat", icon: Sparkles },
+    { value: "connection", label: "AI defaults", icon: Plug },
+  ];
+  const section = sections.find(({ value }) => value === params.get("tab"))?.value ?? "reviews";
+  const sensitivityIndex = Math.max(0, reviewSensitivities.findIndex((item) => item.value === draft.review.review_sensitivity));
+  const sensitivity = reviewSensitivities[sensitivityIndex];
+
+  const save = useMutation({
+    mutationFn: () => api<Saved>(endpoint, "PUT", { ...draft, expected_updated_at: saved.updated_at ?? null }),
+    onSuccess: (next) => {
+      cache.setQueryData([endpoint], next);
+      toast.success("Organization settings saved.");
+    },
+    onError: setError,
+  });
+  const apply = useMutation({
+    mutationFn: (body: Schema["OrganizationApplyInput"]) => api<Preview>(`${endpoint}/apply`, "POST", body),
+  });
+
+  function review<K extends keyof Draft["review"]>(key: K, value: Draft["review"][K]) {
+    setDraft((current) => ({ ...current, review: { ...current.review, [key]: value } }));
+  }
+  function scan<K extends keyof Draft["scan"]>(key: K, value: Draft["scan"][K]) {
+    setDraft((current) => ({ ...current, scan: { ...current.scan, [key]: value } }));
+  }
+  function trackInvalid(fieldId: string, isInvalid: boolean) {
+    setInvalid((current) => {
+      if (current.has(fieldId) === isInvalid) return current;
+      const next = new Set(current);
+      if (isInvalid) next.add(fieldId); else next.delete(fieldId);
+      return next;
+    });
+  }
+  function display(field: string, value: unknown) {
+    if (field === "connection_id") return sharedConnections.find((item) => item.id === value)?.name ?? (value ? "Unavailable connection" : "No connection");
+    if (typeof value === "boolean") return value ? "On" : "Off";
+    if (value === "" || value === null || value === undefined) return field === "settings.model" ? "Connection model" : "None";
+    return String(value);
+  }
+  async function openPreview() {
+    setError(undefined);
+    try {
+      setPreview(await apply.mutateAsync({ dry_run: true, expected_updated_at: saved.updated_at ?? null }));
+    } catch (failure) {
+      setError(failure);
+    }
+  }
+  const changed = preview?.repositories.filter((repo) => repo.changes.length > 0 && !repo.skipped_reason) ?? [];
+
+  return <div className="space-y-6">
+    <PageTitle title="Organization settings">
+      New repositories in this organization start with these settings. Reviews stay off until you turn them on for each repository.
+    </PageTitle>
+    <div className="grid gap-6 border-t pt-6 lg:grid-cols-[192px_minmax(0,1fr)] lg:gap-8">
+      <SettingsNavigation label="Organization settings sections" value={section}
+        items={sections.map((item) => ({ ...item, to: `?tab=${item.value}`, state: location.state }))} />
+      <form aria-label="Organization settings" className="min-w-0 max-w-2xl" onSubmit={(event) => {
+        event.preventDefault();
+        setError(undefined);
+        save.mutate();
+      }}>
+        <section hidden={section !== "reviews"} aria-labelledby={`${id}-reviews`} className="space-y-6">
+          <div>
+            <h2 id={`${id}-reviews`} className="text-xl font-semibold tracking-tight">Pull request reviews</h2>
+            <p className="mt-1 text-sm text-muted-foreground">Choose how reviews behave in new repositories.</p>
+          </div>
+          <section aria-labelledby={`${id}-review-triggers`} className="space-y-3">
+            <h3 id={`${id}-review-triggers`} className="text-base font-semibold">When reviews run</h3>
+            <div className={listPanel}>
+              <SwitchRow id={`${id}-automatic`} label="Automatically review new commits"
+                hint="Reviews new commits on open, non-draft pull requests after reviews are turned on for the repository."
+                checked={draft.review.automatic ?? true} onChange={(value) => review("automatic", value)} />
+              <SwitchRow id={`${id}-bots`} label="Include bot pull requests"
+                hint="Import pull requests from bots such as Dependabot and apply the automatic review settings."
+                checked={draft.review.include_bot_prs ?? false} onChange={(value) => review("include_bot_prs", value)} />
+            </div>
+          </section>
+          <section aria-labelledby={`${id}-review-behavior`} className="space-y-3">
+            <h3 id={`${id}-review-behavior`} className="text-base font-semibold">Review behavior</h3>
+            <div className={listPanel}>
+              <div className="space-y-2 p-5">
+                <label htmlFor={`${id}-sensitivity`} className="text-sm font-medium">Finding sensitivity</label>
+                <input id={`${id}-sensitivity`} type="range" min={0} max={2} step={1} value={sensitivityIndex}
+                  aria-valuetext={sensitivity.label} aria-describedby={`${id}-sensitivity-hint`}
+                  onChange={(event) => review("review_sensitivity", reviewSensitivities[Number(event.target.value)].value)}
+                  className="block h-11 w-full cursor-pointer rounded-sm accent-primary" />
+                <div aria-hidden="true" className="grid grid-cols-3 gap-3 text-xs">
+                  {reviewSensitivities.map((item) => <span key={item.value}
+                    className={`text-center first:text-left last:text-right ${item.value === sensitivity.value ? "font-medium text-foreground" : "text-muted-foreground"}`}>
+                    {item.label}
+                  </span>)}
+                </div>
+                <p id={`${id}-sensitivity-hint`} className="text-xs leading-relaxed text-muted-foreground">{sensitivity.description}</p>
+              </div>
+              <div className="p-5">
+                <Field label="Review effort" hint="Higher effort lets the review gather more evidence, which can take longer and use more tokens.">
+                  {(fieldId) => <SearchSelect id={fieldId} required value={draft.review.effort ?? "medium"}
+                    onChange={(value) => review("effort", value as "low" | "medium" | "high")}
+                    options={["low", "medium", "high"].map((value) => ({ value, label: value }))} placeholder="Choose review effort" />}
+                </Field>
+              </div>
+              <SwitchRow id={`${id}-resolve`} label="Automatically resolve verified fixes"
+                hint="Verifies earlier findings in reviews. Requires GitHub App Contents: Read and write."
+                checked={draft.review.auto_resolve ?? false} onChange={(value) => review("auto_resolve", value)} />
+              <div className="p-5">
+                <Field label="Review language">
+                  {(fieldId) => <SearchSelect id={fieldId} required value={draft.review.language ?? "English"}
+                    onChange={(value) => review("language", value)} options={languages.map((value) => ({ value, label: value }))}
+                    placeholder="Choose or enter a language" allowCustom />}
+                </Field>
+              </div>
+            </div>
+          </section>
+        </section>
+
+        <section hidden={section !== "scans"} aria-labelledby={`${id}-scans`} className="space-y-6">
+          <div>
+            <h2 id={`${id}-scans`} className="text-xl font-semibold tracking-tight">Security scans</h2>
+            <p className="mt-1 text-sm text-muted-foreground">Choose how new scans run in new repositories.</p>
+          </div>
+          <div className={listPanel}>
+            <ExecutionLimitField id={`${id}-scan-concurrency`} label="Parallel scan tasks"
+              hint="Maximum number of scan tasks running in parallel. All tasks share the scan budget."
+              min={1} max={8} value={draft.scan.concurrency ?? 4}
+              onChange={(value) => { if (value !== null) scan("concurrency", value); }} onInvalidDraft={trackInvalid} />
+            <div className="p-5">
+              <Field label="Scan reasoning effort" hint="Higher effort can take longer and use more tokens.">
+                {(fieldId) => <SearchSelect id={fieldId} required value={draft.scan.effort ?? "high"}
+                  onChange={(value) => scan("effort", value as "low" | "medium" | "high")}
+                  options={[{ value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }]} />}
+              </Field>
+            </div>
+            <div className="p-5">
+              <Field label="AI path exclusions"
+                hint="Separate glob patterns with commas or new lines, for example fixtures/**. Patterns only exclude files. Trivy still checks eligible files.">
+                {(fieldId) => <Textarea id={fieldId} rows={3} maxLength={4000} value={draft.scan.exclusions ?? ""}
+                  onChange={(event) => {
+                    const input = event.currentTarget;
+                    input.setCustomValidity(input.value.split(/[,\n]/).some((pattern) => pattern.trim().startsWith("!"))
+                      ? "Inclusion overrides are not allowed." : "");
+                    trackInvalid(fieldId, !input.validity.valid);
+                    scan("exclusions", input.value);
+                  }} />}
+              </Field>
+            </div>
+          </div>
+        </section>
+
+        <section hidden={section !== "chat"} aria-labelledby={`${id}-chat`} className="space-y-6">
+          <h2 id={`${id}-chat`} className="text-xl font-semibold tracking-tight">Repository chat</h2>
+          <div className={listPanel}>
+            <SwitchRow id={`${id}-chat-enabled`} label="Enable repository chat"
+              hint="New repositories start with chat on or off. Each repository can change this later."
+              checked={draft.chat.enabled ?? true} onChange={(enabled) => setDraft((current) => ({ ...current, chat: { ...current.chat, enabled } }))} />
+          </div>
+        </section>
+
+        <section hidden={section !== "connection"} aria-labelledby={`${id}-connection`} className="space-y-6">
+          <div>
+            <h2 id={`${id}-connection`} className="text-xl font-semibold tracking-tight">AI defaults</h2>
+            <p className="mt-1 text-sm text-muted-foreground">New repositories use this connection and model. Reviews still need to be turned on for each repository.</p>
+          </div>
+          <Field label="Default AI connection">
+            {(fieldId) => <SearchSelect id={fieldId} value={draft.connection_id ?? ""} disabled={connections.isPending}
+              placeholder={connections.isPending ? "Loading connections…" : "Choose a connection"}
+              onChange={(value) => setDraft((current) => ({ ...current, connection_id: value || null, review: { ...current.review, model: "" } }))}
+              options={[
+                { value: "", label: "No connection" },
+                ...(draft.connection_id && !selectedConnection ? [{ value: draft.connection_id, label: connections.isPending ? "Loading connections…" : "Connection unavailable" }] : []),
+                ...sharedConnections.map((item) => ({ value: item.id, label: item.name })),
+              ]} />}
+          </Field>
+          <ModelPicker key={draft.connection_id ?? ""} label="Model override (optional)" value={draft.review.model ?? ""}
+            onChange={(value) => review("model", value)}
+            path={draft.connection_id ? `/connections/${draft.connection_id}/models` : undefined}
+            enabled={!!selectedConnection} emptyLabel={selectedConnection?.model || "Use connection model"}
+            hint="Choose an AI connection to load its models." />
+        </section>
+
+        <footer className="sticky bottom-0 z-10 mt-8 space-y-3 bg-background py-4">
+          {!!(connections.error || error) && <div role="region" aria-label="Settings errors" tabIndex={0}
+            className="max-h-[25dvh] space-y-3 overflow-y-auto rounded-md">
+            <ErrorNotice error={connections.error} />
+            <ErrorNotice error={error} />
+          </div>}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <p role="status" className="mr-auto text-sm text-muted-foreground empty:sr-only">{dirty ? "Unsaved changes" : ""}</p>
+            <Button type="button" variant="outline" disabled={dirty || apply.isPending || save.isPending} aria-haspopup="dialog"
+              title={dirty ? "Save your changes first." : undefined} onClick={() => void openPreview()}>
+              {apply.isPending && !preview ? "Checking repositories…" : "Apply to existing repositories"}
+            </Button>
+            <Button type="submit" disabled={save.isPending}>{save.isPending ? "Saving…" : "Save"}</Button>
+          </div>
+        </footer>
+      </form>
+    </div>
+
+    <Dialog open={preview !== null} onOpenChange={(open) => { if (!open && !apply.isPending) { setPreview(null); apply.reset(); } }}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto" showCloseButton={!apply.isPending}>
+        <DialogHeader>
+          <DialogTitle>Apply to existing repositories?</DialogTitle>
+          <DialogDescription>
+            {changed.length ? "These values replace the saved repository settings. Reviews stay on or off as they are now."
+              : "Every repository already matches the organization settings."}
+          </DialogDescription>
+        </DialogHeader>
+        {preview && <ul aria-label="Repository changes" className="space-y-4 text-sm">
+          {preview.repositories.filter((repo) => repo.changes.length > 0 || repo.skipped_reason).map((repo) => <li key={repo.id} className="space-y-1">
+            <p className="font-medium break-words">{repo.full_name}</p>
+            {repo.skipped_reason ? <p className="text-xs text-muted-foreground">Skipped: {repo.skipped_reason}</p>
+              : <ul className="space-y-0.5 text-xs text-muted-foreground">{repo.changes.map((change) => <li key={change.field} className="break-words">
+                {fieldLabels[change.field] ?? change.field}: {display(change.field, change.before)} → <span className="text-foreground">{display(change.field, change.after)}</span>
+              </li>)}</ul>}
+          </li>)}
+        </ul>}
+        <ErrorNotice error={apply.error} />
+        <DialogFooter>
+          <DialogClose asChild><Button type="button" variant="outline" disabled={apply.isPending}>Cancel</Button></DialogClose>
+          {changed.length > 0 && <Button type="button" disabled={apply.isPending} onClick={async () => {
+            try {
+              await apply.mutateAsync({ dry_run: false, expected_updated_at: saved.updated_at ?? null, repository_ids: changed.map((repo) => repo.id) });
+              setPreview(null);
+              await cache.invalidateQueries({ queryKey: ["/repositories"], exact: true });
+              toast.success(changed.length === 1 ? "Settings applied to 1 repository." : `Settings applied to ${changed.length} repositories.`);
+            } catch { /* The dialog shows the error. */ }
+          }}>{apply.isPending ? "Applying…" : changed.length === 1 ? "Apply to 1 repository" : `Apply to ${changed.length} repositories`}</Button>}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </div>;
+}

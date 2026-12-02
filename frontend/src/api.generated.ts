@@ -1492,6 +1492,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{owner}/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Organization Settings */
+        get: operations["organization_settings_api_v1_organizations__owner__settings_get"];
+        /** Update Organization Settings */
+        put: operations["update_organization_settings_api_v1_organizations__owner__settings_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{owner}/settings/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply Organization Settings */
+        post: operations["apply_organization_settings_api_v1_organizations__owner__settings_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/webhooks/github": {
         parameters: {
             query?: never;
@@ -4642,12 +4677,140 @@ export interface components {
             /** Current Status */
             current_status?: string | null;
         };
+        /** OrganizationApplyChange */
+        OrganizationApplyChange: {
+            /** Field */
+            field: string;
+            /** Before */
+            before: string | number | boolean | null;
+            /** After */
+            after: string | number | boolean | null;
+        };
+        /** OrganizationApplyInput */
+        OrganizationApplyInput: {
+            /** Dry Run */
+            dry_run: boolean;
+            /** Expected Updated At */
+            expected_updated_at: string | null;
+            /** Repository Ids */
+            repository_ids?: number[];
+        };
+        /** OrganizationApplyOut */
+        OrganizationApplyOut: {
+            /** Repositories */
+            repositories: components["schemas"]["OrganizationApplyRepository"][];
+            /** Applied */
+            applied: boolean;
+        };
+        /** OrganizationApplyRepository */
+        OrganizationApplyRepository: {
+            /** Id */
+            id: number;
+            /** Full Name */
+            full_name: string;
+            /** Changes */
+            changes: components["schemas"]["OrganizationApplyChange"][];
+            /** Skipped Reason */
+            skipped_reason?: string | null;
+        };
+        /** OrganizationChatDefaults */
+        OrganizationChatDefaults: {
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+        };
+        /**
+         * OrganizationReviewDefaults
+         * @description Repository review settings that an organization template copies. Defaults match a new repository.
+         */
+        OrganizationReviewDefaults: {
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /**
+             * Automatic
+             * @default true
+             */
+            automatic: boolean;
+            /**
+             * Include Bot Prs
+             * @default false
+             */
+            include_bot_prs: boolean;
+            /**
+             * Auto Resolve
+             * @default false
+             */
+            auto_resolve: boolean;
+            /**
+             * Effort
+             * @default medium
+             * @enum {string}
+             */
+            effort: "low" | "medium" | "high";
+            /**
+             * Review Sensitivity
+             * @default balanced
+             * @enum {string}
+             */
+            review_sensitivity: "low_noise" | "balanced" | "broad";
+            /**
+             * Language
+             * @default English
+             */
+            language: string;
+        };
         /** OrganizationReviewRules */
         OrganizationReviewRules: {
             /** Account */
             account: string;
             /** Rules */
             rules: components["schemas"]["StoredReviewRule"][];
+        };
+        /** OrganizationScanDefaults */
+        OrganizationScanDefaults: {
+            /**
+             * Effort
+             * @default high
+             * @enum {string}
+             */
+            effort: "low" | "medium" | "high";
+            /**
+             * Concurrency
+             * @default 4
+             */
+            concurrency: number;
+            /**
+             * Exclusions
+             * @default
+             */
+            exclusions: string;
+        };
+        /** OrganizationSettingsInput */
+        OrganizationSettingsInput: {
+            /** Connection Id */
+            connection_id?: string | null;
+            review?: components["schemas"]["OrganizationReviewDefaults"];
+            scan?: components["schemas"]["OrganizationScanDefaults"];
+            chat?: components["schemas"]["OrganizationChatDefaults"];
+            /** Expected Updated At */
+            expected_updated_at?: string | null;
+        };
+        /** OrganizationSettingsOut */
+        OrganizationSettingsOut: {
+            /** Account */
+            account: string;
+            /** Connection Id */
+            connection_id: string | null;
+            review: components["schemas"]["OrganizationReviewDefaults"];
+            scan: components["schemas"]["OrganizationScanDefaults"];
+            chat: components["schemas"]["OrganizationChatDefaults"];
+            /** Updated At */
+            updated_at: string | null;
         };
         /** OversizedGraphFile */
         OversizedGraphFile: {
@@ -9288,6 +9451,107 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StoredReviewRule"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    organization_settings_api_v1_organizations__owner__settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationSettingsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_organization_settings_api_v1_organizations__owner__settings_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrganizationSettingsInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationSettingsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    apply_organization_settings_api_v1_organizations__owner__settings_apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrganizationApplyInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationApplyOut"];
                 };
             };
             /** @description Validation Error */

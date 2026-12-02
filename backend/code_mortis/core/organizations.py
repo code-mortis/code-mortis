@@ -1,0 +1,104 @@
+"""Organization defaults keyed by GitHub account ID.
+
+Templates are copied into a repository when it is first synchronized, or when an
+administrator applies them to existing repositories. Repositories keep their own
+copy, so later template changes never alter saved repository settings silently.
+"""
+
+from fastapi import HTTPException
+from sqlalchemy import func, select
+
+from code_mortis.models import Connection, Installation, OrganizationSettings, Repository
+from code_mortis.schemas.common import (
+    OrganizationChatDefaults,
+    OrganizationReviewDefaults,
+    OrganizationScanDefaults,
+)
+
+
+def find(db, owner, *, lock=False):
+    """Return the newest active, connected installation for a GitHub login."""
+    installation = db.scalars(select(Installation).where(
+        func.lower(Installation.account) == owner.lower(), Installation.active.is_(True),
+        Installation.archived.is_(False), Installation.account_id.is_not(None),
+    ).order_by(Installation.id.desc())).first()
+    if installation is None:
+        raise HTTPException(404, "Organization not found or its installation is inactive.")
+    if lock:
+        # Serialize organization writes for the account across all of its installations.
+        db.scalars(select(Installation).where(Installation.account_id == installation.account_id)
+                   .order_by(Installation.id).with_for_update()).all()
+    return installation
+
+
+def defaults(row):
+    """Validated templates; absent keys take the same defaults as a new repository."""
+    return (
+        OrganizationReviewDefaults.model_validate(row.review if row else {}),
+        OrganizationScanDefaults.model_validate(row.scan if row else {}),
+        OrganizationChatDefaults.model_validate(row.chat if row else {}),
+    )
+
+
+def usable_connection(db, connection_id):
+    connection = db.get(Connection, connection_id) if connection_id else None
+    return connection if connection and connection.kind == "api" else None
+
+
+def template_changes(db, row, repo):
+    """Describe each repository value that the organization template would replace."""
+    review, scan, chat = defaults(row)
+    connection = usable_connection(db, row.connection_id)
+    changes = []
+    if connection:
+        if repo.connection_id != connection.id:
+            changes.append(("connection_id", repo.connection_id, connection.id))
+        review_values = review.model_dump()
+    else:
+        # A model belongs to a connection; without a default connection keep the repository model.
+        review_values = review.model_dump(exclude={"model"})
+    for section, saved, values in (
+        ("settings", repo.settings or {}, review_values),
+        ("scan_settings", repo.scan_settings or {}, scan.model_dump()),
+        ("chat_settings", repo.chat_settings or {}, chat.model_dump()),
+    ):
+        for key, value in values.items():
+            if saved.get(key, _repository_default(section, key)) != value:
+                changes.append((f"{section}.{key}", saved.get(key, _repository_default(section, key)), value))
+    return changes
+
+
+def apply_template(db, row, repo):
+    """Copy the organization template into one repository and return what changed."""
+    changes = template_changes(db, row, repo)
+    updates = {"settings": {}, "scan_settings": {}, "chat_settings": {}}
+    for field, _before, after in changes:
+        if field == "connection_id":
+            repo.connection_id = after
+        else:
+            section, key = field.split(".", 1)
+            updates[section][key] = after
+    for section, values in updates.items():
+        if values:
+            setattr(repo, section, {**(getattr(repo, section) or {}), **values})
+    return changes
+
+
+def seed_new_repository(db, repo, account_id):
+    """Give a newly synchronized repository its organization template. Reviews stay off."""
+    row = db.get(OrganizationSettings, account_id) if account_id else None
+    if row is not None:
+        apply_template(db, row, repo)
+
+
+def account_repositories(db, account_id):
+    return db.scalars(select(Repository).join(Installation, Installation.id == Repository.installation_id).where(
+        Installation.account_id == account_id, Installation.active.is_(True), Repository.active.is_(True),
+    ).order_by(Repository.full_name)).all()
+
+
+def _repository_default(section, key):
+    from code_mortis.schemas.common import ChatSettings, RepoSettings, ScanSettings
+
+    model = {"settings": RepoSettings, "scan_settings": ScanSettings, "chat_settings": ChatSettings}[section]
+    return model.model_fields[key].get_default(call_default_factory=True)

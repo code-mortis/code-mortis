@@ -84,7 +84,9 @@ export function AppBreadcrumb({ admin }: { admin: boolean }) {
     const owner = organizationRoute.params.owner ?? "";
     const repositoriesPath = `/organizations/${encodeURIComponent(owner)}/repositories`;
     crumbs.push({ label: owner || "Repositories", to: repositoriesPath });
-    if (organizationRoute.params.section === "custom-rules" && admin) crumbs.push({ label: "Custom rules", to: path });
+    const organizationPages: Record<string, string> = { "custom-rules": "Custom rules", settings: "Organization settings" };
+    const page = organizationPages[organizationRoute.params.section ?? ""];
+    if (page && admin) crumbs.push({ label: page, to: path });
   } else if (detailPath) {
     crumbs.push({ label: path.startsWith("/runs/") ? "Review run" : "Pull request", to: path });
   } else if (path.startsWith("/security")) {
