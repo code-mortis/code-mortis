@@ -1474,6 +1474,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{owner}/review-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Organization Review Rules */
+        get: operations["organization_review_rules_api_v1_organizations__owner__review_rules_get"];
+        /** Update Organization Review Rules */
+        put: operations["update_organization_review_rules_api_v1_organizations__owner__review_rules_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/webhooks/github": {
         parameters: {
             query?: never;
@@ -2671,7 +2689,7 @@ export interface components {
              * Source
              * @enum {string}
              */
-            source: "mortis" | "repository" | "legacy_settings" | "trusted_base" | "workspace";
+            source: "mortis" | "repository" | "legacy_settings" | "trusted_base" | "workspace" | "organization";
             /**
              * Glob
              * @default
@@ -4624,6 +4642,13 @@ export interface components {
             /** Current Status */
             current_status?: string | null;
         };
+        /** OrganizationReviewRules */
+        OrganizationReviewRules: {
+            /** Account */
+            account: string;
+            /** Rules */
+            rules: components["schemas"]["StoredReviewRule"][];
+        };
         /** OversizedGraphFile */
         OversizedGraphFile: {
             /** Path */
@@ -4975,6 +5000,11 @@ export interface components {
             settings: components["schemas"]["RepoSettingsWithSummary"];
             /** Review Rules */
             review_rules?: components["schemas"]["StoredReviewRule"][];
+            /**
+             * Organization Rule Count
+             * @default 0
+             */
+            organization_rule_count: number;
             chat_settings?: components["schemas"]["ChatSettings"];
             scan_settings?: components["schemas"]["ScanSettings"];
             /**
@@ -9192,6 +9222,72 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    organization_review_rules_api_v1_organizations__owner__review_rules_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationReviewRules"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_organization_review_rules_api_v1_organizations__owner__review_rules_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewRulesUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoredReviewRule"][];
                 };
             };
             /** @description Validation Error */

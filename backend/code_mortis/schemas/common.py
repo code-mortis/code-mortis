@@ -251,6 +251,11 @@ class ReviewRulesUpdate(StrictModel):
     expected_rules: ReviewRules
 
 
+class OrganizationReviewRules(StrictModel):
+    account: str
+    rules: ReviewRules
+
+
 class ReviewRulesPreviewInput(StrictModel):
     path: str = Field(min_length=1, max_length=4096)
     rules: ReviewRules
@@ -258,7 +263,7 @@ class ReviewRulesPreviewInput(StrictModel):
 
 class AppliedReviewRule(StrictModel):
     name: str
-    source: Literal["mortis", "repository", "legacy_settings", "trusted_base", "workspace"]
+    source: Literal["mortis", "repository", "legacy_settings", "trusted_base", "workspace", "organization"]
     glob: str = ""
     files: list[str] = Field(default_factory=list, exclude_if=not_)
     globs: list[str] = Field(default_factory=list, exclude_if=not_)
@@ -516,6 +521,7 @@ class RepositoryOut(ORMModel):
     connection_requires_setup: bool = False
     settings: RepoSettingsWithSummary
     review_rules: ReviewRules = Field(default_factory=list)
+    organization_rule_count: int = 0
     chat_settings: ChatSettings = Field(default_factory=ChatSettings)
     scan_settings: ScanSettings = Field(default_factory=ScanSettings)
     open_prs: int = 0

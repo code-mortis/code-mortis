@@ -4,7 +4,7 @@ import { useApi, type Schema } from "../api";
 import { getInboxReturn } from "../lib/inbox-filters";
 import { getDetailPath, getRepositoryReturn } from "../lib/navigation";
 import { useWorkspaceNavigation } from "../hooks/use-workspace-navigation";
-import { SidebarToggle } from "./app-sidebar";
+import { SidebarToggle, useOrganizationSidebar } from "./app-sidebar";
 import { Button } from "./ui/button";
 import {
   Breadcrumb, BreadcrumbEllipsis, BreadcrumbItem, BreadcrumbLink,
@@ -20,6 +20,7 @@ type Crumb ={ label: string; to: string; state?: { inbox: string | null; reposit
 
 export function AppBreadcrumb({ admin }: { admin: boolean }) {
   const { repository } = useWorkspaceNavigation();
+  const sidebar = !!repository || !!useOrganizationSidebar(admin);
   const route = useLocation();
   const path = route.pathname.replace(/\/$/, "") || "/";
   const params = new URLSearchParams(route.search);
@@ -32,7 +33,7 @@ export function AppBreadcrumb({ admin }: { admin: boolean }) {
   const securityPath = securityScanRoute ? `/security/scans/${securityScanRoute.params.scanId}`
     : securityRepositoryRoute ? `/security/repositories/${securityRepositoryRoute.params.repositoryId}` : null;
   const securityDetail = useApi<Pick<Schema["SecurityScanDetail"], "repository"> & Partial<Pick<Schema["SecurityScanDetail"], "scan">>>(securityPath ?? "", false, !!securityPath);
-  const organizationRoute = useMatch("/organizations/:owner/repositories");
+  const organizationRoute = useMatch("/organizations/:owner/:section");
   const overviewRoute = useMatch("/repositories/:repositoryId/overview");
   const analyticsRoute = useMatch("/repositories/:repositoryId/analytics");
   const codeGraphRoute = useMatch("/repositories/:repositoryId/code-graph");
@@ -80,7 +81,10 @@ export function AppBreadcrumb({ admin }: { admin: boolean }) {
   } else if (path === "/repositories" || pullListRoute || repositorySettingsRoute || customRulesRoute || overviewRoute || analyticsRoute || codeGraphRoute || chatRoute || artifactsRoute || graphFileRoute) {
     crumbs.push({ label: analyticsRoute ? "Analytics" : overviewRoute ? "Overview" : chatRoute ? "Repository chat" : artifactsRoute ? "Artifacts" : "Repositories", to: path });
   } else if (organizationRoute) {
-    crumbs.push({ label: organizationRoute.params.owner ?? "Repositories", to: path });
+    const owner = organizationRoute.params.owner ?? "";
+    const repositoriesPath = `/organizations/${encodeURIComponent(owner)}/repositories`;
+    crumbs.push({ label: owner || "Repositories", to: repositoriesPath });
+    if (organizationRoute.params.section === "custom-rules" && admin) crumbs.push({ label: "Custom rules", to: path });
   } else if (detailPath) {
     crumbs.push({ label: path.startsWith("/runs/") ? "Review run" : "Pull request", to: path });
   } else if (path.startsWith("/security")) {
@@ -112,8 +116,8 @@ export function AppBreadcrumb({ admin }: { admin: boolean }) {
   // The chat page scrolls the window, so its toolbar stays below the fixed header (same offset as the sidebar).
   const sticky = chatRoute ? "sticky top-14 z-10 -mt-4 bg-background pt-4 pb-3 mb-3" : "mb-6";
   // On phones a page toolbar marked data-replaces-breadcrumb (the focused code graph file) takes the crumbs' place.
-  return <div className={`${sticky} flex min-w-0 items-center gap-2 max-sm:has-[[data-replaces-breadcrumb]]:[&>nav]:hidden ${repository ? "lg:min-h-9" : ""}`}>
-    {repository && <SidebarToggle />}
+  return <div className={`${sticky} flex min-w-0 items-center gap-2 max-sm:has-[[data-replaces-breadcrumb]]:[&>nav]:hidden ${sidebar ? "lg:min-h-9" : ""}`}>
+    {sidebar && <SidebarToggle />}
     <Breadcrumb aria-label="Breadcrumb" className="min-w-0 flex-1">
       <BreadcrumbList className="flex-nowrap">
         {ancestors.map((crumb, index) => <Fragment key={crumb.to}>

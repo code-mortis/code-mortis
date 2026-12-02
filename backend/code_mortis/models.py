@@ -183,15 +183,20 @@ class RepositoryChatTurn(Base):
 class CustomReviewRule(Base):
     __tablename__ = "review_rules"
     __table_args__ = (
-        CheckConstraint("(scope = 'repository' AND repository_id IS NOT NULL) OR "
-                        "(scope = 'workspace' AND repository_id IS NULL)", name="ck_review_rule_scope"),
+        CheckConstraint("(scope = 'repository' AND repository_id IS NOT NULL AND account_id IS NULL) OR "
+                        "(scope = 'organization' AND repository_id IS NULL AND account_id IS NOT NULL) OR "
+                        "(scope = 'workspace' AND repository_id IS NULL AND account_id IS NULL)", name="ck_review_rule_scope"),
         CheckConstraint("position >= 0", name="ck_review_rule_position"),
         UniqueConstraint("repository_id", "position", name="uq_review_rule_repository_position"),
         Index("uq_review_rule_workspace_position", "position", unique=True, postgresql_where=text("scope = 'workspace'")),
+        Index("uq_review_rule_organization_position", "account_id", "position", unique=True,
+              postgresql_where=text("scope = 'organization'")),
     )
 
     rule_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     repository_id: Mapped[int | None] = mapped_column(ForeignKey("repositories.id", ondelete="CASCADE"))
+    # GitHub account ID, so organization rules survive app reinstalls and account renames.
+    account_id: Mapped[int | None] = mapped_column(BigInteger)
     scope: Mapped[str] = mapped_column(String(16))
     position: Mapped[int] = mapped_column(Integer)
     definition: Mapped[dict[str, Any]] = mapped_column(JSON)

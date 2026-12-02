@@ -276,7 +276,7 @@ def matching_custom_rules(path, review_rules, *, check=None):
             if rule["active"] and _target_matches(path, rule, check=check))
 
 
-def resolve_rules(path, legacy, review_rules=(), *, workspace_count=0, check=None):
+def resolve_rules(path, legacy, review_rules=(), *, sources=(), check=None):
     origin, old = _legacy_match(path, legacy, check=check)
     active = list(matching_custom_rules(path, review_rules, check=check))
     instructions, matches = [], []
@@ -288,7 +288,7 @@ def resolve_rules(path, legacy, review_rules=(), *, workspace_count=0, check=Non
         matches.append({"name": "Legacy review rule", "source": origin, "glob": old["path"]})
     for index, rule in active:
         instructions.append(rule["instructions"])
-        matches.append({"name": rule["name"], "source": "workspace" if index < workspace_count else "repository",
+        matches.append({"name": rule["name"], "source": sources[index] if index < len(sources) else "repository",
                         "glob": rule["glob"],
                         **{key: rule[key] for key in ("files", "globs") if rule.get(key)}})
     return "\n\n".join(filter(None, instructions)), matches

@@ -1,5 +1,6 @@
+import type { ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { ChartNoAxesCombined, House, GitPullRequest, ListChecks, LoaderCircle, Sparkles, Network, Settings, ShieldCheck, X } from "lucide-react";
+import { ChartNoAxesCombined, FolderGit2, House, GitPullRequest, ListChecks, LoaderCircle, Sparkles, Network, Settings, ShieldCheck, X } from "lucide-react";
 import { useWorkspaceNavigation } from "../hooks/use-workspace-navigation";
 import { getInboxReturn } from "../lib/inbox-filters";
 import { getRepositoryReturn } from "../lib/navigation";
@@ -14,11 +15,50 @@ export function SidebarToggle() {
     aria-expanded={isMobile ? openMobile : open} aria-controls="workspace-navigation" />;
 }
 
+// Organization pages have their own sections only for administrators; members see just the repository list.
+export function useOrganizationSidebar(admin: boolean) {
+  const { organization, organizationSection } = useWorkspaceNavigation();
+  return admin && organizationSection ? organization : undefined;
+}
+
+function OrganizationSidebar({ organization, section }: { organization: string; section?: string }) {
+  const { setOpenMobile } = useSidebar();
+  const base = `/organizations/${encodeURIComponent(organization)}`;
+  const items = [
+    { key: "repositories", label: "Repositories", path: base + "/repositories", icon: FolderGit2 },
+    { key: "custom-rules", label: "Custom rules", path: base + "/custom-rules", icon: ListChecks },
+  ];
+  return <SidebarFrame label="Organization sections">
+    <SidebarMenu>
+      {items.map(({ key, label, path, icon: Icon }) => <SidebarMenuItem key={key}>
+        <SidebarMenuButton asChild isActive={section === key} className="h-10">
+          <Link to={path} aria-current={section === key ? "page" : undefined} onClick={() => setOpenMobile(false)}>
+            <Icon aria-hidden="true" /><span className="flex-1">{label}</span>
+          </Link>
+        </SidebarMenuButton>
+      </SidebarMenuItem>)}
+    </SidebarMenu>
+  </SidebarFrame>;
+}
+
+function SidebarFrame({ label, children }: { label: string; children: ReactNode }) {
+  const { setOpenMobile } = useSidebar();
+  return <Sidebar collapsible="offcanvas" className="top-14 h-[calc(100svh-3.5rem)]">
+    <SidebarHeader className="items-end px-4 py-2 lg:hidden">
+      <Button variant="ghost" size="icon" className="size-9" aria-label="Close navigation" onClick={() => setOpenMobile(false)}><X /></Button>
+    </SidebarHeader>
+    <SidebarContent className="p-2">
+      <nav id="workspace-navigation" aria-label={label} className="flex flex-1 flex-col">{children}</nav>
+    </SidebarContent>
+  </Sidebar>;
+}
+
 export function AppSidebar({ admin }: { admin: boolean }) {
-  const { repository, section } = useWorkspaceNavigation();
+  const { repository, section, organizationSection } = useWorkspaceNavigation();
+  const organization = useOrganizationSidebar(admin);
   const route = useLocation();
   const { setOpenMobile } = useSidebar();
-  if (!repository) return null;
+  if (!repository) return organization ? <OrganizationSidebar organization={organization} section={organizationSection} /> : null;
   const base = `/repositories/${repository.id}`;
   const repositoryReturn = getRepositoryReturn(route.state);
   const inbox = getInboxReturn(route.state);
@@ -54,16 +94,9 @@ export function AppSidebar({ admin }: { admin: boolean }) {
       </SidebarMenuButton>
     </SidebarMenuItem>)}
   </SidebarMenu>;
-  return <Sidebar collapsible="offcanvas" className="top-14 h-[calc(100svh-3.5rem)]">
-    <SidebarHeader className="items-end px-4 py-2 lg:hidden">
-      <Button variant="ghost" size="icon" className="size-9" aria-label="Close navigation" onClick={() => setOpenMobile(false)}><X /></Button>
-    </SidebarHeader>
-    <SidebarContent className="p-2">
-      <nav id="workspace-navigation" aria-label="Repository sections" className="flex flex-1 flex-col">
-        {menu(items)}
-        {menu(explore)}
-        {settings.length > 0 && menu(settings, "mt-auto pt-4")}
-      </nav>
-    </SidebarContent>
-  </Sidebar>;
+  return <SidebarFrame label="Repository sections">
+    {menu(items)}
+    {menu(explore)}
+    {settings.length > 0 && menu(settings, "mt-auto pt-4")}
+  </SidebarFrame>;
 }

@@ -9733,6 +9733,65 @@ function applyRuleChange(rules: Schema["StoredReviewRule"][], change: Schema["Re
     ? { ...change.rule, rule_id: rule.rule_id, created_at: rule.created_at, updated_at: time } : rule);
 }
 
+test("organization custom rules use glob targets and link from repository rules", async ({ page }) => {
+  await mock(page);
+  const orgRule = { name: "Logging", instructions: "Never log tokens.", glob: "", active: true, rule_id: "1c7f1ad4-0a51-4d53-9b3c-2c4fd8d5a3b1" };
+  let saved: Schema["StoredReviewRule"][] = [orgRule];
+  const saves: Schema["ReviewRulesUpdate"][] = [];
+  await page.route("**/api/v1/repositories", (route) => route.fulfill({ json: [{ ...repo, review_rules: [], organization_rule_count: 1 }] }));
+  await page.route("**/api/v1/organizations/acme/review-rules", (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { account: "acme", rules: saved } });
+    const request: Schema["ReviewRulesUpdate"] = route.request().postDataJSON();
+    saves.push(request);
+    saved = applyRuleChange(saved, request.change);
+    return route.fulfill({ json: saved });
+  });
+  await page.goto("/repositories/22/custom-rules");
+  const repositoryPanel = page.getByRole("region", { name: "Custom rules", exact: true });
+  await expect(repositoryPanel).toContainText("1 active organization rule also applies before these rules.");
+  await repositoryPanel.getByRole("link", { name: "Manage organization rules", exact: true }).click();
+  await expect(page).toHaveURL("/organizations/acme/custom-rules");
+  await expect(page.getByRole("navigation", { name: "Breadcrumb" }).locator('[aria-current="page"]')).toHaveText("Custom rules");
+  await expect(page.getByRole("combobox", { name: "Organization: acme", exact: true })).toBeVisible();
+  const toggle = page.getByRole("button", { name: "Open navigation", exact: true });
+  if (page.viewportSize()!.width < 1024) await toggle.click();
+  const sections = page.getByRole("navigation", { name: "Organization sections" });
+  await expect(sections.getByRole("link")).toHaveText(["Repositories", "Custom rules"]);
+  await expect(sections.getByRole("link", { name: "Custom rules", exact: true })).toHaveAttribute("aria-current", "page");
+  const close = page.getByRole("button", { name: "Close navigation", exact: true });
+  if (await close.isVisible()) await close.click();
+
+  const panel = page.getByRole("region", { name: "Custom rules", exact: true });
+  await expect(panel).toContainText("every repository of this organization");
+  await expect(panel.getByRole("list", { name: "Organization review rules" }).getByRole("listitem")).toHaveCount(1);
+  await panel.getByRole("button", { name: "Add rule", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add rule", exact: true });
+  await expect(dialog.getByLabel("Files", { exact: true })).toHaveCount(0);
+  await dialog.getByLabel("Name", { exact: true }).fill("Python");
+  await dialog.getByLabel("Instructions", { exact: true }).fill("Check typing.");
+  await dialog.getByLabel("Glob patterns", { exact: true }).fill("**/*.py");
+  await dialog.getByRole("button", { name: "Add glob", exact: true }).click();
+  await dialog.getByRole("button", { name: "Add rule", exact: true }).click();
+  await expect(page.getByText("Rule added.", { exact: true })).toBeVisible();
+  expect(saves).toEqual([{ expected_rules: [orgRule], change: { operation: "add",
+    rule: { name: "Python", instructions: "Check typing.", glob: "", active: true, globs: ["**/*.py"] } } }]);
+  await expect(panel.getByRole("list", { name: "Organization review rules" }).getByRole("listitem")).toHaveCount(2);
+  await panel.getByRole("button", { name: "Actions for Logging", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Delete rule?", exact: true })).toContainText("Delete Logging from this organization?");
+  await page.getByRole("dialog", { name: "Delete rule?", exact: true }).getByRole("button", { name: "Cancel" }).click();
+  await noOverflow(page);
+});
+
+test("organization custom rules stay hidden from members", async ({ page }) => {
+  await mock(page, { role: "member" });
+  await page.route("**/api/v1/organizations/acme/review-rules", () => { throw new Error("Members must not load organization rules."); });
+  await page.goto("/organizations/acme/custom-rules");
+  await expect(page).toHaveURL("/organizations/acme/repositories");
+  await expect(page.getByRole("navigation", { name: "Organization sections" })).toHaveCount(0);
+  await expect(page.locator('[data-slot="sidebar-trigger"]')).toHaveCount(0);
+});
+
 test("repository custom rules use the workspace width and persist confirmed changes", async ({ page }, info) => {
   const requests = await mock(page);
   const legacy = { rules: [{ path: "**/*.py", rule: "Keep old checks" }] };

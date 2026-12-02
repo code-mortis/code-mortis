@@ -284,12 +284,12 @@ def preview_review_rules(repository_id: int, body: ReviewRulesPreviewInput, db: 
     shared = connection if connection and connection.kind == "api" else None
     secret = json.loads(unseal(shared.secret)) if shared else {}
     credentials = execution_credentials(db, repo.id, secret, token)
-    records, workspace_count = rules.effective(db, repo.id, repository_draft=body.rules)
+    records, sources = rules.effective(db, repo.id, repository_draft=body.rules)
     options = {**repo.settings, "review_rules": [rule.for_execution() for rule in records]}
     ceiling = shared.options.get("prompt_token_ceiling") if shared else None
     try:
         return rules_preview.preview(repo.full_name, remote.get("default_branch"), token, body.path, options, credentials,
-                                     prompt_token_ceiling=ceiling, workspace_count=workspace_count)
+                                     prompt_token_ceiling=ceiling, sources=sources)
     except TimeoutError as exc:
         raise HTTPException(504, str(exc)) from exc
 

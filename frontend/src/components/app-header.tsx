@@ -69,7 +69,7 @@ export function AppHeader({ user, onLogout, signingOut, dark, onToggleTheme }: {
 }) {
   const route = useLocation();
   const navigate = useNavigate();
-  const { directory, organizations, repositories, organization, repository, section } = useWorkspaceNavigation();
+  const { directory, organizations, repositories, organization, organizationSection, repository, section } = useWorkspaceNavigation();
   const themeLabel = dark ? "Switch to light mode" : "Switch to dark mode";
   const unavailable = directory.isPending || !!directory.error;
   const available = organization
@@ -88,7 +88,8 @@ export function AppHeader({ user, onLogout, signingOut, dark, onToggleTheme }: {
           disabled={unavailable} loading={directory.isPending} options={[
             { value: "__workspace__", label: "All organizations" },
             ...organizations.map((name) => ({ value: name, label: name, active: repositories.some((repo) => repo.full_name.split("/")[0].toLowerCase() === name.toLowerCase() && hasActivity(repo)) })),
-          ]} onChoose={(name) => navigate(name === "__workspace__" ? "/" : `/organizations/${encodeURIComponent(name)}/repositories`)} />
+          ]} onChoose={(name) => navigate(name === "__workspace__" ? "/"
+            : `/organizations/${encodeURIComponent(name)}/${organizationSection ?? "repositories"}`)} />
         {(organization || available.length > 0) && <>
           {organization && <span aria-hidden="true" className="shrink-0 text-sm text-muted-foreground">/</span>}
           <WorkspacePicker label="Repository" value={repository ? String(repository.id) : undefined} placeholder="Choose repository" searchLabel="Find a repository"

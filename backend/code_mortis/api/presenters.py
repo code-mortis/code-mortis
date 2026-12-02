@@ -8,7 +8,9 @@ from code_mortis.core.security import unseal
 from code_mortis.models import (
     CodeGraphRepository,
     Connection,
+    CustomReviewRule,
     Finding,
+    Installation,
     PullRequest,
     Repository,
     ReviewRun,
@@ -49,8 +51,10 @@ def repos_out(db: Session, repos: list[Repository]) -> list[RepositoryOut]:
     ids = [repo.id for repo in repos]
     repo_ids = literal(ids, type_=ARRAY(BigInteger))
     connection_ids = literal([repo.connection_id for repo in repos], type_=ARRAY(String))
+    installation_ids = literal([repo.installation_id for repo in repos], type_=ARRAY(BigInteger))
     # Match the connection ID returned to the caller even if repository settings change mid-request.
-    listed = func.unnest(repo_ids, connection_ids).table_valued("id", "connection_id").render_derived(name="listed")
+    listed = func.unnest(repo_ids, connection_ids, installation_ids).table_valued(
+        "id", "connection_id", "installation_id").render_derived(name="listed")
     selected = any_(repo_ids)
     open_pulls = select(PullRequest.repository_id, func.count().label("total")).where(
         PullRequest.repository_id == selected, PullRequest.ignored.is_(False), PullRequest.state == "open",
@@ -58,8 +62,13 @@ def repos_out(db: Session, repos: list[Repository]) -> list[RepositoryOut]:
     running = select(PullRequest.repository_id).join(ReviewRun, ReviewRun.pr_id == PullRequest.id).where(
         PullRequest.repository_id == selected, PullRequest.ignored.is_(False), ReviewRun.status == "running",
     ).distinct().subquery()
+    organization_rules = select(CustomReviewRule.account_id, func.count().label("total")).where(
+        CustomReviewRule.scope == "organization",
+        func.coalesce(CustomReviewRule.definition["active"].as_boolean(), True),
+    ).group_by(CustomReviewRule.account_id).subquery()
     stats = (
         select(listed.c.id, CodeGraphRepository.enabled, Connection.kind,
+               func.coalesce(organization_rules.c.total, 0).label("organization_rules"),
                func.coalesce(open_pulls.c.total, 0).label("open_prs"),
                running.c.repository_id.is_not(None).label("has_running_review"))
         .select_from(listed)
@@ -67,6 +76,8 @@ def repos_out(db: Session, repos: list[Repository]) -> list[RepositoryOut]:
         .outerjoin(Connection, Connection.id == listed.c.connection_id)
         .outerjoin(open_pulls, open_pulls.c.repository_id == listed.c.id)
         .outerjoin(running, running.c.repository_id == listed.c.id)
+        .outerjoin(Installation, Installation.id == listed.c.installation_id)
+        .outerjoin(organization_rules, organization_rules.c.account_id == Installation.account_id)
     )
 
     by_id = {row.id: row for row in db.execute(stats)}
@@ -76,6 +87,7 @@ def repos_out(db: Session, repos: list[Repository]) -> list[RepositoryOut]:
         row = by_id[repo.id]
         item = RepositoryOut.model_validate(repo)
         item.review_rules = configured_rules[repo.id]
+        item.organization_rule_count = row.organization_rules
         item.code_graph_enabled = bool(row.enabled)
         item.open_prs = row.open_prs
         item.has_running_review = row.has_running_review

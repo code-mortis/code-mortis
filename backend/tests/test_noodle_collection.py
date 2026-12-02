@@ -122,6 +122,8 @@ EXPECTED_SESSION_ONLY = {
     ("PUT", "/api/v1/repositories/{repository_id}/review-rules"),
     ("GET", "/api/v1/repositories/{repository_id}/review-rules/files"),
     ("POST", "/api/v1/repositories/{repository_id}/review-rules/preview"),
+    ("GET", "/api/v1/organizations/{owner}/review-rules"),
+    ("PUT", "/api/v1/organizations/{owner}/review-rules"),
     ("GET", "/api/v1/repositories/{repository_id}/activity"),
     ("GET", "/api/v1/repositories/{repository_id}/code-graph"),
     ("GET", "/api/v1/repositories/{repository_id}/code-graph/view"),

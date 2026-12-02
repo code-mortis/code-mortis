@@ -20,7 +20,7 @@ function useNavigation() {
   const graphFileRoute = useMatch("/repositories/:repositoryId/code/file");
   const securityRoute = useMatch("/security/repositories/:repositoryId");
   const scanRoute = useMatch("/security/scans/:scanId");
-  const organizationRoute = useMatch("/organizations/:owner/repositories");
+  const organizationRoute = useMatch("/organizations/:owner/:section");
   const scan = useApi<Pick<Schema["SecurityRepositoryOut"], "repository">>(scanRoute ? `/security/scans/${scanRoute.params.scanId}` : "", false, !!scanRoute);
   const tab = new URLSearchParams(route.search).get("tab");
   const idleCode = detailPath?.startsWith("/pulls/") && (tab === "code" || tab === "impact")
@@ -39,7 +39,8 @@ function useNavigation() {
   const organization = organizations.find((name) => name.toLowerCase() === owner?.toLowerCase());
   const section = overviewRoute ? "overview" : analyticsRoute ? "analytics" : settingsRoute ? "settings"
     : customRulesRoute ? "custom-rules" : codeGraphRoute || graphFileRoute ? "code-graph" : chatRoute ? "repository-chat" : securityRoute || scanRoute ? "security" : "pulls";
-  return { directory, repositories, organizations, organization, repository, section, sync };
+  const organizationSection = !repository && organization ? organizationRoute?.params.section : undefined;
+  return { directory, repositories, organizations, organization, organizationSection, repository, section, sync };
 }
 
 const WorkspaceNavigation = createContext<ReturnType<typeof useNavigation> | null>(null);
