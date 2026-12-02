@@ -26,12 +26,6 @@ function readable(color: string, surfaces: string[], minimum = 4.5) {
   }
   return target;
 }
-// Keeps `keep` of a color's chroma by mixing it toward a gray of equal luma.
-function calm(hex: string, keep: number) {
-  const [r, g, b] = channels(hex);
-  const gray = Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b).toString(16).padStart(2, "0");
-  return mix(hex, `#${gray}${gray}${gray}`, 1 - keep);
-}
 function hue(hex: string) {
   const [r, g, b] = channels(hex).map((value) => value / 255);
   const max = Math.max(r, g, b), delta = max - Math.min(r, g, b);
@@ -45,13 +39,10 @@ function secondSeries(palette: Palette, primary: string, surfaces: string[]) {
   return readable([palette.secondary, palette.info, palette.success, palette.warning].find(apart) ?? palette.secondary, surfaces);
 }
 function tokens(source: Palette) {
-  // Tinted light surfaces read as dirty, so light themes keep only a hint of hue and use white panels.
+  // Light palettes keep their own tinted surfaces so each theme stays recognizable.
   // Shadows barely show on dark pages, so dark panels and popovers must be lighter than the page.
   const light = luminance(source.background) >= 0.5;
-  const palette = light ? {
-    ...source, background: mix(calm(source.background, 0.35), "#ffffff", 0.3), panel: "#ffffff",
-    element: calm(source.element, 0.4), border: calm(source.border, 0.4),
-  } : source.panel === source.background ? { ...source, panel: mix(source.background, source.element, 0.35) } : source;
+  const palette = !light && source.panel === source.background ? { ...source, panel: mix(source.background, source.element, 0.35) } : source;
   const surfaces = [palette.background, palette.panel, palette.element];
   // Status text also sits on its own faint tint (badges and notices use bg-<status>/8).
   const status = (color: string) => readable(color, [...surfaces, mix(palette.panel, color, 0.1)]);
