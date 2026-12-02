@@ -19,6 +19,7 @@ from code_mortis.schemas.common import (
     OrganizationReviewRules,
     OrganizationSettingsInput,
     OrganizationSettingsOut,
+    OrganizationUsage,
     ReviewRulesUpdate,
     StoredReviewRule,
 )
@@ -68,19 +69,23 @@ def update_organization_review_rules(owner: Owner, body: ReviewRulesUpdate, db: 
     return records
 
 
-def settings_out(installation, row):
+def settings_out(db, installation, row):
     review, scan, chat = organizations.defaults(row)
+    start = organizations.month_start(now())
+    used = organizations.monthly_usage(db, [installation.account_id], start).get(installation.account_id, 0)
     return OrganizationSettingsOut(
         account=installation.account, connection_id=row.connection_id if row else None,
         review=review, scan=scan, chat=chat, updated_at=row.updated_at if row else None,
         context=OrganizationContext(exclusions=row.exclusions if row else "", background=row.background if row else ""),
+        monthly_token_cap=row.monthly_token_cap if row else None,
+        usage=OrganizationUsage(month=start.date(), tokens=used),
     )
 
 
 @router.get("/organizations/{owner}/settings", response_model=OrganizationSettingsOut)
 def organization_settings(owner: Owner, db: DB, user: SESSION_ADMIN):
     installation = organizations.find(db, owner)
-    return settings_out(installation, db.get(OrganizationSettings, installation.account_id))
+    return settings_out(db, installation, db.get(OrganizationSettings, installation.account_id))
 
 
 @router.put("/organizations/{owner}/settings", response_model=OrganizationSettingsOut)
@@ -101,12 +106,13 @@ def update_organization_settings(owner: Owner, body: OrganizationSettingsInput, 
     row.connection_id = body.connection_id
     row.review, row.scan, row.chat = body.review.model_dump(), body.scan.model_dump(), body.chat.model_dump()
     row.exclusions, row.background = body.context.exclusions, body.context.background
+    row.monthly_token_cap = body.monthly_token_cap
     row.updated_at = now()
     # Exclusions and background apply live, so every repository of the account receives them now.
     for repo in organizations.account_repositories(db, installation.account_id, active_only=False):
         organizations.refresh_repository_context(db, repo, installation.account_id, row=row)
     db.flush()
-    return settings_out(installation, row)
+    return settings_out(db, installation, row)
 
 
 @router.post("/organizations/{owner}/settings/apply", response_model=OrganizationApplyOut)

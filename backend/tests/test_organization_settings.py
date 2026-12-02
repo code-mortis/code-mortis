@@ -3,7 +3,8 @@ from sqlalchemy import select
 from test_installations import remote as remote  # pytest fixture
 
 from code_mortis import jobs
-from code_mortis.core.db import transaction
+from code_mortis.core import organizations
+from code_mortis.core.db import now, transaction
 from code_mortis.integrations import github
 from code_mortis.models import Connection, Installation, Membership, OrganizationSettings, Repository
 
@@ -37,6 +38,8 @@ def test_settings_default_to_new_repository_values_and_save_with_a_concurrency_f
         "scan": {"effort": "high", "concurrency": 4, "exclusions": ""},
         "chat": {"enabled": True},
         "context": {"exclusions": "", "background": ""},
+        "monthly_token_cap": None,
+        "usage": {"month": organizations.month_start(now()).date().isoformat(), "tokens": 0},
     }
     saved = save(client)
     assert saved.status_code == 200, saved.text

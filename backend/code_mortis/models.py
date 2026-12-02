@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import (
@@ -6,6 +6,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     FetchedValue,
     ForeignKey,
@@ -209,6 +210,7 @@ class CustomReviewRule(Base):
 class OrganizationSettings(Base):
     """Templates for new repositories of a GitHub account, keyed by account ID."""
     __tablename__ = "organization_settings"
+    __table_args__ = (CheckConstraint("monthly_token_cap IS NULL OR monthly_token_cap > 0", name="ck_organization_token_cap"),)
     account_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     connection_id: Mapped[str | None] = mapped_column(ForeignKey("connections.id"))
     review: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'::json"))
@@ -217,7 +219,26 @@ class OrganizationSettings(Base):
     # Live values that add to each repository's own exclusions and background.
     exclusions: Mapped[str] = mapped_column(Text, default="", server_default="")
     background: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # Soft cap: crossing 80% and 100% records an inbox warning; runs are never stopped.
+    monthly_token_cap: Mapped[int | None] = mapped_column(BigInteger)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OrganizationUsageAlert(Base):
+    """One warning per account, calendar month (UTC) and threshold."""
+    __tablename__ = "organization_usage_alerts"
+    __table_args__ = (
+        UniqueConstraint("account_id", "month", "threshold", name="uq_organization_usage_alert"),
+        CheckConstraint("threshold IN (80, 100)", name="ck_organization_usage_alert_threshold"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    account_id: Mapped[int] = mapped_column(BigInteger)
+    month: Mapped[date] = mapped_column(Date)
+    threshold: Mapped[int] = mapped_column(Integer)
+    tokens: Mapped[int] = mapped_column(BigInteger)
+    token_cap: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("clock_timestamp()"))
+    activity_xid: Mapped[str] = mapped_column(Text, server_default=text("pg_current_xact_id()::text"))
 
 
 class CodeGraphRepository(Base):

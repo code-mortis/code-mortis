@@ -5,11 +5,24 @@ administrator applies them to existing repositories. Repositories keep their own
 copy, so later template changes never alter saved repository settings silently.
 """
 
+from datetime import UTC
+
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
+from sqlalchemy.dialects.postgresql import insert
 
 from code_mortis.core import file_policy
-from code_mortis.models import Connection, Installation, OrganizationSettings, Repository
+from code_mortis.core.db import uid
+from code_mortis.models import (
+    AnalysisAttempt,
+    AnalysisPlan,
+    AnalysisTask,
+    Connection,
+    Installation,
+    OrganizationSettings,
+    OrganizationUsageAlert,
+    Repository,
+)
 from code_mortis.schemas.common import (
     OrganizationChatDefaults,
     OrganizationReviewDefaults,
@@ -137,3 +150,56 @@ def _repository_default(section, key):
 
     model = {"settings": RepoSettings, "scan_settings": ScanSettings, "chat_settings": ChatSettings}[section]
     return model.model_fields[key].get_default(call_default_factory=True)
+
+
+BUDGET_THRESHOLDS = (80, 100)
+
+
+def month_start(at):
+    """Budgets use calendar months in UTC."""
+    return at.astimezone(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def monthly_usage(db, account_ids, start):
+    """Tokens that Mortis engine attempts used since `start`, by account.
+
+    Every engine workflow records attempts: reviews, summaries, scans, chat and context generation.
+    Unknown usage counts its reservation, so a warning errs toward appearing early.
+    """
+    if not account_ids:
+        return {}
+    tokens = case(
+        (AnalysisAttempt.usage_state == "known", AnalysisAttempt.usage_tokens),
+        (AnalysisAttempt.usage_state.in_(("unknown", "unknown_acknowledged")), AnalysisAttempt.reserved_tokens),
+        else_=0,
+    )
+    rows = db.execute(
+        select(Installation.account_id, func.coalesce(func.sum(tokens), 0))
+        .select_from(AnalysisAttempt)
+        .join(AnalysisTask, AnalysisTask.id == AnalysisAttempt.task_id)
+        .join(AnalysisPlan, AnalysisPlan.id == AnalysisTask.plan_id)
+        .join(Repository, Repository.id == AnalysisPlan.repository_id)
+        .join(Installation, Installation.id == Repository.installation_id)
+        .where(Installation.account_id.in_(account_ids), AnalysisAttempt.started_at >= start)
+        .group_by(Installation.account_id)
+    ).all()
+    return {account: int(total) for account, total in rows}
+
+
+def record_budget_alerts(db, at):
+    """Record one warning per account, month and crossed threshold. Runs are never stopped."""
+    start = month_start(at)
+    rows = db.scalars(select(OrganizationSettings).where(OrganizationSettings.monthly_token_cap.is_not(None))).all()
+    usage = monthly_usage(db, [row.account_id for row in rows], start)
+    recorded = 0
+    for row in rows:
+        used = usage.get(row.account_id, 0)
+        for threshold in BUDGET_THRESHOLDS:
+            if used * 100 >= row.monthly_token_cap * threshold:
+                result = db.execute(insert(OrganizationUsageAlert).values(
+                    id=uid(), account_id=row.account_id, month=start.date(), threshold=threshold,
+                    tokens=used, token_cap=row.monthly_token_cap,
+                ).on_conflict_do_nothing(index_elements=["account_id", "month", "threshold"])
+                    .returning(OrganizationUsageAlert.id))
+                recorded += result.first() is not None
+    return recorded

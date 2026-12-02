@@ -9733,6 +9733,13 @@ function applyRuleChange(rules: Schema["StoredReviewRule"][], change: Schema["Re
     ? { ...change.rule, rule_id: rule.rule_id, created_at: rule.created_at, updated_at: time } : rule);
 }
 
+const organizationDefaults: Schema["OrganizationSettingsOut"] = {
+  account: "acme", connection_id: null, updated_at: null,
+  review: { model: "", automatic: true, include_bot_prs: false, auto_resolve: false, effort: "medium", review_sensitivity: "balanced", language: "English" },
+  scan: { effort: "high", concurrency: 4, exclusions: "" }, chat: { enabled: true }, context: { exclusions: "", background: "" },
+  monthly_token_cap: null, usage: { month: "2026-10-01", tokens: 8_250_000 },
+};
+
 test("organization custom rules use glob targets and link from repository rules", async ({ page }) => {
   await mock(page);
   const orgRule = { name: "Logging", instructions: "Never log tokens.", glob: "", active: true, rule_id: "1c7f1ad4-0a51-4d53-9b3c-2c4fd8d5a3b1" };
@@ -9785,11 +9792,7 @@ test("organization custom rules use glob targets and link from repository rules"
 
 test("organization settings save templates and apply them after a preview", async ({ page }) => {
   await mock(page);
-  const defaults: Schema["OrganizationSettingsOut"] = {
-    account: "acme", connection_id: null, updated_at: null,
-    review: { model: "", automatic: true, include_bot_prs: false, auto_resolve: false, effort: "medium", review_sensitivity: "balanced", language: "English" },
-    scan: { effort: "high", concurrency: 4, exclusions: "" }, chat: { enabled: true }, context: { exclusions: "", background: "" },
-  };
+  const defaults = organizationDefaults;
   let saved = defaults;
   const puts: Schema["OrganizationSettingsInput"][] = [];
   const applies: Schema["OrganizationApplyInput"][] = [];
@@ -9813,7 +9816,7 @@ test("organization settings save templates and apply them after a preview", asyn
   await expect(page.getByRole("navigation", { name: "Breadcrumb" }).locator('[aria-current="page"]')).toHaveText("Organization settings");
   const form = page.getByRole("form", { name: "Organization settings" });
   await expect(page.getByRole("navigation", { name: "Organization settings sections" }).getByRole("link"))
-    .toHaveText(["Pull request reviews", "Security scans", "Chat", "AI defaults", "Project context"]);
+    .toHaveText(["Pull request reviews", "Security scans", "Chat", "AI defaults", "Project context", "Budget"]);
   await form.getByLabel("Review effort", { exact: true }).click();
   await page.getByRole("option", { name: "high", exact: true }).click();
   await expect(form.getByRole("status")).toHaveText("Unsaved changes");
@@ -9824,7 +9827,7 @@ test("organization settings save templates and apply them after a preview", asyn
   await form.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Organization settings saved.", { exact: true })).toBeVisible();
   expect(puts).toEqual([{ connection_id: "connection", review: { ...defaults.review, effort: "high" },
-    scan: defaults.scan, chat: defaults.chat, context: defaults.context, expected_updated_at: null }]);
+    scan: defaults.scan, chat: defaults.chat, context: defaults.context, monthly_token_cap: null, expected_updated_at: null }]);
 
   await form.getByRole("button", { name: "Apply to existing repositories" }).click();
   const dialog = page.getByRole("dialog", { name: "Apply to existing repositories?" });
@@ -9841,11 +9844,7 @@ test("organization settings save templates and apply them after a preview", asyn
 
 test("organization context saves on the organization page and shows on repository settings", async ({ page }) => {
   await mock(page);
-  let saved: Schema["OrganizationSettingsOut"] = {
-    account: "acme", connection_id: null, updated_at: null,
-    review: { model: "", automatic: true, include_bot_prs: false, auto_resolve: false, effort: "medium", review_sensitivity: "balanced", language: "English" },
-    scan: { effort: "high", concurrency: 4, exclusions: "" }, chat: { enabled: true }, context: { exclusions: "", background: "" },
-  };
+  let saved = organizationDefaults;
   await page.route("**/api/v1/organizations/acme/settings", (route) => {
     if (route.request().method() === "PUT") {
       const body: Schema["OrganizationSettingsInput"] = route.request().postDataJSON();
@@ -9870,6 +9869,29 @@ test("organization context saves on the organization page and shows on repositor
   const note = page.getByRole("note", { name: "Organization context" });
   await expect(note).toContainText("Acme services use FastAPI.");
   await expect(page.getByRole("form", { name: "Repository settings" })).toContainText("Organization exclusions also apply: vendor-src/**, legacy/**");
+  await noOverflow(page);
+});
+
+test("organization budget shows monthly usage and saves an optional cap", async ({ page }) => {
+  await mock(page);
+  let saved = organizationDefaults;
+  await page.route("**/api/v1/organizations/acme/settings", (route) => {
+    if (route.request().method() === "PUT") {
+      const body: Schema["OrganizationSettingsInput"] = route.request().postDataJSON();
+      saved = { ...saved, monthly_token_cap: body.monthly_token_cap ?? null, updated_at: at };
+    }
+    return route.fulfill({ json: saved });
+  });
+  await page.goto("/organizations/acme/settings?tab=budget");
+  const form = page.getByRole("form", { name: "Organization settings" });
+  await expect(form).toContainText("8,250,000 tokens");
+  await expect(form.getByLabel("No cap monthly token cap")).toBeChecked();
+  await form.getByLabel("No cap monthly token cap").uncheck();
+  await form.getByLabel("Monthly token cap", { exact: true }).fill("10000000");
+  await form.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Organization settings saved.", { exact: true })).toBeVisible();
+  expect(saved.monthly_token_cap).toBe(10_000_000);
+  await expect(form).toContainText("8,250,000 of 10,000,000 tokens (82%)");
   await noOverflow(page);
 });
 

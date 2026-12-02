@@ -9,6 +9,7 @@ from cryptography.fernet import InvalidToken
 from fastapi import HTTPException
 from sqlalchemy import (
     JSON,
+    BigInteger,
     String,
     and_,
     case,
@@ -28,12 +29,21 @@ from sqlalchemy.types import UserDefinedType
 from code_mortis.api.dependencies import repo_access
 from code_mortis.core.security import seal, unseal
 from code_mortis.integrations import github
-from code_mortis.models import ActivityReadReceipt, Job, PullRequest, Repository, ReviewRun, SecurityScan
+from code_mortis.models import (
+    ActivityReadReceipt,
+    Installation,
+    Job,
+    OrganizationUsageAlert,
+    PullRequest,
+    Repository,
+    ReviewRun,
+    SecurityScan,
+)
 from code_mortis.schemas.activity import ActivityFeed, ActivityItem, ActivityReadOne
 
 ACTIVE = ("running", "queued", "blocked")
 REPOSITORY_GENERATION = ("context", "repository_summary")
-TERMINAL = ("completed", "done", "partial", "failed", "cancelled", "superseded", "skipped")
+TERMINAL = ("completed", "done", "partial", "failed", "cancelled", "superseded", "skipped", "warning")
 PAGE_SIZE = 50
 RECENT_READ = 5
 STAGES = {
@@ -76,6 +86,8 @@ def access_denied(exc):
 
 
 def target_scope(db, user, target):
+    if target.kind == "budget":
+        return [], []  # Budget warnings are not repository activity; candidates() gates them by role.
     background = target.kind in REPOSITORY_GENERATION
     if background:
         if user.role != "admin":
@@ -189,7 +201,23 @@ def candidates(db, user, as_of, target=None, snapshot=None):
     )).select_from(Job).join(ReviewRun, ReviewRun.id == Job.payload["run_id"].as_string()).join(
         PullRequest,
     ).join(Repository).where(Job.kind == "generate_summary", Repository.id.in_(repo_ids))
-    raw = union_all(review, scan, background, pr_summary).subquery()
+    branches = [review, scan, background, pr_summary]
+    if user.role == "admin" and (target is None or target.kind == "budget"):
+        # Organization budget warnings belong to the workspace, so every administrator sees them.
+        account = select(Installation.account).where(
+            Installation.account_id == OrganizationUsageAlert.account_id,
+        ).order_by(Installation.active.desc(), Installation.id.desc()).limit(1).correlate(OrganizationUsageAlert).scalar_subquery()
+        branches.append(select(
+            literal("budget").label("kind"), OrganizationUsageAlert.id.label("id"), account.label("repository"),
+            cast(literal(None), BigInteger).label("repository_id"), literal("warning").label("status"),
+            OrganizationUsageAlert.created_at.label("started_at"), OrganizationUsageAlert.created_at.label("finished_at"),
+            OrganizationUsageAlert.activity_xid.label("activity_xid"),
+            case((OrganizationUsageAlert.threshold >= 100, "Monthly token budget reached"),
+                 else_="Monthly token budget 80% used").label("title"),
+            literal(None).label("number"), cast(literal(None), JSON).label("stages"), literal(None).label("phase"),
+            literal(None).label("parent"), literal(None).label("mode"),
+        ).where(account.is_not(None)))
+    raw = union_all(*branches).subquery()
     c = raw.c
     unread = and_(
         c.finished_at >= user.activity_started_at,
@@ -238,6 +266,8 @@ def item(row):
         )
     elif row.kind == "scan":
         href = f"/security/scans/{identity}"
+    elif row.kind == "budget":
+        href = f"/organizations/{quote(row.repository, safe='')}/settings?{urlencode({'tab': 'budget'})}"
     else:
         repository = f"/repositories/{row.repository_id}"
         if row.mode in {"summary", "summary_refresh"}:

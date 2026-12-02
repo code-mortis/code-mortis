@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import date, datetime
 from operator import not_
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
@@ -305,12 +305,18 @@ class OrganizationContext(StrictModel):
         return value
 
 
+class OrganizationUsage(StrictModel):
+    month: date
+    tokens: int
+
+
 class OrganizationSettingsInput(StrictModel):
     connection_id: str | None = Field(default=None, min_length=1, max_length=36)
     review: OrganizationReviewDefaults = Field(default_factory=OrganizationReviewDefaults)
     scan: OrganizationScanDefaults = Field(default_factory=OrganizationScanDefaults)
     chat: OrganizationChatDefaults = Field(default_factory=OrganizationChatDefaults)
     context: OrganizationContext = Field(default_factory=OrganizationContext)
+    monthly_token_cap: int | None = Field(default=None, ge=1000, le=1_000_000_000_000, strict=True)
     expected_updated_at: AwareDatetime | None = None
 
 
@@ -321,6 +327,8 @@ class OrganizationSettingsOut(StrictModel):
     scan: OrganizationScanDefaults
     chat: OrganizationChatDefaults
     context: OrganizationContext
+    monthly_token_cap: int | None
+    usage: OrganizationUsage
     updated_at: AwareDatetime | None
 
 

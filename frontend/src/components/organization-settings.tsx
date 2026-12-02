@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import { Navigate, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { FolderGit2, GitPullRequest, Plug, Shield, Sparkles } from "lucide-react";
+import { FolderGit2, Gauge, GitPullRequest, Plug, Shield, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { api, useApi, type Connection, type Schema } from "../api";
 import { ExecutionLimitField, languages, reviewSensitivities } from "../settings";
@@ -16,7 +16,8 @@ import { Switch } from "./ui/switch";
 import { Textarea } from "./ui/textarea";
 
 type Saved = Schema["OrganizationSettingsOut"];
-type Draft = Pick<Saved, "connection_id" | "review" | "scan" | "chat" | "context">;
+const tokenCount = new Intl.NumberFormat();
+type Draft = Pick<Saved, "connection_id" | "review" | "scan" | "chat" | "context" | "monthly_token_cap">;
 type Preview = Schema["OrganizationApplyOut"];
 
 const fieldLabels: Record<string, string> = {
@@ -64,7 +65,7 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
   const cache = useQueryClient();
   const connections = useApi<Connection[]>("/connections");
   const sharedConnections = connections.data?.filter((item) => item.kind === "api") ?? [];
-  const initial: Draft = { connection_id: saved.connection_id ?? null, review: saved.review, scan: saved.scan, chat: saved.chat, context: saved.context };
+  const initial: Draft = { connection_id: saved.connection_id ?? null, review: saved.review, scan: saved.scan, chat: saved.chat, context: saved.context, monthly_token_cap: saved.monthly_token_cap ?? null };
   const [draft, setDraft] = useState<Draft>(initial);
   const [invalid, setInvalid] = useState<ReadonlySet<string>>(() => new Set());
   const [error, setError] = useState<unknown>();
@@ -77,6 +78,7 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
     { value: "chat", label: "Chat", icon: Sparkles },
     { value: "connection", label: "AI defaults", icon: Plug },
     { value: "context", label: "Project context", icon: FolderGit2 },
+    { value: "budget", label: "Budget", icon: Gauge },
   ];
   const section = sections.find(({ value }) => value === params.get("tab"))?.value ?? "reviews";
   const sensitivityIndex = Math.max(0, reviewSensitivities.findIndex((item) => item.value === draft.review.review_sensitivity));
@@ -290,6 +292,26 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
               }} />}
           </Field>
           <p className="text-xs text-muted-foreground">Changing exclusions schedules a fresh code graph index for repositories that use one.</p>
+        </section>
+
+        <section hidden={section !== "budget"} data-settings-section="budget" aria-labelledby={`${id}-budget`} className="space-y-6">
+          <div>
+            <h2 id={`${id}-budget`} className="text-xl font-semibold tracking-tight">Budget</h2>
+            <p className="mt-1 text-sm text-muted-foreground">Warn administrators when this organization uses most of its monthly tokens. Reviews, scans and chat keep running.</p>
+          </div>
+          <div className={listPanel}>
+            <div className="space-y-2 p-5">
+              <p className="text-sm font-medium">Used this month</p>
+              <p className="text-2xl font-semibold tabular-nums">{tokenCount.format(saved.usage.tokens)}{saved.monthly_token_cap
+                ? <span className="text-sm font-normal text-muted-foreground"> of {tokenCount.format(saved.monthly_token_cap)} tokens ({Math.floor(saved.usage.tokens * 100 / saved.monthly_token_cap)}%)</span>
+                : <span className="text-sm font-normal text-muted-foreground"> tokens</span>}</p>
+              <p className="text-xs leading-relaxed text-muted-foreground">Counts Mortis engine calls for reviews, summaries, scans, chat and context generation since {new Date(`${saved.usage.month}T00:00:00Z`).toLocaleDateString(undefined, { month: "long", day: "numeric", timeZone: "UTC" })} (UTC). Calls with unknown usage count their reserved tokens.</p>
+            </div>
+            <ExecutionLimitField id={`${id}-token-cap`} label="Monthly token cap"
+              hint="Administrators get an inbox warning at 80% and at 100% of this amount, once each month."
+              min={1000} max={1000000000000} fallback={10000000} unsetLabel="No cap" value={draft.monthly_token_cap ?? null}
+              onChange={(monthly_token_cap) => setDraft((current) => ({ ...current, monthly_token_cap }))} onInvalidDraft={trackInvalid} />
+          </div>
         </section>
 
         <footer className="sticky bottom-0 z-10 mt-8 space-y-3 bg-background py-4">

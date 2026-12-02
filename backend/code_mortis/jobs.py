@@ -74,6 +74,7 @@ celery.conf.update(
         # Dispatch has its own consumer so a sync backlog cannot delay starting other work.
         "dispatch": {"task": "mortis.dispatch", "schedule": 10.0, "options": {"queue": "dispatch"}},
         "reconcile": {"task": "mortis.reconcile", "schedule": 300.0, "options": {"queue": "sync"}},
+        "organization_budgets": {"task": "mortis.organization_budgets", "schedule": 300.0, "options": {"queue": "sync"}},
     },
 )
 
@@ -869,3 +870,9 @@ def schedule_reconciliation():
             enqueue_reconciliation(
                 db, "sync_pr", {"repository_id": pr.repository_id, "number": pr.number, "automatic": False}
             )
+
+
+@celery.task(name="mortis.organization_budgets")
+def check_organization_budgets():
+    with transaction() as db:
+        organizations.record_budget_alerts(db, now())

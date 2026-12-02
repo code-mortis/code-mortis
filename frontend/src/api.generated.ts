@@ -2320,7 +2320,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "review" | "scan" | "context" | "repository_summary" | "pr_summary";
+            kind: "review" | "scan" | "context" | "repository_summary" | "pr_summary" | "budget";
             /** Id */
             id: string;
             /** Repository */
@@ -2382,7 +2382,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "review" | "scan" | "context" | "repository_summary" | "pr_summary";
+            kind: "review" | "scan" | "context" | "repository_summary" | "pr_summary" | "budget";
             /** Id */
             id: string;
             /** Finished At */
@@ -4814,6 +4814,8 @@ export interface components {
             scan?: components["schemas"]["OrganizationScanDefaults"];
             chat?: components["schemas"]["OrganizationChatDefaults"];
             context?: components["schemas"]["OrganizationContext"];
+            /** Monthly Token Cap */
+            monthly_token_cap?: number | null;
             /** Expected Updated At */
             expected_updated_at?: string | null;
         };
@@ -4827,8 +4829,21 @@ export interface components {
             scan: components["schemas"]["OrganizationScanDefaults"];
             chat: components["schemas"]["OrganizationChatDefaults"];
             context: components["schemas"]["OrganizationContext"];
+            /** Monthly Token Cap */
+            monthly_token_cap: number | null;
+            usage: components["schemas"]["OrganizationUsage"];
             /** Updated At */
             updated_at: string | null;
+        };
+        /** OrganizationUsage */
+        OrganizationUsage: {
+            /**
+             * Month
+             * Format: date
+             */
+            month: string;
+            /** Tokens */
+            tokens: number;
         };
         /** OversizedGraphFile */
         OversizedGraphFile: {
