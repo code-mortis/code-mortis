@@ -73,7 +73,7 @@ export function SearchSelect({
         <PopoverAnchor asChild>
           <div ref={anchor} className={cn("w-full min-w-0", className)}>
             <ComboboxInput id={id} aria-label={ariaLabel} aria-describedby={ariaDescribedBy} aria-expanded={open && !disabled} disabled={disabled}
-              placeholder={placeholder} className="w-full bg-card dark:bg-card" showTrigger={false}
+              placeholder={placeholder} className="w-full" showTrigger={false}
               onBlur={() => {
                 commitCustom();
                 if (allowCustom) changeOpen(false);
