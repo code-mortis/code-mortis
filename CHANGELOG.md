@@ -16,7 +16,7 @@ Back up PostgreSQL and `CM_ENCRYPTION_KEY`. Download `compose.yaml` and `manage.
 
 The migrations from v0.1.4 add the repository chat tables and the `chat_settings` column, keep chat off for existing repositories, and mark historical scans complete when only a proposal verdict was inconclusive. To change chat concurrency, set `CM_CHAT_CONCURRENCY` in `.env` so the worker and the dispatcher use the same value.
 
-For Coolify, set the image anchor in `compose.coolify.yaml` to `codemortis/code-mortis:0.1.5` after publication and redeploy the existing resource. The Coolify overlay already includes the `chat-worker` service and its health check. [Coolify deployment instructions](https://github.com/code-mortis/code-mortis#deploy-with-coolify)
+For Coolify, `compose.coolify.yaml` selects `codemortis/code-mortis:0.1.5`. Redeploy the existing resource after the image is published. The Coolify overlay already includes the `chat-worker` service and its health check. [Coolify deployment instructions](https://github.com/code-mortis/code-mortis#deploy-with-coolify)
 
 ## 0.1.4
 
