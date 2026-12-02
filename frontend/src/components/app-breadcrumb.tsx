@@ -20,7 +20,8 @@ type Crumb ={ label: string; to: string; state?: { inbox: string | null; reposit
 
 export function AppBreadcrumb({ admin }: { admin: boolean }) {
   const { repository } = useWorkspaceNavigation();
-  const sidebar = !!repository || !!useOrganizationSidebar(admin);
+  const organizationSidebar = useOrganizationSidebar(admin);
+  const sidebar = !!repository || !!organizationSidebar;
   const route = useLocation();
   const path = route.pathname.replace(/\/$/, "") || "/";
   const params = new URLSearchParams(route.search);

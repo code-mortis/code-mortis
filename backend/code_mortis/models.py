@@ -629,7 +629,8 @@ class AnalysisAttempt(Base):
     usage_tokens: Mapped[int | None] = mapped_column(BigInteger)
     usage_state: Mapped[str] = mapped_column(String(20), default="reserved")
     provider_request_id: Mapped[str | None] = mapped_column(String(250))
-    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    # Indexed for monthly organization usage (core.organizations.monthly_usage).
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error_code: Mapped[str | None] = mapped_column(String(80))
 

@@ -85,17 +85,21 @@ def test_new_repositories_copy_the_template_and_stay_disabled(remote, client):
 def test_apply_previews_and_overwrites_existing_repositories_with_write_access(organization, client, github_stub, monkeypatch):
     with transaction() as db:
         db.add(Repository(id=23, installation_id=10, full_name="team/locked", enabled=False))
+        db.add(Repository(id=24, installation_id=10, full_name="team/secret", enabled=False))
     updated_at = save(client).json()["updated_at"]
 
     def authorize(db, user, full_name, write=False, **kwargs):
-        if full_name == "team/locked":
+        if full_name == "team/secret":
+            raise github.GitHubError(404, "Not Found")
+        if full_name == "team/locked" and write:
             raise github.GitHubError(403, "This action requires repository write access.")
-        return {"id": 22, "permissions": {"pull": True, "push": True}}
+        return {"id": {"team/project": 22, "team/locked": 23}[full_name], "permissions": {"pull": True, "push": not write or full_name != "team/locked"}}
     monkeypatch.setattr(github, "authorize_repo", authorize)
 
     preview = client.post(f"{SETTINGS}/apply", json={"dry_run": True, "expected_updated_at": updated_at})
     assert preview.status_code == 200, preview.text
     rows = {row["full_name"]: row for row in preview.json()["repositories"]}
+    assert set(rows) == {"team/project", "team/locked"}  # Unreadable repositories stay unnamed.
     assert rows["team/locked"]["skipped_reason"] and rows["team/locked"]["changes"] == []
     changes = {change["field"]: change for change in rows["team/project"]["changes"]}
     assert changes["settings.effort"] == {"field": "settings.effort", "before": "medium", "after": "high"}
@@ -107,7 +111,7 @@ def test_apply_previews_and_overwrites_existing_repositories_with_write_access(o
     assert client.post(f"{SETTINGS}/apply", json={"dry_run": False, "expected_updated_at": None,
                                                   "repository_ids": [22]}).status_code == 409
     applied = client.post(f"{SETTINGS}/apply", json={"dry_run": False, "expected_updated_at": updated_at,
-                                                     "repository_ids": [22, 23]})
+                                                     "repository_ids": [22, 23, 24]})
     assert applied.status_code == 200, applied.text
     assert applied.json()["applied"] is True
     with transaction() as db:
@@ -115,7 +119,7 @@ def test_apply_previews_and_overwrites_existing_repositories_with_write_access(o
         assert repo.enabled and repo.settings["effort"] == "high" and repo.settings["model"] == "gpt-template"
         assert repo.settings["timeout_seconds"] == 900  # Fields outside the template keep their values.
         assert repo.scan_settings["exclusions"] == "fixtures/**" and repo.chat_settings["enabled"] is False
-        assert db.get(Repository, 23).settings == {}
+        assert db.get(Repository, 23).settings == {} and db.get(Repository, 24).settings == {}
 
 
 def test_apply_refuses_to_leave_an_enabled_repository_without_a_model(organization, client, github_stub):

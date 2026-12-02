@@ -147,6 +147,11 @@ def test_preview_matches_engine_assignment_at_default_branch(seed, client, monke
     large = client.post(f"{RULES}/preview", json={"path": "main.py", "rules": [rule("Long", "a" * 1000)]})
     assert large.status_code == 200, large.text
     assert large.json()["rule_size_exceeds_limit"]
+    with transaction() as db:
+        db.get(Repository, 22).organization_context = {"exclusions": "main.py"}
+    excluded = client.post(f"{RULES}/preview", json={"path": "main.py", "rules": []})
+    assert excluded.status_code == 200, excluded.text
+    assert not excluded.json()["reviewable"]  # Organization exclusions apply to previews as they do to runs.
 
 
 def test_review_rules_preserve_legacy_only_semantics(repository):

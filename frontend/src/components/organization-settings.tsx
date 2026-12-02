@@ -1,9 +1,9 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Navigate, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { FolderGit2, Gauge, GitPullRequest, Plug, Shield, Sparkles } from "lucide-react";
 import { toast } from "sonner";
-import { api, useApi, type Connection, type Schema } from "../api";
+import { api, ApiError, useApi, type Connection, type Schema } from "../api";
 import { ExecutionLimitField, languages, reviewSensitivities } from "../settings";
 import { ErrorNotice, Field, Loading, PageTitle } from "./common";
 import { ModelPicker } from "./model-picker";
@@ -35,6 +35,11 @@ const fieldLabels: Record<string, string> = {
   "chat_settings.enabled": "Repository chat",
 };
 
+function toDraft(saved: Saved): Draft {
+  return { connection_id: saved.connection_id ?? null, review: saved.review, scan: saved.scan, chat: saved.chat,
+    context: saved.context, monthly_token_cap: saved.monthly_token_cap ?? null };
+}
+
 function SwitchRow({ id, label, hint, checked, onChange }: {
   id: string; label: string; hint: string; checked: boolean; onChange: (value: boolean) => void;
 }) {
@@ -55,7 +60,7 @@ export function OrganizationSettings({ admin }: { admin: boolean }) {
   if (saved.isPending) return <Loading />;
   if (saved.error) return <div className="space-y-3"><ErrorNotice error={saved.error} />
     <Button variant="outline" onClick={() => saved.refetch()}>Retry organization settings</Button></div>;
-  return <OrganizationSettingsForm key={`${owner.toLowerCase()}:${saved.data.updated_at ?? ""}`} endpoint={endpoint} saved={saved.data} />;
+  return <OrganizationSettingsForm key={owner.toLowerCase()} endpoint={endpoint} saved={saved.data} />;
 }
 
 function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved: Saved }) {
@@ -65,12 +70,24 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
   const cache = useQueryClient();
   const connections = useApi<Connection[]>("/connections");
   const sharedConnections = connections.data?.filter((item) => item.kind === "api") ?? [];
-  const initial: Draft = { connection_id: saved.connection_id ?? null, review: saved.review, scan: saved.scan, chat: saved.chat, context: saved.context, monthly_token_cap: saved.monthly_token_cap ?? null };
+  // The baseline is the version this draft started from; saves send its updated_at as the concurrency fence.
+  const [baseline, setBaseline] = useState(saved);
+  const initial = toDraft(baseline);
   const [draft, setDraft] = useState<Draft>(initial);
+  const [conflict, setConflict] = useState(false);
   const [invalid, setInvalid] = useState<ReadonlySet<string>>(() => new Set());
   const [error, setError] = useState<unknown>();
   const [preview, setPreview] = useState<Preview | null>(null);
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial) || invalid.size > 0;
+  function adopt(next: Saved) {
+    setBaseline(next);
+    setDraft(toDraft(next));
+    setConflict(false);
+  }
+  useEffect(() => {
+    // A newer saved version replaces a clean form; a dirty draft is kept until the next save reports the conflict.
+    if (saved.updated_at !== baseline.updated_at && !dirty) adopt(saved);
+  }, [saved, baseline.updated_at, dirty]);
   const selectedConnection = sharedConnections.find((item) => item.id === draft.connection_id);
   const sections = [
     { value: "reviews", label: "Pull request reviews", icon: GitPullRequest },
@@ -85,12 +102,19 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
   const sensitivity = reviewSensitivities[sensitivityIndex];
 
   const save = useMutation({
-    mutationFn: () => api<Saved>(endpoint, "PUT", { ...draft, expected_updated_at: saved.updated_at ?? null }),
+    mutationFn: () => api<Saved>(endpoint, "PUT", { ...draft, expected_updated_at: baseline.updated_at ?? null }),
     onSuccess: (next) => {
       cache.setQueryData([endpoint], next);
+      adopt(next);
       toast.success("Organization settings saved.");
     },
-    onError: setError,
+    onError: (failure) => {
+      setError(failure);
+      if (failure instanceof ApiError && failure.status === 409) {
+        setConflict(true);
+        void cache.invalidateQueries({ queryKey: [endpoint], exact: true });
+      }
+    },
   });
   const apply = useMutation({
     mutationFn: (body: Schema["OrganizationApplyInput"]) => api<Preview>(`${endpoint}/apply`, "POST", body),
@@ -122,7 +146,7 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
   async function openPreview() {
     setError(undefined);
     try {
-      setPreview(await apply.mutateAsync({ dry_run: true, expected_updated_at: saved.updated_at ?? null }));
+      setPreview(await apply.mutateAsync({ dry_run: true, expected_updated_at: baseline.updated_at ?? null }));
     } catch (failure) {
       setError(failure);
     }
@@ -319,6 +343,9 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
             className="max-h-[25dvh] space-y-3 overflow-y-auto rounded-md">
             <ErrorNotice error={connections.error} />
             <ErrorNotice error={error} />
+            {conflict && <Button type="button" variant="outline" onClick={() => { setError(undefined); adopt(saved); }}>
+              Discard my changes and load the latest settings
+            </Button>}
           </div>}
           <div className="flex flex-wrap items-center justify-end gap-2">
             <p role="status" className="mr-auto text-sm text-muted-foreground empty:sr-only">{dirty ? "Unsaved changes" : ""}</p>
@@ -355,7 +382,7 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
           <DialogClose asChild><Button type="button" variant="outline" disabled={apply.isPending}>Cancel</Button></DialogClose>
           {changed.length > 0 && <Button type="button" disabled={apply.isPending} onClick={async () => {
             try {
-              await apply.mutateAsync({ dry_run: false, expected_updated_at: saved.updated_at ?? null, repository_ids: changed.map((repo) => repo.id) });
+              await apply.mutateAsync({ dry_run: false, expected_updated_at: baseline.updated_at ?? null, repository_ids: changed.map((repo) => repo.id) });
               setPreview(null);
               await cache.invalidateQueries({ queryKey: ["/repositories"], exact: true });
               toast.success(changed.length === 1 ? "Settings applied to 1 repository." : `Settings applied to ${changed.length} repositories.`);

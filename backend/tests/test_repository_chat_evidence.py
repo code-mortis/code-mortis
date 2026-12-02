@@ -128,6 +128,8 @@ def test_evidence_keeps_saved_revisions_outcomes_and_current_status_separate(see
         repo.settings = {**repo.settings, "exclusions": "excluded.py", "project_summary": "Repository description.",
                          "background": "Configure the dispatcher. Never repeat provider-secret."}
         repo.scan_settings = {"exclusions": "scan_skip.yaml"}
+        # A long organization context has its own limit and cannot crowd out the repository's context.
+        repo.organization_context = {"background": "Organization conventions. " * 200}
         db.add_all([
             ReviewRun(id="old-run", pr_id="pr", trigger="manual", dedup_key="old",
                       base_sha="b" * 40, head_sha="a" * 40, config={}, status="completed"),
@@ -195,6 +197,9 @@ def test_evidence_keeps_saved_revisions_outcomes_and_current_status_separate(see
     assert count["open_or_accepted_risk_scan_findings"]["by_severity"] == {"medium": 1, "low": 1}
     context = next(item for item in items.values() if item["label"] == "Configured project context")
     assert context["project_summary"] == "Repository description." and "revision" not in context
+    assert context["background"].startswith("Configure the dispatcher.")
+    assert context["organization_background"].startswith("Organization conventions.")
+    assert len(context["organization_background"].encode()) <= 1400
     review_coverage = next(item["coverage"] for item in items.values() if item.get("record_id") == "new-run")
     assert (review_coverage["status"], review_coverage["selected"]) == ("incomplete", 1)
     assert review_coverage[file_result] == 1

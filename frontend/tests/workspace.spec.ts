@@ -9826,6 +9826,9 @@ test("organization settings save templates and apply them after a preview", asyn
   await page.getByRole("option", { name: "Team reviews", exact: true }).click();
   await form.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Organization settings saved.", { exact: true })).toBeVisible();
+  // On phones the toast covers the footer; it closes once the pointer leaves it.
+  await page.mouse.move(0, 0);
+  await expect(page.locator("[data-sonner-toast]")).toHaveCount(0, { timeout: 10_000 });
   expect(puts).toEqual([{ connection_id: "connection", review: { ...defaults.review, effort: "high" },
     scan: defaults.scan, chat: defaults.chat, context: defaults.context, monthly_token_cap: null, expected_updated_at: null }]);
 
@@ -9893,6 +9896,44 @@ test("organization budget shows monthly usage and saves an optional cap", async 
   expect(saved.monthly_token_cap).toBe(10_000_000);
   await expect(form).toContainText("8,250,000 of 10,000,000 tokens (82%)");
   await noOverflow(page);
+});
+
+test("organization settings keep a draft on conflict and keep the form after saving", async ({ page }) => {
+  await mock(page);
+  let saved = organizationDefaults;
+  let conflict = true;
+  await page.route("**/api/v1/organizations/acme/settings", (route) => {
+    if (route.request().method() === "PUT") {
+      if (conflict) {
+        conflict = false;
+        saved = { ...saved, review: { ...saved.review, language: "German" }, updated_at: "2026-10-05T14:00:00Z" };
+        return route.fulfill({ status: 409, json: { detail: "Organization settings changed while you were editing. Reload settings and try again." } });
+      }
+      const body: Schema["OrganizationSettingsInput"] = route.request().postDataJSON();
+      expect(body.expected_updated_at).toBe("2026-10-05T14:00:00Z");
+      saved = { ...saved, review: body.review!, updated_at: "2026-10-05T15:00:00Z" };
+    }
+    return route.fulfill({ json: saved });
+  });
+  await page.goto("/organizations/acme/settings");
+  const form = page.getByRole("form", { name: "Organization settings" });
+  await form.getByLabel("Include bot pull requests", { exact: true }).click();
+  const save = form.getByRole("button", { name: "Save", exact: true });
+  await save.click();
+  const errors = page.getByRole("region", { name: "Settings errors" });
+  await expect(errors).toContainText("changed while you were editing");
+  await expect(form.getByLabel("Include bot pull requests", { exact: true })).toBeChecked();
+  await expect(form.getByRole("status")).toHaveText("Unsaved changes");
+  await errors.getByRole("button", { name: "Discard my changes and load the latest settings" }).click();
+  await expect(form.getByLabel("Include bot pull requests", { exact: true })).not.toBeChecked();
+  await expect(form.getByLabel("Review language", { exact: true })).toHaveValue("German");
+  await form.getByLabel("Include bot pull requests", { exact: true }).click();
+  const formElement = await form.elementHandle();
+  await save.click();
+  await expect(page.getByText("Organization settings saved.", { exact: true })).toBeVisible();
+  // Saving keeps the same form, so the selected section and keyboard context survive.
+  expect(await formElement!.evaluate((element) => element.isConnected)).toBe(true);
+  await expect(form.getByRole("status")).toHaveText("");
 });
 
 test("organization custom rules stay hidden from members", async ({ page }) => {

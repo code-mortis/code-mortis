@@ -11,6 +11,7 @@ from code_mortis.core.db import now, transaction
 from code_mortis.core.security import digest
 from code_mortis.main import app
 from code_mortis.models import (
+    ActivityReadReceipt,
     AnalysisAttempt,
     AnalysisPlan,
     AnalysisTask,
@@ -125,3 +126,6 @@ def test_budget_warnings_reach_administrators_in_the_inbox(organization, client,
         member.headers["x-csrf-token"] = "reader"
         assert all(row["kind"] != "budget" for row in member.get("/api/v1/activity").json()["updates"])
         assert member.post("/api/v1/activity/read", json={"mode": "one", "kind": "budget", "id": first["id"]}).status_code == 204
+    with transaction() as db:
+        readers = db.scalars(select(ActivityReadReceipt.user_id).where(ActivityReadReceipt.kind == "budget")).all()
+        assert readers == [7]

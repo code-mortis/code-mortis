@@ -7,7 +7,7 @@ from code_mortis.api.dependencies import DB, SESSION_ADMIN
 from code_mortis.core import organizations
 from code_mortis.core.db import now, uid
 from code_mortis.integrations import github
-from code_mortis.models import Connection, CustomReviewRule, OrganizationSettings
+from code_mortis.models import Connection, CustomReviewRule, Installation, OrganizationSettings
 from code_mortis.reviews import rules
 from code_mortis.schemas.common import (
     REVIEW_RULE_LIMIT,
@@ -117,18 +117,26 @@ def update_organization_settings(owner: Owner, body: OrganizationSettingsInput, 
 
 @router.post("/organizations/{owner}/settings/apply", response_model=OrganizationApplyOut)
 def apply_organization_settings(owner: Owner, body: OrganizationApplyInput, db: DB, user: SESSION_ADMIN):
-    installation = organizations.find(db, owner, lock=not body.dry_run)
-    row = db.get(OrganizationSettings, installation.account_id)
-    if row is None or row.updated_at != body.expected_updated_at:
-        raise HTTPException(409, "Organization settings changed. Reload settings and try again.")
+    installation = organizations.find(db, owner)
+    _current_template(db, installation, body)
     requested = set(body.repository_ids or ())
+    candidates = [repo for repo in organizations.account_repositories(db, installation.account_id)
+                  if body.dry_run or repo.id in requested]
+    # GitHub checks run before any lock, so slow or throttled GitHub calls never block repository sync.
+    access = {repo.id: _repository_access(db, user, repo) for repo in candidates}
+    if not body.dry_run:
+        installation = organizations.find(db, owner, lock=True)
+    row = _current_template(db, installation, body)
     results = []
-    for repo in organizations.account_repositories(db, installation.account_id):
-        if not body.dry_run and repo.id not in requested:
-            continue
-        if not body.dry_run:
+    for repo in candidates:
+        if access[repo.id] == "hidden":
+            continue  # Repositories the administrator cannot read on GitHub stay unnamed.
+        skipped = None if access[repo.id] == "write" else "You need write access to this repository on GitHub."
+        if not body.dry_run and not skipped:
             db.refresh(repo, with_for_update=True)
-        skipped = _write_access_problem(db, user, repo)
+            moved = db.get(Installation, repo.installation_id)
+            if not repo.active or moved is None or moved.account_id != installation.account_id:
+                continue
         changes = [] if skipped else organizations.template_changes(db, row, repo)
         if not skipped and not body.dry_run and changes:
             _check_enabled_repository(db, row, repo, changes)
@@ -145,17 +153,28 @@ def apply_organization_settings(owner: Owner, body: OrganizationApplyInput, db: 
     return OrganizationApplyOut(repositories=results, applied=not body.dry_run)
 
 
-def _write_access_problem(db, user, repo):
-    """Changing repository settings needs the same GitHub write access as the repository settings page."""
+def _current_template(db, installation, body):
+    row = db.get(OrganizationSettings, installation.account_id)
+    if row is None or row.updated_at != body.expected_updated_at:
+        raise HTTPException(409, "Organization settings changed. Reload settings and try again.")
+    return row
+
+
+def _repository_access(db, user, repo):
+    """Return "write", "read" or "hidden"; settings changes need the same write access as the settings page."""
     try:
         remote = github.authorize_repo(db, user, repo.full_name, write=True)
     except github.GitHubError as exc:
-        if exc.status in {403, 404} and not exc.retry_after:
-            return "You need write access to this repository on GitHub."
-        raise
-    if type(remote.get("id")) is not int or remote["id"] != repo.id:
-        return "The GitHub repository identity changed."
-    return None
+        if exc.status not in {403, 404} or exc.retry_after:
+            raise
+        try:
+            remote = github.authorize_repo(db, user, repo.full_name)
+        except github.GitHubError as denied:
+            if denied.status not in {403, 404} or denied.retry_after:
+                raise
+            return "hidden"
+        return "read" if type(remote.get("id")) is int and remote["id"] == repo.id else "hidden"
+    return "write" if type(remote.get("id")) is int and remote["id"] == repo.id else "hidden"
 
 
 def _check_enabled_repository(db, row, repo, changes):
