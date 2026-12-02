@@ -5,6 +5,7 @@ import type { Schema } from "../api";
 import { analyticsCompactNumber, analyticsLabel, analyticsNumber } from "../lib/analytics";
 import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent, type ChartConfig } from "./ui/chart";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
+import { panel } from "./page-header";
 
 const series = {
   runs: { label: "Review runs", color: "var(--chart-1)" },
@@ -25,7 +26,7 @@ export function AnalyticsNumber({ value }: { value: number | null | undefined })
 }
 
 export function AnalyticsPanel({ title, description, children, className }: { title: string; description?: ReactNode; children: ReactNode; className?: string }) {
-  return <section aria-label={title} className={cn("min-w-0 rounded-lg border bg-card p-4 sm:p-5", className)}>
+  return <section aria-label={title} className={cn(panel, "min-w-0 rounded-xl p-4 sm:p-5", className)}>
     <h2 className="text-base leading-snug font-semibold">{title}</h2>
     {description && <p className="mt-1 max-w-[75ch] text-xs leading-relaxed text-muted-foreground">{description}</p>}
     <div className="mt-3.5">{children}</div>

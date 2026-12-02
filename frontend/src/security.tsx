@@ -17,7 +17,7 @@ import { findingOrderings, normalizeOrdering, snapshotOrderings } from "./lib/or
 import { Pagination } from "./components/pagination";
 import { FindingCard, FindingCategory } from "./components/finding-card";
 import { SearchSelect } from "./components/search-select";
-import { cellAction, contextCode, inlineLink, PageActions, StatusCell, StatusStrip, toolbarAction } from "./components/page-header";
+import { cellAction, contextCode, inlineLink, listPanel, PageActions, panel, StatusCell, StatusStrip, toolbarAction } from "./components/page-header";
 import { SecurityGrade, SecurityGradeBadge, securityFreshness, securityStates } from "./components/security-grade";
 import { StageCard } from "./components/stage-card";
 import { Button } from "./components/ui/button";
@@ -50,7 +50,7 @@ const object = (value: unknown): Record<string, unknown> => value && typeof valu
 const entries = (value: unknown): Record<string, unknown>[] => Array.isArray(value) ? value.map(object) : [];
 const count = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value.toLocaleString() : "Unknown";
 const metadataLink = "rounded-sm no-underline outline-offset-2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring";
-const disclosure = "group rounded-lg border bg-card p-4 sm:p-5";
+const disclosure = `group ${panel} rounded-xl p-4 sm:p-5`;
 const disclosureSummary = "flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 text-sm font-medium outline-offset-4 focus-visible:outline-2 focus-visible:outline-ring sm:min-h-8 [&::-webkit-details-marker]:hidden";
 const stageDescriptions: Record<string, [string, string]> = {
   snapshot: ["Snapshot", "Prepare regular repository files from the saved commit without executing repository code."],
@@ -179,7 +179,7 @@ export function SecurityOverview({ user }: { user: User }) {
           { key: "status", label: "Repository security status", values: params.getAll("status"), choices: Object.entries(securityStates).map(([value, name]) => ({ value, name, count: data?.status_counts?.[value] ?? 0 })) },
         ]} ordering={{ value: ordering, defaultValue: "-updated_at", options: orderings, onChange: (value) => change("ordering", value) }} /></div>
       {query.isPending ? <Loading /> : !rows.length && !query.error ? <Empty title={data?.registered_total ? "No matching repositories" : "No repositories available"}>{data?.registered_total ? "Change the search or filters to see other repositories." : "Connect a repository through GitHub settings to start scanning."}</Empty> :
-        <div className="overflow-hidden rounded-lg border bg-card">
+        <div className={listPanel}>
           <div aria-hidden="true" data-slot="security-repository-heading" className="inbox-row-grid hidden border-b bg-muted/30 px-5 py-3 text-xs font-medium text-muted-foreground md:grid"><span>Repository</span><span>Scan status</span><span>Open findings</span><span>Latest scan</span><span /></div>
           {rows.map(({ repository: repo, summary }) => {
             const Visibility = repo.private ? LockKeyhole : Globe;
@@ -486,9 +486,9 @@ function Findings({ repositoryId, scanId, state }: { repositoryId: number; scanI
     {query.error && <div className="mb-4 space-y-2"><ErrorNotice error={query.error} />{!denied && <Button variant="outline" size="sm" onClick={() => query.refetch()}>Retry findings</Button>}</div>}
     {query.isPending ? <Loading /> : !denied && (total ? <section aria-label={scanId ? "Findings recorded in this scan" : "Repository findings"} aria-busy={query.isPlaceholderData}>
       {groups.filter((group) => group.total > 0).map((group) => <section key={group.state} aria-label={`${label(group.state)} findings`}>
-        <div className="flex flex-col divide-y overflow-hidden rounded-lg border bg-card">
+        <div className={`${listPanel} flex flex-col`}>
           {group.items.map((finding) => <FindingCard key={finding.id} evidence={{ path: finding.path, content: finding.title, severity: finding.severity, category: finding.kind }}
-            state={<SecurityStatus value={finding.state} />} onClick={() => change("finding", finding.id)} />)}
+            onClick={() => change("finding", finding.id)} />)}
           <Pagination {...pagination(group)} label={`${group.state} findings`} />
         </div>
       </section>)}
@@ -670,7 +670,7 @@ function SecurityAssessments({ scan, summary, onOpen }: {
       ]}>
       {data && <span role="status" className="sr-only">{data.total} of {data.registered_total} assessments</span>}
     </FilterBar>
-    <section aria-label="Security assessments" className={items.length ? "flex flex-col divide-y overflow-hidden rounded-lg border bg-card" : undefined}>
+    <section aria-label="Security assessments" className={items.length ? `${listPanel} flex flex-col` : undefined}>
       {!data && query.isPending ? <Loading /> : items.length ? items.map((item) => <FindingCard key={item.id}
         evidence={{ ...item.proposal, content: item.proposal.title }} state={<AssessmentBadge item={item} inCard />}
         onClick={(event) => onOpen(item.id, event.currentTarget)} />) : !query.error && <Empty title={data?.registered_total ? "No assessments match these filters" : "No candidates to assess"}>

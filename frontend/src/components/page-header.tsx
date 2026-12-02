@@ -5,6 +5,8 @@ import { Globe, LockKeyhole, type LucideIcon } from "lucide-react";
 // a status strip and soft panels.
 // --panel names the surface so content drawn on it (calendar cells, sticky labels) can match it.
 export const panel = "rounded-2xl bg-(--panel) [--panel:color-mix(in_oklab,var(--muted)_70%,var(--background))] dark:[--panel:color-mix(in_oklab,var(--muted)_50%,var(--background))]";
+// A list or form section drawn on the soft panel, rows split by soft rules.
+export const listPanel = `${panel} divide-y divide-border/70 overflow-hidden rounded-xl`;
 export const contextCode = "min-w-0 shrink px-1.5 py-0 font-normal wrap-anywhere whitespace-normal";
 // Labelled page action on the title row.
 export const toolbarAction = "ml-1 pointer-coarse:h-11";

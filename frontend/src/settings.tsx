@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { ArrowUpRight, Bot, Check, Copy, FolderGit2, GitPullRequest, Github, KeyRound, Sparkles, MoreHorizontal, Network, Palette, Plug, Plus, Shield, Users } from "lucide-react";
+import { ArrowUpRight, Bot, Check, ChevronRight, Copy, FolderGit2, GitPullRequest, Github, KeyRound, Sparkles, MoreHorizontal, Network, Palette, Plug, Plus, Shield, Users } from "lucide-react";
 import {
   api,
   useAction,
@@ -30,6 +30,7 @@ import { Textarea } from "./components/ui/textarea";
 import { Switch } from "./components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./components/ui/tabs";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./components/ui/dropdown-menu";
+import { inlineLink, listPanel } from "./components/page-header";
 import {
   Dialog,
   DialogContent,
@@ -440,16 +441,16 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
             <div>
               <h2 id={`${id}-reviews`} className="text-xl font-semibold tracking-tight">Pull request reviews</h2>
               <p className="mt-1 text-sm text-muted-foreground">Configure when reviews run, what they report, and their execution limits.</p>
-              <a href={`#${id}-review-limits`} className="mt-2 inline-block rounded-sm text-sm underline underline-offset-4"
+              <a href={`#${id}-review-limits`} className={`${inlineLink} mt-2 text-sm`}
                 onClick={(event) => {
                   event.preventDefault();
                   reviewLimits.current?.focus({ preventScroll: true });
                   reviewLimits.current?.scrollIntoView();
-                }}>Jump to run limits</a>
+                }}>Jump to run limits<ChevronRight aria-hidden="true" className="size-3.5" /></a>
             </div>
             <section aria-labelledby={`${id}-review-triggers`} className="space-y-3">
               <h3 id={`${id}-review-triggers`} className="text-base font-semibold">When reviews run</h3>
-              <div className="divide-y rounded-lg border bg-card">
+              <div className={listPanel}>
                 <div className="flex items-start justify-between gap-4 p-5">
                   <div className="space-y-2">
                     <label htmlFor={`${id}-enabled`} className="text-sm font-medium">Enable pull request reviews</label>
@@ -482,7 +483,7 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
             </section>
             <section aria-labelledby={`${id}-review-behavior`} className="space-y-3">
               <h3 id={`${id}-review-behavior`} className="text-base font-semibold">Review behavior</h3>
-              <div className="divide-y rounded-lg border bg-card">
+              <div className={listPanel}>
                 <div className="space-y-2 p-5">
                   <label htmlFor={`${id}-sensitivity`} className="text-sm font-medium">Finding sensitivity</label>
                   <input
@@ -535,7 +536,7 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
             </section>
             <section aria-labelledby={`${id}-review-output`} className="space-y-3">
               <h3 id={`${id}-review-output`} className="text-base font-semibold">GitHub output</h3>
-              <div className="divide-y rounded-lg border bg-card">
+              <div className={listPanel}>
                 <div className="p-5">
                   <Field label="Review language">
                     {(id) => (
@@ -589,7 +590,7 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
               ] as const).map((group) => (
                 <section key={group.key} aria-labelledby={`${id}-${group.key}`} className="space-y-3">
                   <h4 id={`${id}-${group.key}`} className="text-sm font-semibold">{group.title}</h4>
-                  <div className="divide-y rounded-lg border bg-card">
+                  <div className={listPanel}>
                     {group.fields.map(({ key, ...field }) => <ExecutionLimitField key={key} id={`${id}-${key}`}
                       {...field} value={settings[key]} onChange={(value) => change(key, value)} onInvalidDraft={trackInvalidLimitDraft} />)}
                     {group.key === "execution" && <ExecutionLimitField id={`${id}-concurrency`} label="Parallel review tasks"
@@ -608,7 +609,7 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
             </div>
             <section aria-labelledby={`${id}-scan-execution`} className="space-y-3">
               <h3 id={`${id}-scan-execution`} className="text-base font-semibold">Run limits</h3>
-              <div className="divide-y rounded-lg border bg-card">
+              <div className={listPanel}>
                 <ExecutionLimitField id={`${id}-scan-timeout`} label="Scan time limit (seconds)"
                   hint="Time available for the complete scan. Unlimited removes the execution deadline."
                   min={60} max={3600} fallback={900} value={scanSettings.timeout_seconds}
@@ -638,7 +639,7 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
             </section>
             <section aria-labelledby={`${id}-scan-policy`} className="space-y-3">
               <h3 id={`${id}-scan-policy`} className="text-base font-semibold">What scans check</h3>
-              <div className="divide-y rounded-lg border bg-card">
+              <div className={listPanel}>
                 <div className="p-5">
                   <Field label="Scan reasoning effort" hint="Higher effort can take longer and use more tokens.">
                     {(fieldId) => <SearchSelect id={fieldId} required value={scanSettings.effort}
@@ -797,7 +798,7 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
             <section aria-labelledby={`${id}-indexing-limits`} className="space-y-4">
               <h3 id={`${id}-indexing-limits`} className="text-base font-semibold">Indexing limits</h3>
               <p className="text-sm text-muted-foreground">Limits apply to eligible source after mandatory and additional exclusions and language filtering. Unsupported formats retain metadata for coverage and source navigation; their bodies are not parsed.</p>
-              <div className="divide-y rounded-lg border bg-card">
+              <div className={listPanel}>
                 {([
                   { key: "max_files", label: "Maximum indexed files", max: 5000, min: 1, step: 1, hint: "Default: 1,000. Maximum: 5,000 files." },
                   { key: "max_file_bytes", label: "Maximum individual file size (MiB)", max: 4, min: 1 / 1048576, step: 1 / 1048576, hint: "Default: 1 MiB. Maximum: 4 MiB. Larger files are skipped with a warning." },

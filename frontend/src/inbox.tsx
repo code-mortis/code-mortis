@@ -9,6 +9,7 @@ import { useRefreshQueuedReviews } from "./hooks/use-refresh-queued-reviews";
 import { fetchGroupedPages, type GroupedData } from "./lib/grouped-pagination";
 import { Button } from "./components/ui/button";
 import { Pagination } from "./components/pagination";
+import { panel } from "./components/page-header";
 import { groups, normalizeFilters, withoutPages, type Property } from "./lib/inbox-filters";
 
 type InboxData = GroupedData<Schema["InboxOut"]>;
@@ -88,7 +89,7 @@ export function Inbox({ admin }: { admin: boolean }) {
       {!data.registered_total && <>Registered pull requests will appear here. <Link to="/repositories" className="underline">Manage repositories</Link> to connect or sync a repository.</>}
       {!!data.registered_total && <>Try another search or <button className="underline" onClick={() => setParams({ state: "all" })}>view all pull requests</button>.</>}
     </Empty>}
-    {list && list.total > 0 && <section aria-label="Pull requests" aria-busy={query.isPlaceholderData} className="@container/pull-requests overflow-hidden rounded-lg border bg-card">
+    {list && list.total > 0 && <section aria-label="Pull requests" aria-busy={query.isPlaceholderData} className={`${panel} @container/pull-requests overflow-hidden rounded-xl`}>
       <PullRequestListHeading />
       {list.items.map((pr) => <PullRequestRow key={pr.id} id={pr.id} number={pr.number} repositoryId={pr.repository_id} admin={admin} ignored={pr.ignored} title={pr.title} findings={pr.open_findings} timestamp={pr.created_at}
         state={{ inbox: `${location.pathname}${location.search}` }}

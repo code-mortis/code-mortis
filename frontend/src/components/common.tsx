@@ -11,6 +11,7 @@ import { Button } from "./ui/button";
 import { cn } from "@/lib/utils";
 import { Code } from "./code";
 import { engineDiagnostic, errorFeedback } from "../lib/error-feedback";
+import { panel } from "./page-header";
 
 export { Code, CodeComparison } from "./code";
 
@@ -30,7 +31,9 @@ export function StatusGroup({ children }: { children: ReactNode }) {
   return <span data-slot="status-group" className={cn("inline-flex w-fit overflow-hidden border border-border align-middle [&_[data-slot=badge]]:rounded-none [&_[data-slot=badge]]:border-0 [&_a]:rounded-none [&_a:focus-visible]:-outline-offset-2", badgeRadius)}>{children}</span>;
 }
 export function FindingCount({ count }: { count: number }) {
-  return <Badge variant={count ? "destructive" : "outline"} className={count ? undefined : "bg-muted/50 text-muted-foreground"}>{count} unresolved<span className="sr-only"> findings</span></Badge>;
+  // Zero needs no attention, so it stays plain text.
+  if (!count) return <span className="text-xs text-muted-foreground">0<span className="sr-only"> unresolved findings</span></span>;
+  return <Badge variant="destructive">{count} unresolved<span className="sr-only"> findings</span></Badge>;
 }
 export function Status({ value, label, icon, showSpinner = true }: { value: string; label?: string; icon?: ReactNode; showSpinner?: boolean }) {
   // Success badges use the brand color.
@@ -140,7 +143,7 @@ export function Empty({
   className?: string;
 }) {
   return (
-    <div className={cn("rounded-lg border bg-card px-6 py-12 text-center", className)}>
+    <div className={cn(panel, "rounded-xl px-6 py-12 text-center", className)}>
       <h2 className="text-base font-semibold">{title}</h2>
       <div className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">
         {children}

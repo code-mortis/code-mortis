@@ -757,7 +757,7 @@ for (const theme of ["light", "dark"] as const) {
     await expect(cards).toHaveCount(3);
     await expect(cards.first()).toContainText("Dockerfile");
     await expect(cards.first()).toContainText("No HEALTHCHECK defined");
-    await expect(cards.first().locator('[data-slot="badge"]')).toHaveCount(3);
+    await expect(cards.first().locator('[data-slot="badge"]')).toHaveCount(2);
     await expect(report.locator('[data-slot="tooltip-trigger"]')).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Inspect finding", exact: true })).toHaveCount(0);
     await expect(page.getByRole("heading", { name: /^(How to fix it|How to verify the fix)$/ })).toHaveCount(0);
@@ -765,7 +765,7 @@ for (const theme of ["light", "dark"] as const) {
       const before = await cards.first().evaluate((node) => getComputedStyle(node).backgroundColor);
       await cards.first().hover();
       await expect.poll(() => cards.first().evaluate((node) => getComputedStyle(node).backgroundColor)).not.toBe(before);
-      await cards.first().getByText("open", { exact: true }).hover();
+      await cards.first().locator('[data-slot="badge"]').first().hover();
       await expect(page.getByRole("tooltip")).toHaveCount(0);
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -1453,7 +1453,7 @@ test("security grades and scan stages keep their help while finding and scan sta
   await expect(status).toBeVisible();
   const card = page.locator('[data-slot="finding-card"]');
   await expect(card).toBeVisible();
-  await expect(card.locator('[data-slot="badge"]')).toHaveCount(3);
+  await expect(card.locator('[data-slot="badge"]')).toHaveCount(2);
   await expect(page.locator('main [data-slot="tooltip-trigger"]')).toHaveCount(1);
   await expect(page.locator('main [data-slot="badge"][tabindex="0"]')).toHaveCount(0);
   if (info.project.name === "desktop") {
@@ -1903,7 +1903,7 @@ test("scan findings filter new and repeated observations like review runs withou
   await expect(list.locator('[data-slot="finding-card"]')).toHaveCount(10);
   await list.getByRole("button", { name: "Next open findings", exact: true }).click();
   await expect(list.locator('[data-slot="finding-card"]')).toHaveCount(1);
-  await expect(list.getByText("open", { exact: true })).toHaveCount(1);
+  await expect(list.getByText("open", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("status").filter({ hasText: "21 of 24 findings" })).toBeAttached();
   await page.getByRole("button", { name: "Edit Result: Open repeats", exact: true }).click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

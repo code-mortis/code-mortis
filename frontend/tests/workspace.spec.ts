@@ -1239,7 +1239,7 @@ test("repository status line shows successful GitHub checks and the reviewed PR 
   await expect(summary.getByRole("region")).toHaveCount(3);
   await expect(policy.getByRole("heading", { name: "Review policy" }).locator("..")).toContainText("Automatic reviews");
   await expect(policy).toContainText("Every push · Max 40 files");
-  await expect(policy.getByRole("link", { name: "Custom rules", exact: true })).toHaveAttribute("href", "/repositories/22/custom-rules");
+  await expect(policy.getByRole("link")).toHaveCount(0);
   await expect(policy.getByText("Comment language", { exact: true })).toHaveCount(0);
   await expect(check.locator("time")).toHaveAttribute("datetime", checked);
   await expect(check.getByRole("term")).toHaveText("open PRs");
@@ -1445,11 +1445,13 @@ test("pull request lists separate review and PR state and retain row actions", a
     const row = page.locator("[data-pull-row]").filter({ has: titleLink });
     const headings = row.locator("..").locator(":scope > [aria-hidden=true]");
     await expect(headings.getByText("Review", { exact: true })).toHaveCount(1);
-    await expect(headings.getByText("PR state", { exact: true })).toHaveCount(1);
+    // Repository sections already name the PR state, so only the mixed Inbox list shows the column.
+    const inbox = path.startsWith("/?");
+    await expect(headings.getByText("PR state", { exact: true })).toHaveCount(inbox ? 1 : 0);
     if (isMobile) await expect(headings).toBeHidden();
     else await expect(headings).toBeVisible();
     await expect(row.getByText("Completed", { exact: true })).toBeVisible();
-    await expect(row.getByText("merged", { exact: true })).toBeVisible();
+    await expect(row.getByText("merged", { exact: true })).toHaveCount(inbox ? 1 : 0);
     await expect(row.locator("[data-slot=status-group]")).toHaveCount(0);
 
     const spinner = page.getByText("Queued", { exact: true }).locator(".lucide-loader-circle");
@@ -1486,15 +1488,15 @@ test("repository workspace shares inbox filters, groups, and bounded pagination"
   await expect(page).toHaveURL(/\?state=open$/);
   await expect(page.getByRole("button", { name: /Edit PR state/ })).toHaveAccessibleName("Edit PR state: Open");
   await expect(page.getByRole("region", { name: "Open", exact: true }).getByRole("link")).toHaveCount(1);
-  await expect(page.getByRole("link", { name: /Add retry handling/ }).locator("xpath=ancestor::*[@data-pull-row]").getByText("open", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Add retry handling/ }).locator("xpath=ancestor::*[@data-pull-row]").getByText("open", { exact: true })).toHaveCount(0);
   await expect(merged).toHaveCount(0);
   await expect(page.getByRole("link", { name: /Closed proposal/ })).toHaveCount(0);
   await page.getByRole("button", { name: "Remove PR state filter" }).click();
   await expect(page).toHaveURL(/\?state=all$/);
   await expect(count).toHaveText("14 pull requests");
   await expect(merged.getByRole("link")).toHaveCount(10);
-  await expect(merged.getByRole("link").first().locator("xpath=ancestor::*[@data-pull-row]").getByText("merged", { exact: true })).toBeVisible();
-  await expect(page.getByRole("link", { name: /Closed proposal/ }).locator("xpath=ancestor::*[@data-pull-row]").getByText("closed", { exact: true })).toBeVisible();
+  await expect(merged.getByRole("link").first().locator("xpath=ancestor::*[@data-pull-row]").getByText("merged", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /Closed proposal/ }).locator("xpath=ancestor::*[@data-pull-row]").getByText("closed", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("link", { name: /Closed proposal/ }).locator("xpath=ancestor::*[@data-pull-row]").getByText("Draft", { exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: /Closed proposal/ }).locator("xpath=ancestor::*[@data-pull-row]")).toContainText("Fork · manual review");
   await merged.getByRole("button", { name: "Next merged" }).click();
@@ -2939,10 +2941,11 @@ test("repository navigation, filtering, and review workspace", async ({
   for (const card of await page.locator("[data-slot=finding-card]").all()) {
     const gaps = await card.evaluate((element) => {
       const [description, metadata, state] = Array.from(element.children);
-      const d = description.getBoundingClientRect(), m = metadata.getBoundingClientRect(), s = state.getBoundingClientRect();
-      return { metadata: m.top - d.bottom, stateBelow: s.top - m.bottom, stateTop: s.top - d.top };
+      const d = description.getBoundingClientRect(), m = metadata.getBoundingClientRect(), s = state?.getBoundingClientRect();
+      return { metadata: m.top - d.bottom, stateBelow: s && s.top - m.bottom, stateTop: s && s.top - d.top };
     });
     expect(gaps.metadata).toBe(6);
+    if (gaps.stateTop == null) continue;
     if (info.project.name === "desktop") expect(gaps.stateTop).toBe(0);
     else expect(gaps.stateBelow).toBe(6);
   }
@@ -3261,7 +3264,7 @@ test("run resolved tab preserves verification history and a finding's current st
   await page.keyboard.press("Escape");
   await expect(tab).toBeFocused();
   const card = page.getByRole("region", { name: "Findings resolved by this run", exact: true }).getByRole("button");
-  await expect(card).toContainText("Resolved");
+  await expect(card).not.toContainText("Resolved");
   await card.focus();
   await page.keyboard.press("Enter");
   await expect(sheet).toBeVisible();
@@ -3491,7 +3494,7 @@ test("focused finding cards preserve long file locations, state, and keyboard ac
   await expect(card.getByText(directory, { exact: true })).toBeVisible();
   await expect(card.getByText(file, { exact: true }).locator("..")).toHaveText(directory + file);
   await expect(card).toContainText("42–46");
-  await expect(card.getByText("open", { exact: true })).toBeVisible();
+  await expect(card.getByText("open", { exact: true })).toHaveCount(0);
   await expect(card).toContainText("Sync needs attention");
   await expect(card.locator("div, p")).toHaveCount(0);
   await expect(card).not.toContainText("Not observed in latest review");
@@ -3564,7 +3567,7 @@ test("run finding result filters combine with other filters and survive navigati
   await page.goto("/runs/run?assessment_outcome=withheld&outcome=invalid");
   const list = page.getByRole("region", { name: "Findings at this run", exact: true });
   await expect(list.getByRole("button")).toHaveCount(6);
-  await expect(list.getByText("Recorded finding", { exact: true })).toBeVisible();
+  await expect(list.getByText("Recorded finding", { exact: true })).toHaveCount(0);
   await expect(page).toHaveURL((url) => !url.searchParams.has("outcome"));
   await page.getByRole("button", { name: "Filters", exact: true }).click();
   await page.getByRole("menuitem", { name: "Result", exact: true }).click();
@@ -7217,8 +7220,7 @@ test("GitHub installations manage repositories and confirm uninstall", async ({ 
     current = { ...current, operation_status: "queued", job_id: "uninstall", can_connect: false, can_uninstall: false };
     await route.fulfill({ status: 202, json: { job_id: "uninstall" } });
   });
-  await page.goto("/repositories/22");
-  await page.getByRole("main").getByRole("link", { name: "Manage repositories", exact: true }).click();
+  await page.goto("/settings?tab=github");
   const account = page.getByRole("article", { name: "acme", exact: true });
   const connectedAccounts = page.getByRole("region", { name: "Connected installations" }).getByRole("heading", { level: 4 });
   await expect(connectedAccounts).toHaveText(["acme", "beta", "zeta"]);
@@ -8665,7 +8667,7 @@ test("pull detail distinguishes resolved history from unreviewed and incomplete 
   await expect(page.getByRole("button", { name: /^Edit Status:/ })).toHaveCount(0);
   await page.getByRole("button", { name: "View resolved findings", exact: true }).click();
   await expect(page.getByRole("tab", { name: "Resolved 1", exact: true })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("region", { name: "Resolved findings", exact: true })).toContainText("resolved");
+  await expect(page.getByRole("region", { name: "Resolved findings", exact: true }).locator("[data-slot=finding-card]")).toHaveCount(1);
   await expect(page.getByRole("region", { name: "Open findings", exact: true })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Review outcome" })).toContainText("Coverage is incomplete");
   await page.getByLabel("Search resolved findings", { exact: true }).fill("no matches");
@@ -8678,7 +8680,7 @@ test("pull detail distinguishes resolved history from unreviewed and incomplete 
   await expect(page.getByLabel("Search resolved findings", { exact: true })).toBeFocused();
   await page.clock.fastForward(500);
   await page.clock.resume();
-  await expect(page.getByRole("region", { name: "Resolved findings", exact: true })).toContainText("resolved");
+  await expect(page.getByRole("region", { name: "Resolved findings", exact: true }).locator("[data-slot=finding-card]")).toHaveCount(1);
   findings = [];
   await page.reload();
   await expect(page.getByRole("heading", { name: "No resolved findings", exact: true })).toBeVisible();
@@ -9162,9 +9164,9 @@ test("live refresh preserves historical Resolved after current status changes",a
   let reads=0;await page.route("**/api/v1/runs/run/findings?**",r=>{reads++;return r.fallback();});
   await page.goto("/runs/run?tab=resolved");
   const list=page.getByRole("region",{name:"Findings resolved by this run"});
-  await expect(list.getByText("Resolved",{exact:true})).toHaveCount(1);
+  await expect(list.locator("[data-slot=finding-card]")).toHaveCount(1);
   resolved[0].status="open";const before=reads;await ticks(page);
-  expect(reads).toBe(before);await expect(list.getByText("Resolved",{exact:true})).toHaveCount(1);
+  expect(reads).toBe(before);await expect(list.locator("[data-slot=finding-card]")).toHaveCount(1);
   await expect(list.getByText("Currently open",{exact:true})).toHaveCount(0);
 });
 

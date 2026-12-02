@@ -1,6 +1,7 @@
 import { Circle, CircleCheck, CirclePlay, CircleSlash, CircleX, Clock3, TriangleAlert } from "lucide-react";
 import { errorFeedback } from "../lib/error-feedback";
 import { TechnicalDetails } from "./common";
+import { listPanel } from "./page-header";
 
 export type ActivityEvent = {
   id: string;
@@ -12,7 +13,7 @@ export type ActivityEvent = {
 };
 
 export function ActivityTimeline({ events }: { events: ActivityEvent[] }) {
-  return <div className="overflow-hidden rounded-lg border bg-card">
+  return <div className={listPanel}>
     {events.length ? <ol aria-label="Activity events" className="divide-y">{events.map((event) => {
       const Icon = event.status === "completed" ? CircleCheck : event.status === "failed" ? CircleX
         : ["partial", "blocked"].includes(event.status ?? "") ? TriangleAlert

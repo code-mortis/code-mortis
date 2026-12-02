@@ -52,7 +52,7 @@ import { Button } from "./components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./components/ui/dialog";
 import { Badge, badgeRadius } from "./components/ui/badge";
 import { FilterBar } from "./components/filter-bar";
-import { cellAction, contextCode, inlineLink, PageActions, panel, StatusCell, StatusStrip, toolbarAction } from "./components/page-header";
+import { cellAction, contextCode, inlineLink, listPanel, PageActions, panel, StatusCell, StatusStrip, toolbarAction } from "./components/page-header";
 import { FindingChatLink } from "./components/finding-chat-link";
 import { label } from "./lib/inbox-filters";
 import { RepositoryPulls } from "./components/repository-pulls";
@@ -120,7 +120,7 @@ function RunFeedback({ run, repositoryId, admin }: {
         {feedback.nextStep}
       </p>
       <div className="flex flex-wrap gap-3">
-        <Link className="underline underline-offset-4" to={`/runs/${run.id}`} state={{ inbox: inboxReturn, repository: repositoryReturn }}>View run details</Link>
+        <Link className={`${inlineLink} text-sm`} to={`/runs/${run.id}`} state={{ inbox: inboxReturn, repository: repositoryReturn }}>View run details<ChevronRight aria-hidden="true" className="size-3.5" /></Link>
         {feedback.destination === "repository" && admin && (
           <Link className="underline underline-offset-4" to={`/repositories/${repositoryId}/settings?tab=limits`}>Adjust review settings</Link>
         )}
@@ -191,8 +191,7 @@ export function Repositories({ admin, section }: { admin: boolean; section?: "se
         </div>
         <StatusStrip>
           <StatusCell label="Review policy" regionLabel="Review configuration" icon={GitPullRequest}
-            value={!selected.enabled ? "Paused" : selected.settings.automatic ? "Automatic reviews" : "Manual reviews only"}
-            action={admin && <Link className={inlineLink} to={`/repositories/${selected.id}/custom-rules`} state={location.state}>Custom rules<ChevronRight aria-hidden="true" className="size-3.5" /></Link>}>
+            value={!selected.enabled ? "Paused" : selected.settings.automatic ? "Automatic reviews" : "Manual reviews only"}>
             {selected.enabled
               ? <span>{selected.settings.automatic ? "Every push" : "On request only"} · {selected.settings.max_files == null ? "No file limit" : `Max ${selected.settings.max_files} files`}</span>
               : <span>{admin ? "Choose an AI connection in Repository settings to enable them." : "Your administrator can enable them."}</span>}
@@ -231,8 +230,7 @@ export function Repositories({ admin, section }: { admin: boolean; section?: "se
       {admin ? <>Install your GitHub App, then connect the installation in <Link className="underline" to="/settings?tab=github">settings</Link>.</> : "Ask your administrator to connect a repository you can access on GitHub."}
     </Empty>}
     {selected && <RepositoryPulls key={selected.id} repositoryId={selected.id} admin={admin} />}
-    {admin && <div className="mt-6 text-xs text-muted-foreground"><Link className="rounded-sm underline underline-offset-4 hover:text-foreground" to="/settings?tab=github">{available?.length ? "Manage repositories" : "Connect repository"}</Link></div>}
-  </>;
+      </>;
 }
 
 function RunList({ prId }: { prId: string }) {
@@ -250,7 +248,7 @@ function RunList({ prId }: { prId: string }) {
       </Empty>
     );
   return (
-    <div className="divide-y overflow-hidden rounded-2xl border bg-card">
+    <div className={listPanel}>
       <div aria-hidden="true" className="review-row-grid hidden items-center bg-muted/35 px-5 py-2.5 text-xs font-medium text-muted-foreground md:grid">
         <span>Review run</span><span>Review status</span><span>GitHub publication</span><span />
       </div>
@@ -498,13 +496,10 @@ export function PullDetail({ admin }: { admin: boolean }) {
           {sections.map(({ group: status, items, page, total: groupTotal }) => {
             const error = findings.errors[status];
             return <section key={status} aria-label={`${label(status)} findings`}>
-              <div className="flex flex-col divide-y overflow-hidden rounded-2xl border bg-card">
+              <div className={`${listPanel} flex flex-col`}>
                 {items.map((item) => <FindingCard key={item.id} evidence={item}
                   onClick={(event) => { findingTrigger.current = event.currentTarget; setFinding(item.id); }}
-                  state={<span className="flex flex-col items-start gap-1.5">
-                    <Status value={item.status} icon={item.status === "resolved" ? <CircleCheck className="size-3.5" aria-hidden="true" /> : undefined} />
-                    {item.desired_status && <span className="text-xs text-muted-foreground">{item.sync_error ? "Sync needs attention" : "Sync pending"}</span>}
-                  </span>} />)}
+                  state={item.desired_status && <span className="text-xs text-muted-foreground">{item.sync_error ? "Sync needs attention" : "Sync pending"}</span>} />)}
                 <Pagination page={page} pageSize={findings.page_size} total={groupTotal} loading={findingsQuery.isFetching && (findingsQuery.isPlaceholderData || !!error)}
                   error={error ? new Error(error) : null} onRetry={findingsQuery.refetch} label={`${status} findings`}
                   onPageChange={(next) => changePage(status, next)} />
@@ -724,9 +719,9 @@ function RunFindings({ runId, state, running, revision, tick, searchInput, onOpe
       ]} onChange={filters.change}>
       {data && <span role="status" className="sr-only">{data.total} of {data.registered_total} {resolved ? "resolved findings" : "findings"}</span>}
     </FilterBar>
-    <section aria-label={resolved ? "Findings resolved by this run" : "Findings at this run"} className={findings.length ? "flex flex-col divide-y overflow-hidden rounded-lg border bg-card" : undefined}>
+    <section aria-label={resolved ? "Findings resolved by this run" : "Findings at this run"} className={findings.length ? `${listPanel} flex flex-col` : undefined}>
       {!data && query.isPending ? <Loading /> : findings.length ? findings.map((item) => <FindingCard key={item.finding_id} evidence={item.snapshot}
-        state={<Status value={resolved ? "resolved" : "recorded"} label={resolved ? "Resolved" : item.is_new === true ? "New finding" : item.is_new === false ? "Repeated finding" : "Recorded finding"} />}
+        state={!resolved && item.is_new != null && <Status value="recorded" label={item.is_new ? "New finding" : "Repeated finding"} />}
         onClick={(event) => onOpen(item, event.currentTarget)} />) : !query.error && <Empty title={data?.registered_total ? resolved ? "No resolved findings match these filters" : "No findings match these filters" : !resolved && running ? "Review in progress" : resolved ? "No findings resolved by this run" : "No findings recorded in this run"}>
         <p>{data?.registered_total ? "Try another search, severity, or type." : resolved ? "Fixes appear here after verification and GitHub synchronization complete. Findings absent from a review are not automatically resolved." : running ? "Saved findings appear here as the review progresses." : "Check coverage and assessment before treating this as a clean result. Saved evidence and finding history are preserved."}</p>
         {!!data?.registered_total && <Button variant="outline" className="mt-4" onClick={() => { filters.clear(); searchInput.current?.focus(); }}>Clear filters</Button>}
@@ -758,7 +753,7 @@ function AssessmentList({ runId, running, revision, tick, onOpen }: {
       ]} onChange={filters.change}>
       {last && <span role="status" className="sr-only">{last.total} of {last.registered_total} assessments</span>}
     </FilterBar>
-    <div className={candidates.length ? "flex flex-col divide-y overflow-hidden rounded-lg border bg-card" : undefined}>
+    <div className={candidates.length ? `${listPanel} flex flex-col` : undefined}>
       {!last && query.isPending ? <Loading /> : candidates.length ? candidates.map((item) => <FindingCard key={item.id} evidence={item.snapshot}
         state={<CandidateStatus candidate={item} inCard />}
         onClick={(event) => onOpen(item, event.currentTarget)} />) : !query.error && <Empty title={first?.registered_total ? "No assessments match these filters" : "No candidates to assess"}>
