@@ -104,10 +104,13 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
   const sensitivity = reviewSensitivities[sensitivityIndex];
 
   const save = useMutation({
-    mutationFn: () => api<Saved>(endpoint, "PUT", { ...draft, expected_updated_at: baseline.updated_at ?? null }),
-    onSuccess: (next) => {
+    mutationFn: (submitted: Draft) => api<Saved>(endpoint, "PUT", { ...submitted, expected_updated_at: baseline.updated_at ?? null }),
+    onSuccess: (next, submitted) => {
       cache.setQueryData([endpoint], next);
-      adopt(next);
+      setBaseline(next);
+      setConflict(false);
+      // Edits made while the save was in flight stay in the draft and remain unsaved.
+      setDraft((current) => current === submitted ? toDraft(next) : current);
       toast.success("Organization settings saved.");
     },
     onError: (failure) => {
@@ -178,7 +181,7 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
       }} onSubmit={(event) => {
         event.preventDefault();
         setError(undefined);
-        save.mutate();
+        save.mutate(draft);
       }}>
         <Fragment key={fieldsVersion}>
         <section hidden={section !== "reviews"} data-settings-section="reviews" aria-labelledby={`${id}-reviews`} className="space-y-6">

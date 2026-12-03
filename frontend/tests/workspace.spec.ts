@@ -9945,6 +9945,43 @@ test("organization settings keep a draft on conflict and keep the form after sav
   await expect(form.getByRole("status")).toHaveText("");
 });
 
+test("organization settings keep edits made during an in-flight save", async ({ page }) => {
+  await mock(page);
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const puts: Schema["OrganizationSettingsInput"][] = [];
+  let saved = organizationDefaults;
+  await page.route("**/api/v1/organizations/acme/settings", async (route) => {
+    if (route.request().method() === "PUT") {
+      const body: Schema["OrganizationSettingsInput"] = route.request().postDataJSON();
+      puts.push(body);
+      if (puts.length === 1) await pending;
+      saved = { ...saved, review: body.review!, updated_at: `2026-10-05T1${puts.length}:00:00Z` };
+    }
+    return route.fulfill({ json: saved });
+  });
+  await page.goto("/organizations/acme/settings");
+  const form = page.getByRole("form", { name: "Organization settings" });
+  const bots = form.getByLabel("Include bot pull requests", { exact: true });
+  const automatic = form.getByLabel("Automatically review new commits", { exact: true });
+  const save = form.getByRole("button", { name: "Save", exact: true });
+  await bots.click();
+  await save.click();
+  await expect(form.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  await automatic.click();
+  release();
+  await expect(page.getByText("Organization settings saved.", { exact: true })).toBeVisible();
+  await expect(bots).toBeChecked();
+  await expect(automatic).not.toBeChecked();
+  await expect(form.getByRole("status")).toHaveText("Unsaved changes");
+  await page.mouse.move(0, 0);
+  await expect(page.locator("[data-sonner-toast]")).toHaveCount(0, { timeout: 10_000 });
+  await save.click();
+  await expect(form.getByRole("status")).toHaveText("");
+  expect(puts.map((body) => [body.review!.include_bot_prs, body.review!.automatic, body.expected_updated_at]))
+    .toEqual([[true, true, null], [true, false, "2026-10-05T11:00:00Z"]]);
+});
+
 test("organization apply confirms the previewed template version and unknown sections are not organization pages", async ({ page }) => {
   await mock(page);
   await page.clock.install();
