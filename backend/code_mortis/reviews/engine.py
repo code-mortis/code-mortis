@@ -27,6 +27,7 @@ MAX_READ_BYTES = 64 * 1024
 MAX_SOURCE_BYTES = 20_000_000
 MAX_READ_LINES = 400
 ROUNDS = {"low": 1, "medium": 2, "high": 4}
+MAX_REPAIRS = 2  # Contract repairs per bounded-reads/v2 task; frozen legacy plans keep one. ROUNDS still bounds both.
 INSTRUCTIONS = native.INSTRUCTIONS
 EvidenceSelection = native.EvidenceSelection
 EngineFinding = native.EngineFinding
@@ -394,7 +395,12 @@ def review(repo, env, plan, prepared, *, job_id, job_attempt, credentials, autho
                         return result
                     return validate_result(response.output, batch, sources, credentials, stopped)
                 except ValueError as exc:
-                    return {"kind": "feedback", "code": "invalid_result", "validation": _validation_feedback(exc),
+                    feedback = _validation_feedback(exc)
+                    if feedback["issues"][0]["code"] == "assigned_coverage":
+                        # Weaker models need the exact keys; they are our own unit identifiers, not provider data.
+                        feedback["issues"][0]["message"] = ("Return completed_units with exactly these unit keys, each once: "
+                                                            + ", ".join(unit.key for unit in batch.units) + ".")
+                    return {"kind": "feedback", "code": "invalid_result", "validation": feedback,
                             **({"source_read_error": True} if response.tool_calls
                                and batch.source_tool_policy == "bounded-reads/v2" else {})}
 
@@ -464,7 +470,8 @@ def review(repo, env, plan, prepared, *, job_id, job_attempt, credentials, autho
                 notices.extend(normalized["selections"])
                 sources.extend(expansion_sources)
             elif (normalized["kind"] == "feedback" and not final_only
-                  and (repairs < 1 or normalized.get("source_read_error") and batch.source_tool_policy == "bounded-reads/v2")
+                  and (repairs < (MAX_REPAIRS if batch.source_tool_policy == "bounded-reads/v2" else 1)
+                       or normalized.get("source_read_error") and batch.source_tool_policy == "bounded-reads/v2")
                   and expansions + repairs < ROUNDS[batch.options["effort"]]):
                 if normalized.get("source_read_error") and batch.source_tool_policy == "bounded-reads/v2":
                     expansions += 1

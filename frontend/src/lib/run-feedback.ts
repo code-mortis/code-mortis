@@ -87,6 +87,17 @@ export function assessmentFeedback(error: string, stage: "assessment" | "verific
     ? engineDiagnostic(error) : `No usable ${stage} was saved. Inspect the technical details before starting another review.` };
 }
 
+// Engine error codes saved per file; the model answered, but not with a usable review result.
+const MODEL_RESULT_ERRORS = new Set(["invalid_result", "incomplete"]);
+const FILE_ERROR_REASONS: Record<string, string> = {
+  invalid_result: "The AI result did not follow the required review format.",
+  incomplete: "The AI provider stopped before it completed the answer.",
+  usage_unknown: "Not reviewed: an earlier AI request did not report its token usage.",
+  connection: "Could not connect to the AI provider.",
+  transport: "The connection to the AI provider failed during the request.",
+  timeout: "The AI request timed out.",
+};
+
 export function runFeedback(run: Run) {
   const report = record(run.report);
   const manifest = record(report.manifest);
@@ -169,6 +180,12 @@ export function runFeedback(run: Run) {
     } else if (run.failure_reason === "worker_stopped") {
       summary = "The review worker stopped before the run could finish.";
       nextStep = "Ask the administrator to check the worker, then start a new review. Interrupted AI usage may already have been charged.";
+    } else if (rows(report.errors).some((item) => MODEL_RESULT_ERRORS.has(text(item.message)))) {
+      const count = rows(report.errors).filter((item) => MODEL_RESULT_ERRORS.has(text(item.message))).length;
+      const model = text(settings.model) || text(record(run.config.connection).model);
+      summary = `${summary} ${model ? `The model ${model}` : "The AI model"} did not return a valid review result for ${count} ${count === 1 ? "file" : "files"}.`;
+      nextStep = "Choose another model in the repository settings or the AI connection, then start a new review.";
+      destination = "repository";
     }
   } else if (run.status === "queued") {
     summary = "Waiting for a review worker.";
@@ -226,7 +243,7 @@ export function fileFeedback(run: Run) {
   const seen = new Set<string>();
   return items.filter((item) => text(item.path)).map((item) => ({
     path: text(item.path),
-    reason: engineDiagnostic(text(item.message) || text(item.reason) || reasons[text(item.exclude_reason)] || "This file was not reviewed. Inspect the coverage report for details."),
+    reason: engineDiagnostic(FILE_ERROR_REASONS[text(item.message)] || text(item.message) || text(item.reason) || reasons[text(item.exclude_reason)] || "This file was not reviewed. Inspect the coverage report for details."),
   })).filter((item) => {
     if (seen.has(item.path)) return false;
     seen.add(item.path);

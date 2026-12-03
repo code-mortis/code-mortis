@@ -6540,6 +6540,13 @@ const feedbackCases: { name: string; state: Partial<Run>; summary: string; nextS
     fileReason: "Delegated context budget exceeded; reduce the supplied context.",
   },
   {
+    name: "model result format",
+    state: { report: { manifest: { coverage: { selected: [{ path: "a.py" }, { path: "b.py" }, { path: "c.py" }], completed: [{ path: "c.py" }], failed: [{ path: "a.py" }, { path: "b.py" }] } }, errors: [{ path: "a.py", message: "invalid_result" }, { path: "b.py", message: "incomplete" }] } },
+    summary: "1 of 3 review items completed. Coverage is incomplete. The model review-model did not return a valid review result for 2 files.",
+    nextStep: "Choose another model in the repository settings or the AI connection",
+    fileReason: "The AI result did not follow the required review format.",
+  },
+  {
     name: "authentication",
     state: { status: "blocked", blocked_reason: "authentication", owner_id: 7 },
     summary: "The AI connection needs authentication.",
