@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import date, datetime
 from operator import not_
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
@@ -251,6 +251,111 @@ class ReviewRulesUpdate(StrictModel):
     expected_rules: ReviewRules
 
 
+class OrganizationReviewRules(StrictModel):
+    account: str
+    rules: ReviewRules
+
+
+class OrganizationReviewDefaults(StrictModel):
+    """Repository review settings that an organization template copies. Defaults match a new repository."""
+    model: str = Field(default="", max_length=150)
+    automatic: bool = True
+    include_bot_prs: bool = False
+    auto_resolve: bool = False
+    effort: Literal["low", "medium", "high"] = "medium"
+    review_sensitivity: Literal["low_noise", "balanced", "broad"] = "balanced"
+    language: str = Field(default="English", min_length=1, max_length=100)
+
+    @field_validator("model")
+    @classmethod
+    def trim_model(cls, value):
+        return value.strip()
+
+    @field_validator("language", mode="before")
+    @classmethod
+    def trim_language(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class OrganizationScanDefaults(StrictModel):
+    effort: Literal["low", "medium", "high"] = "high"
+    concurrency: int = Field(default=4, ge=1, le=8, strict=True)
+    exclusions: str = Field(default="", max_length=4000)
+
+    @field_validator("exclusions")
+    @classmethod
+    def valid_exclusions(cls, value):
+        file_policy.patterns(value)
+        return value
+
+
+class OrganizationChatDefaults(StrictModel):
+    enabled: bool = True
+
+
+class OrganizationContext(StrictModel):
+    """Organization values that add to each repository's own exclusions and background."""
+    exclusions: str = Field(default="", max_length=4000)
+    background: str = Field(default="", max_length=20000)
+
+    @field_validator("exclusions")
+    @classmethod
+    def deny_only_exclusions(cls, value):
+        file_policy.patterns(value)
+        return value
+
+
+class OrganizationUsage(StrictModel):
+    month: date
+    tokens: int
+
+
+class OrganizationSettingsInput(StrictModel):
+    connection_id: str | None = Field(default=None, min_length=1, max_length=36)
+    review: OrganizationReviewDefaults = Field(default_factory=OrganizationReviewDefaults)
+    scan: OrganizationScanDefaults = Field(default_factory=OrganizationScanDefaults)
+    chat: OrganizationChatDefaults = Field(default_factory=OrganizationChatDefaults)
+    context: OrganizationContext = Field(default_factory=OrganizationContext)
+    monthly_token_cap: int | None = Field(default=None, ge=1000, le=1_000_000_000_000, strict=True)
+    expected_updated_at: AwareDatetime | None = None
+
+
+class OrganizationSettingsOut(StrictModel):
+    account: str
+    connection_id: str | None
+    review: OrganizationReviewDefaults
+    scan: OrganizationScanDefaults
+    chat: OrganizationChatDefaults
+    context: OrganizationContext
+    monthly_token_cap: int | None
+    usage: OrganizationUsage
+    updated_at: AwareDatetime | None
+
+
+class OrganizationApplyInput(StrictModel):
+    dry_run: bool
+    expected_updated_at: AwareDatetime | None
+    repository_ids: list[int] = Field(default_factory=list, max_length=5000)
+
+
+class OrganizationApplyChange(StrictModel):
+    field: str
+    before: str | int | bool | None
+    after: str | int | bool | None
+
+
+class OrganizationApplyRepository(StrictModel):
+    id: int
+    full_name: str
+    changes: list[OrganizationApplyChange]
+    skipped_reason: str | None = None
+
+
+class OrganizationApplyOut(StrictModel):
+    repositories: list[OrganizationApplyRepository]
+    applied: bool
+
+
 class ReviewRulesPreviewInput(StrictModel):
     path: str = Field(min_length=1, max_length=4096)
     rules: ReviewRules
@@ -258,7 +363,7 @@ class ReviewRulesPreviewInput(StrictModel):
 
 class AppliedReviewRule(StrictModel):
     name: str
-    source: Literal["mortis", "repository", "legacy_settings", "trusted_base", "workspace"]
+    source: Literal["mortis", "repository", "legacy_settings", "trusted_base", "workspace", "organization"]
     glob: str = ""
     files: list[str] = Field(default_factory=list, exclude_if=not_)
     globs: list[str] = Field(default_factory=list, exclude_if=not_)
@@ -516,6 +621,8 @@ class RepositoryOut(ORMModel):
     connection_requires_setup: bool = False
     settings: RepoSettingsWithSummary
     review_rules: ReviewRules = Field(default_factory=list)
+    organization_rule_count: int = 0
+    organization_context: OrganizationContext = Field(default_factory=OrganizationContext)
     chat_settings: ChatSettings = Field(default_factory=ChatSettings)
     scan_settings: ScanSettings = Field(default_factory=ScanSettings)
     open_prs: int = 0

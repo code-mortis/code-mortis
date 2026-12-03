@@ -121,7 +121,7 @@ def test_preview_matches_engine_assignment_at_default_branch(seed, client, monke
         assert db.scalar(select(func.count()).select_from(ReviewRun)) == 0
         assert "review_rules" not in db.get(Repository, 22).settings
         assert db.scalar(select(CustomReviewRule.definition).where(CustomReviewRule.repository_id == 22)) == stored_repo_rule
-        dated_rules, workspace_count = rules.effective(db, 22, repository_draft=[
+        dated_rules, sources = rules.effective(db, 22, repository_draft=[
             StoredReviewRule.model_validate(item) for item in dated
         ])
         undated_rules, _ = rules.effective(db, 22, repository_draft=[
@@ -133,7 +133,7 @@ def test_preview_matches_engine_assignment_at_default_branch(seed, client, monke
     env = child_environment()
     defaults = RepoSettings.for_execution({})
     options = {**defaults, "review_rules": [rule.for_execution() for rule in dated_rules]}
-    assert workspace_count == 3 and options["review_rules"][workspace_count:] == draft
+    assert sources == ["workspace"] * 3 + ["repository"] * len(draft) and options["review_rules"][3:] == draft
     selected = planning.plan_review(repo, env, base, head, base, options, lambda: False)
     undated_options = {**defaults, "review_rules": [rule.for_execution() for rule in undated_rules]}
     undated = planning.plan_review(repo, env, base, head, base, undated_options, lambda: False)
@@ -147,6 +147,11 @@ def test_preview_matches_engine_assignment_at_default_branch(seed, client, monke
     large = client.post(f"{RULES}/preview", json={"path": "main.py", "rules": [rule("Long", "a" * 1000)]})
     assert large.status_code == 200, large.text
     assert large.json()["rule_size_exceeds_limit"]
+    with transaction() as db:
+        db.get(Repository, 22).organization_context = {"exclusions": "main.py"}
+    excluded = client.post(f"{RULES}/preview", json={"path": "main.py", "rules": []})
+    assert excluded.status_code == 200, excluded.text
+    assert not excluded.json()["reviewable"]  # Organization exclusions apply to previews as they do to runs.
 
 
 def test_review_rules_preserve_legacy_only_semantics(repository):

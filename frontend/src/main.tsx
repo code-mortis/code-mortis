@@ -27,6 +27,8 @@ import {
 import { Repositories, PullDetail, RunDetail } from "./reviews";
 import { Inbox } from "./inbox";
 import { AppSidebar } from "./components/app-sidebar";
+import { OrganizationReviewRules } from "./components/organization-review-rules";
+import { OrganizationSettings } from "./components/organization-settings";
 import { Brand } from "./components/brand";
 import raven from "./assets/raven.svg";
 import logo from "./assets/logo.svg";
@@ -342,6 +344,8 @@ function App() {
               <Route path="/repositories/:repositoryId/chat" element={<Suspense fallback={<WorkspaceProgressFallback />}><RepositoryChat key={`${session.data.id}:${session.data.csrf}`} admin={session.data.role === "admin"} /></Suspense>} />
               <Route path="/repositories/:repositoryId/code/file" element={<Suspense fallback={<WorkspaceProgressFallback />}><RepositoryGraphFile key={`${session.data.id}:${session.data.csrf}`} /></Suspense>} />
               <Route path="/organizations/:owner/repositories" element={<RepositoryDirectory admin={session.data.role === "admin"} />} />
+              <Route path="/organizations/:owner/custom-rules" element={<OrganizationReviewRules admin={session.data.role === "admin"} />} />
+              <Route path="/organizations/:owner/settings" element={<OrganizationSettings admin={session.data.role === "admin"} />} />
               <Route path="/repositories" element={<RepositoryDirectory admin={session.data.role === "admin"} />} />
               <Route path="/security" element={<Navigate to="/repositories" replace />} />
               <Route path="/security/repositories/:id" element={<Suspense fallback={<WorkspaceProgressFallback />}><SecurityRepository user={session.data} /></Suspense>} />

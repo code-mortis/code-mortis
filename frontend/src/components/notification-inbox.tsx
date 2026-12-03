@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bell, ChevronRight, FileText, GitPullRequest, LoaderCircle, Shield } from "lucide-react";
+import { Bell, ChevronRight, FileText, Gauge, GitPullRequest, LoaderCircle, Shield } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import { api, ApiError, type Schema } from "../api";
 import { activityFeedQueryKey, activityQueryKey } from "../hooks/use-activity-read";
@@ -21,12 +21,13 @@ const items = {
   context: ["Context generation", FileText],
   repository_summary: ["Repository summary", FileText],
   pr_summary: ["PR summary", FileText],
+  budget: ["Token budget", Gauge],
 } as const;
 
 const statusLabels: Record<string, string> = {
   blocked: "Paused", waiting: "Waiting", pending: "Queued", queued: "Queued", running: "Running",
   done: "Completed", completed: "Completed", partial: "Completed with warnings",
-  failed: "Failed", cancelled: "Cancelled", skipped: "Skipped", superseded: "Superseded",
+  failed: "Failed", cancelled: "Cancelled", skipped: "Skipped", superseded: "Superseded", warning: "Warning",
 };
 
 function ActivityRow({ item, onOpen }: { item: Activity; onOpen: () => void }) {

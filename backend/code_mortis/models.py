@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import (
@@ -6,6 +6,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     FetchedValue,
     ForeignKey,
@@ -147,6 +148,8 @@ class Repository(Base):
     last_pr_sync_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     code_graph_limits: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'::json"))
+    # Copy of the organization's exclusions and background; see core.organizations.effective_settings.
+    organization_context: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'::json"))
 
 
 class RepositoryChat(Base):
@@ -183,20 +186,59 @@ class RepositoryChatTurn(Base):
 class CustomReviewRule(Base):
     __tablename__ = "review_rules"
     __table_args__ = (
-        CheckConstraint("(scope = 'repository' AND repository_id IS NOT NULL) OR "
-                        "(scope = 'workspace' AND repository_id IS NULL)", name="ck_review_rule_scope"),
+        CheckConstraint("(scope = 'repository' AND repository_id IS NOT NULL AND account_id IS NULL) OR "
+                        "(scope = 'organization' AND repository_id IS NULL AND account_id IS NOT NULL) OR "
+                        "(scope = 'workspace' AND repository_id IS NULL AND account_id IS NULL)", name="ck_review_rule_scope"),
         CheckConstraint("position >= 0", name="ck_review_rule_position"),
         UniqueConstraint("repository_id", "position", name="uq_review_rule_repository_position"),
         Index("uq_review_rule_workspace_position", "position", unique=True, postgresql_where=text("scope = 'workspace'")),
+        Index("uq_review_rule_organization_position", "account_id", "position", unique=True,
+              postgresql_where=text("scope = 'organization'")),
     )
 
     rule_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     repository_id: Mapped[int | None] = mapped_column(ForeignKey("repositories.id", ondelete="CASCADE"))
+    # GitHub account ID, so organization rules survive app reinstalls and account renames.
+    account_id: Mapped[int | None] = mapped_column(BigInteger)
     scope: Mapped[str] = mapped_column(String(16))
     position: Mapped[int] = mapped_column(Integer)
     definition: Mapped[dict[str, Any]] = mapped_column(JSON)
     created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OrganizationSettings(Base):
+    """Templates for new repositories of a GitHub account, keyed by account ID."""
+    __tablename__ = "organization_settings"
+    __table_args__ = (CheckConstraint("monthly_token_cap IS NULL OR monthly_token_cap > 0", name="ck_organization_token_cap"),)
+    account_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    connection_id: Mapped[str | None] = mapped_column(ForeignKey("connections.id"))
+    review: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'::json"))
+    scan: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'::json"))
+    chat: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'::json"))
+    # Live values that add to each repository's own exclusions and background.
+    exclusions: Mapped[str] = mapped_column(Text, default="", server_default="")
+    background: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # Soft cap: crossing 80% and 100% records an inbox warning; runs are never stopped.
+    monthly_token_cap: Mapped[int | None] = mapped_column(BigInteger)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OrganizationUsageAlert(Base):
+    """One warning per account, calendar month (UTC) and threshold."""
+    __tablename__ = "organization_usage_alerts"
+    __table_args__ = (
+        UniqueConstraint("account_id", "month", "threshold", name="uq_organization_usage_alert"),
+        CheckConstraint("threshold IN (80, 100)", name="ck_organization_usage_alert_threshold"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    account_id: Mapped[int] = mapped_column(BigInteger)
+    month: Mapped[date] = mapped_column(Date)
+    threshold: Mapped[int] = mapped_column(Integer)
+    tokens: Mapped[int] = mapped_column(BigInteger)
+    token_cap: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("clock_timestamp()"))
+    activity_xid: Mapped[str] = mapped_column(Text, server_default=text("pg_current_xact_id()::text"))
 
 
 class CodeGraphRepository(Base):
@@ -587,7 +629,8 @@ class AnalysisAttempt(Base):
     usage_tokens: Mapped[int | None] = mapped_column(BigInteger)
     usage_state: Mapped[str] = mapped_column(String(20), default="reserved")
     provider_request_id: Mapped[str | None] = mapped_column(String(250))
-    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    # Indexed for monthly organization usage (core.organizations.monthly_usage).
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error_code: Mapped[str | None] = mapped_column(String(80))
 

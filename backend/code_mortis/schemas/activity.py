@@ -5,7 +5,7 @@ from pydantic import AwareDatetime, Field
 
 from code_mortis.schemas.common import StrictModel
 
-ActivityKind = Literal["review", "scan", "context", "repository_summary", "pr_summary"]
+ActivityKind = Literal["review", "scan", "context", "repository_summary", "pr_summary", "budget"]
 
 
 class ActivityItem(StrictModel):

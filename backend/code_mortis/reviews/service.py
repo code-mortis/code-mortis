@@ -17,6 +17,7 @@ from code_mortis.core.analysis import (
 from code_mortis.core.config import settings
 from code_mortis.core.db import now, transaction, uid
 from code_mortis.core.errors import ReviewStopped, RunnerBlocked
+from code_mortis.core.organizations import execution_context
 from code_mortis.core.review_results import fingerprint, report_tokens
 from code_mortis.core.security import digest, unseal
 from code_mortis.core.shared_execution import (
@@ -155,6 +156,8 @@ def create_run(
         raise ValueError("The selected connection no longer exists.")
     authorize_connection(db, connection, repo, trigger, actor)
     options = RepoSettings.for_execution(repo.settings)
+    # Organization exclusions and background join the repository values after per-source validation.
+    options.update(execution_context(repo))
     if original_rules_from is not None:
         original_rule_settings = original_rules_from.config["settings"]
         options["rules"] = original_rule_settings.get("rules")

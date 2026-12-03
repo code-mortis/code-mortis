@@ -237,3 +237,23 @@ test("the running list paginates and retains the last successful count on refres
   await expect(inbox.getByText("No jobs in progress.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Notifications, 0 running, 1 unread" })).toHaveText("1");
 });
+
+test("budget warnings appear as updates that open organization settings", async ({ page }) => {
+  await mockActivity(page);
+  const warning: Schema["ActivityItem"] = {
+    kind: "budget", id: "budget-alert", repository: "acme", title: "Monthly token budget 80% used",
+    href: "/organizations/acme/settings?tab=budget", status: "warning", stages: [], finished_at: completedAt, unread: true,
+  };
+  await page.route("**/api/v1/activity", (route) => route.fulfill({ json: {
+    running: [], updates: [warning], running_count: 0, queued_count: 0, unread_count: 1, as_of: snapshot,
+    snapshot: "feed-snapshot", next_running_cursor: null, next_updates_cursor: null,
+  } satisfies Schema["ActivityFeed"] }));
+  await page.goto("/");
+  await page.getByRole("button", { name: "Notifications, 0 running, 1 unread" }).click();
+  const inbox = page.getByRole("dialog", { name: "Notifications" });
+  await inbox.getByRole("tab", { name: "Updates 1" }).click();
+  const row = inbox.getByRole("link", { name: /Monthly token budget 80% used/ });
+  await expect(row).toContainText("Token budget · acme");
+  await expect(row).toContainText("Warning");
+  await expect(row).toHaveAttribute("href", "/organizations/acme/settings?tab=budget");
+});

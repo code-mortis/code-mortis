@@ -139,7 +139,7 @@ def test_connection(connection_id: str, db: DB, user: SESSION_USER) -> dict:
 
 @router.delete("/connections/{connection_id}")
 def delete_connection(connection_id: str, db: DB, user: SESSION_USER) -> dict:
-    from code_mortis.models import SecurityScan
+    from code_mortis.models import OrganizationSettings, SecurityScan
 
     connection = manage_connection(db, user, connection_id)
     db.refresh(connection, with_for_update=True)
@@ -150,6 +150,8 @@ def delete_connection(connection_id: str, db: DB, user: SESSION_USER) -> dict:
             (Repository.connection_id == connection_id) |
             (Repository.chat_settings["connection_id"].as_string() == connection_id)).limit(1)):
         raise HTTPException(409, "Change the repositories using this connection before deleting it.")
+    if db.scalar(select(OrganizationSettings.account_id).where(OrganizationSettings.connection_id == connection_id).limit(1)):
+        raise HTTPException(409, "Change the organization defaults using this connection before deleting it.")
     if any(
         run.config["connection"]["id"] == connection_id
         for run in db.scalars(select(ReviewRun).where(ReviewRun.status.in_({"queued", "running", "blocked"})))

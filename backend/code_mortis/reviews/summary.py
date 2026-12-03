@@ -22,6 +22,7 @@ from code_mortis.core.analysis import (
 from code_mortis.core.config import settings
 from code_mortis.core.db import now, transaction, uid
 from code_mortis.core.errors import ReviewStopped, RunnerBlocked
+from code_mortis.core.organizations import execution_context
 from code_mortis.core.security import clean_text, digest, unseal
 from code_mortis.core.shared_execution import is_shared, require_shared
 from code_mortis.integrations import github
@@ -321,7 +322,7 @@ def retry_generation(db, run, repo, actor):
     if not connection:
         raise ValueError("Select an AI connection in repository settings before retrying the summary.")
     authorize_connection(db, connection, repo, "manual", actor)
-    config = {"settings": RepoSettings.for_execution(repo.settings),
+    config = {"settings": {**RepoSettings.for_execution(repo.settings), **execution_context(repo)},
               "connection": connection_snapshot(connection, workflow=True), "execution_limits": EXECUTION_LIMITS}
     config.update(engine_snapshot(config["settings"]))
     require_available_engine(config)

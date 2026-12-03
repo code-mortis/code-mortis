@@ -327,7 +327,7 @@ def submit(db, repo, actor, remote, chat_id, body):
         "connection": connection, "connection_id": connection["id"], "selection": selection, "effort": body.effort,
         "requested_finding": requested,
         "limits": settings.model_dump(exclude={"enabled", "connection_id", "model"}),
-        "file_policy": file_policy.policy(repo.settings), "expires_at": now().timestamp() + ttl if ttl else None,
+        "file_policy": file_policy.policy(file_policy.effective_settings(repo)), "expires_at": now().timestamp() + ttl if ttl else None,
     })
     if greeting:
         job.status, job.finished_at = "done", now()

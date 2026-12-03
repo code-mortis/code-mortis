@@ -71,7 +71,7 @@ def saved_summary(db, user, repo, pr, files=None):
             settings = retry.payload["config"]["settings"]
             independent = True
         if (not isinstance(settings, dict) or "exclusions" not in settings
-            or file_policy.policy(settings) != file_policy.policy(repo.settings)):
+            or file_policy.policy(settings) != file_policy.policy(file_policy.effective_settings(repo))):
             return None
         if not independent:
             coverage = run.report

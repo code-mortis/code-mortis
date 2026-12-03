@@ -9733,6 +9733,304 @@ function applyRuleChange(rules: Schema["StoredReviewRule"][], change: Schema["Re
     ? { ...change.rule, rule_id: rule.rule_id, created_at: rule.created_at, updated_at: time } : rule);
 }
 
+const organizationDefaults: Schema["OrganizationSettingsOut"] = {
+  account: "acme", connection_id: null, updated_at: null,
+  review: { model: "", automatic: true, include_bot_prs: false, auto_resolve: false, effort: "medium", review_sensitivity: "balanced", language: "English" },
+  scan: { effort: "high", concurrency: 4, exclusions: "" }, chat: { enabled: true }, context: { exclusions: "", background: "" },
+  monthly_token_cap: null, usage: { month: "2026-10-01", tokens: 8_250_000 },
+};
+
+test("organization custom rules use glob targets and link from repository rules", async ({ page }) => {
+  await mock(page);
+  const orgRule = { name: "Logging", instructions: "Never log tokens.", glob: "", active: true, rule_id: "1c7f1ad4-0a51-4d53-9b3c-2c4fd8d5a3b1" };
+  let saved: Schema["StoredReviewRule"][] = [orgRule];
+  const saves: Schema["ReviewRulesUpdate"][] = [];
+  await page.route("**/api/v1/repositories", (route) => route.fulfill({ json: [{ ...repo, review_rules: [], organization_rule_count: 1 }] }));
+  await page.route("**/api/v1/organizations/acme/review-rules", (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { account: "acme", rules: saved } });
+    const request: Schema["ReviewRulesUpdate"] = route.request().postDataJSON();
+    saves.push(request);
+    saved = applyRuleChange(saved, request.change);
+    return route.fulfill({ json: saved });
+  });
+  await page.goto("/repositories/22/custom-rules");
+  const repositoryPanel = page.getByRole("region", { name: "Custom rules", exact: true });
+  await expect(repositoryPanel).toContainText("1 active organization rule also applies before these rules.");
+  await repositoryPanel.getByRole("link", { name: "Manage organization rules", exact: true }).click();
+  await expect(page).toHaveURL("/organizations/acme/custom-rules");
+  await expect(page.getByRole("navigation", { name: "Breadcrumb" }).locator('[aria-current="page"]')).toHaveText("Custom rules");
+  await expect(page.getByRole("combobox", { name: "Organization: acme", exact: true })).toBeVisible();
+  const toggle = page.getByRole("button", { name: "Open navigation", exact: true });
+  if (page.viewportSize()!.width < 1024) await toggle.click();
+  const sections = page.getByRole("navigation", { name: "Organization sections" });
+  await expect(sections.getByRole("link")).toHaveText(["Repositories", "Custom rules", "Organization settings"]);
+  await expect(sections.getByRole("link", { name: "Custom rules", exact: true })).toHaveAttribute("aria-current", "page");
+  const close = page.getByRole("button", { name: "Close navigation", exact: true });
+  if (await close.isVisible()) await close.click();
+
+  const panel = page.getByRole("region", { name: "Custom rules", exact: true });
+  await expect(panel).toContainText("every repository of this organization");
+  await expect(panel.getByRole("list", { name: "Organization review rules" }).getByRole("listitem")).toHaveCount(1);
+  await panel.getByRole("button", { name: "Add rule", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add rule", exact: true });
+  await expect(dialog.getByLabel("Files", { exact: true })).toHaveCount(0);
+  await dialog.getByLabel("Name", { exact: true }).fill("Python");
+  await dialog.getByLabel("Instructions", { exact: true }).fill("Check typing.");
+  await dialog.getByLabel("Glob patterns", { exact: true }).fill("**/*.py");
+  await dialog.getByRole("button", { name: "Add glob", exact: true }).click();
+  await dialog.getByRole("button", { name: "Add rule", exact: true }).click();
+  await expect(page.getByText("Rule added.", { exact: true })).toBeVisible();
+  expect(saves).toEqual([{ expected_rules: [orgRule], change: { operation: "add",
+    rule: { name: "Python", instructions: "Check typing.", glob: "", active: true, globs: ["**/*.py"] } } }]);
+  await expect(panel.getByRole("list", { name: "Organization review rules" }).getByRole("listitem")).toHaveCount(2);
+  await panel.getByRole("button", { name: "Actions for Logging", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Delete rule?", exact: true })).toContainText("Delete Logging from this organization?");
+  await page.getByRole("dialog", { name: "Delete rule?", exact: true }).getByRole("button", { name: "Cancel" }).click();
+  await noOverflow(page);
+});
+
+test("organization settings save templates and apply them after a preview", async ({ page }) => {
+  await mock(page);
+  const defaults = organizationDefaults;
+  let saved = defaults;
+  const puts: Schema["OrganizationSettingsInput"][] = [];
+  const applies: Schema["OrganizationApplyInput"][] = [];
+  await page.route("**/api/v1/organizations/acme/settings", (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: saved });
+    const body: Schema["OrganizationSettingsInput"] = route.request().postDataJSON();
+    puts.push(body);
+    saved = { ...saved, connection_id: body.connection_id ?? null, review: body.review!, scan: body.scan!, chat: body.chat!, context: body.context!, updated_at: at };
+    return route.fulfill({ json: saved });
+  });
+  await page.route("**/api/v1/organizations/acme/settings/apply", (route) => {
+    const body: Schema["OrganizationApplyInput"] = route.request().postDataJSON();
+    applies.push(body);
+    return route.fulfill({ json: { applied: !body.dry_run, repositories: [
+      { id: 22, full_name: "acme/payments", changes: [{ field: "settings.effort", before: "medium", after: "high" },
+        { field: "connection_id", before: null, after: "connection" }] },
+      { id: 24, full_name: "acme/locked", changes: [], skipped_reason: "You need write access to this repository on GitHub." },
+    ] } });
+  });
+  await page.goto("/organizations/acme/settings");
+  await expect(page.getByRole("navigation", { name: "Breadcrumb" }).locator('[aria-current="page"]')).toHaveText("Organization settings");
+  const form = page.getByRole("form", { name: "Organization settings" });
+  await expect(page.getByRole("navigation", { name: "Organization settings sections" }).getByRole("link"))
+    .toHaveText(["Pull request reviews", "Security scans", "Chat", "AI defaults", "Project context", "Budget"]);
+  await form.getByLabel("Review effort", { exact: true }).click();
+  await page.getByRole("option", { name: "high", exact: true }).click();
+  await expect(form.getByRole("status")).toHaveText("Unsaved changes");
+  await expect(form.getByRole("button", { name: "Apply to existing repositories" })).toBeDisabled();
+  await page.reload();
+  // Organizations without saved settings have no template to apply yet.
+  await expect(form.getByRole("button", { name: "Apply to existing repositories" })).toBeDisabled();
+  await form.getByLabel("Review effort", { exact: true }).click();
+  await page.getByRole("option", { name: "high", exact: true }).click();
+  await page.getByRole("navigation", { name: "Organization settings sections" }).getByRole("link", { name: "AI defaults" }).click();
+  await form.getByLabel("Default AI connection", { exact: true }).click();
+  await page.getByRole("option", { name: "Team reviews", exact: true }).click();
+  await form.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Organization settings saved.", { exact: true })).toBeVisible();
+  // On phones the toast covers the footer; it closes once the pointer leaves it.
+  await page.mouse.move(0, 0);
+  await expect(page.locator("[data-sonner-toast]")).toHaveCount(0, { timeout: 10_000 });
+  expect(puts).toEqual([{ connection_id: "connection", review: { ...defaults.review, effort: "high" },
+    scan: defaults.scan, chat: defaults.chat, context: defaults.context, monthly_token_cap: null, expected_updated_at: null }]);
+
+  await form.getByRole("button", { name: "Apply to existing repositories" }).click();
+  const dialog = page.getByRole("dialog", { name: "Apply to existing repositories?" });
+  await expect(dialog).toContainText("acme/payments");
+  await expect(dialog).toContainText("Review effort: medium → high");
+  await expect(dialog).toContainText("AI connection: No connection → Team reviews");
+  await expect(dialog).toContainText("Skipped: You need write access to this repository on GitHub.");
+  await dialog.getByRole("button", { name: "Apply to 1 repository", exact: true }).click();
+  await expect(page.getByText("Settings applied to 1 repository.", { exact: true })).toBeVisible();
+  expect(applies).toEqual([{ dry_run: true, expected_updated_at: at },
+    { dry_run: false, expected_updated_at: at, repository_ids: [22] }]);
+  await noOverflow(page);
+});
+
+test("organization context saves on the organization page and shows on repository settings", async ({ page }) => {
+  await mock(page);
+  let saved = organizationDefaults;
+  await page.route("**/api/v1/organizations/acme/settings", (route) => {
+    if (route.request().method() === "PUT") {
+      const body: Schema["OrganizationSettingsInput"] = route.request().postDataJSON();
+      saved = { ...saved, context: body.context!, updated_at: at };
+    }
+    return route.fulfill({ json: saved });
+  });
+  await page.goto("/organizations/acme/settings?tab=context");
+  const form = page.getByRole("form", { name: "Organization settings" });
+  await form.getByLabel("Organization context", { exact: true }).fill("Acme services use FastAPI.");
+  const exclusions = form.getByLabel("Additional file exclusions", { exact: true });
+  await exclusions.fill("!src/**");
+  await form.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Settings errors" })).toContainText("Inclusion overrides are not allowed.");
+  await exclusions.fill("vendor-src/**\nlegacy/**");
+  await form.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Organization settings saved.", { exact: true })).toBeVisible();
+  expect(saved.context).toEqual({ background: "Acme services use FastAPI.", exclusions: "vendor-src/**\nlegacy/**" });
+
+  await page.route("**/api/v1/repositories", (route) => route.fulfill({ json: [{ ...repo, organization_context: saved.context }] }));
+  await page.goto("/repositories/22/settings?tab=context");
+  const note = page.getByRole("note", { name: "Organization context" });
+  await expect(note).toContainText("Acme services use FastAPI.");
+  await expect(page.getByRole("form", { name: "Repository settings" })).toContainText("Organization exclusions also apply: vendor-src/**, legacy/**");
+  await noOverflow(page);
+});
+
+test("organization budget shows monthly usage and saves an optional cap", async ({ page }) => {
+  await mock(page);
+  let saved = organizationDefaults;
+  await page.route("**/api/v1/organizations/acme/settings", (route) => {
+    if (route.request().method() === "PUT") {
+      const body: Schema["OrganizationSettingsInput"] = route.request().postDataJSON();
+      saved = { ...saved, monthly_token_cap: body.monthly_token_cap ?? null, updated_at: at };
+    }
+    return route.fulfill({ json: saved });
+  });
+  await page.goto("/organizations/acme/settings?tab=budget");
+  const form = page.getByRole("form", { name: "Organization settings" });
+  await expect(form).toContainText("8,250,000 tokens");
+  await expect(form.getByLabel("No cap monthly token cap")).toBeChecked();
+  await form.getByLabel("No cap monthly token cap").uncheck();
+  await form.getByLabel("Monthly token cap", { exact: true }).fill("10000000");
+  await form.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Organization settings saved.", { exact: true })).toBeVisible();
+  expect(saved.monthly_token_cap).toBe(10_000_000);
+  await expect(form).toContainText("8,250,000 of 10,000,000 tokens (82%)");
+  await noOverflow(page);
+});
+
+test("organization settings keep a draft on conflict and keep the form after saving", async ({ page }) => {
+  await mock(page);
+  let saved = organizationDefaults;
+  let conflict = true;
+  await page.route("**/api/v1/organizations/acme/settings", (route) => {
+    if (route.request().method() === "PUT") {
+      if (conflict) {
+        conflict = false;
+        saved = { ...saved, review: { ...saved.review, language: "German" }, updated_at: "2026-10-05T14:00:00Z" };
+        return route.fulfill({ status: 409, json: { detail: "Organization settings changed while you were editing. Reload settings and try again." } });
+      }
+      const body: Schema["OrganizationSettingsInput"] = route.request().postDataJSON();
+      expect(body.expected_updated_at).toBe("2026-10-05T14:00:00Z");
+      saved = { ...saved, review: body.review!, updated_at: "2026-10-05T15:00:00Z" };
+    }
+    return route.fulfill({ json: saved });
+  });
+  await page.goto("/organizations/acme/settings");
+  const form = page.getByRole("form", { name: "Organization settings" });
+  await form.getByLabel("Include bot pull requests", { exact: true }).click();
+  const save = form.getByRole("button", { name: "Save", exact: true });
+  await save.click();
+  const errors = page.getByRole("region", { name: "Settings errors" });
+  await expect(errors).toContainText("changed while you were editing");
+  await expect(form.getByLabel("Include bot pull requests", { exact: true })).toBeChecked();
+  await expect(form.getByRole("status")).toHaveText("Unsaved changes");
+  await page.getByRole("navigation", { name: "Organization settings sections" }).getByRole("link", { name: "Security scans" }).click();
+  await form.getByLabel("Parallel scan tasks", { exact: true }).fill("99");
+  await errors.getByRole("button", { name: "Discard my changes and load the latest settings" }).click();
+  await expect(form.getByLabel("Parallel scan tasks", { exact: true })).toHaveValue("4");
+  await page.getByRole("navigation", { name: "Organization settings sections" }).getByRole("link", { name: "Pull request reviews" }).click();
+  await expect(form.getByLabel("Include bot pull requests", { exact: true })).not.toBeChecked();
+  await expect(form.getByLabel("Review language", { exact: true })).toHaveValue("German");
+  await form.getByLabel("Include bot pull requests", { exact: true }).click();
+  const formElement = await form.elementHandle();
+  await save.click();
+  await expect(page.getByText("Organization settings saved.", { exact: true })).toBeVisible();
+  // Saving keeps the same form, so the selected section and keyboard context survive.
+  expect(await formElement!.evaluate((element) => element.isConnected)).toBe(true);
+  await expect(form.getByRole("status")).toHaveText("");
+});
+
+test("organization settings keep edits made during an in-flight save", async ({ page }) => {
+  await mock(page);
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const puts: Schema["OrganizationSettingsInput"][] = [];
+  let saved = organizationDefaults;
+  await page.route("**/api/v1/organizations/acme/settings", async (route) => {
+    if (route.request().method() === "PUT") {
+      const body: Schema["OrganizationSettingsInput"] = route.request().postDataJSON();
+      puts.push(body);
+      if (puts.length === 1) await pending;
+      saved = { ...saved, review: body.review!, updated_at: `2026-10-05T1${puts.length}:00:00Z` };
+    }
+    return route.fulfill({ json: saved });
+  });
+  await page.goto("/organizations/acme/settings");
+  const form = page.getByRole("form", { name: "Organization settings" });
+  const bots = form.getByLabel("Include bot pull requests", { exact: true });
+  const automatic = form.getByLabel("Automatically review new commits", { exact: true });
+  const save = form.getByRole("button", { name: "Save", exact: true });
+  await bots.click();
+  await save.click();
+  await expect(form.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  await automatic.click();
+  release();
+  await expect(page.getByText("Organization settings saved.", { exact: true })).toBeVisible();
+  await expect(bots).toBeChecked();
+  await expect(automatic).not.toBeChecked();
+  await expect(form.getByRole("status")).toHaveText("Unsaved changes");
+  await page.mouse.move(0, 0);
+  await expect(page.locator("[data-sonner-toast]")).toHaveCount(0, { timeout: 10_000 });
+  await save.click();
+  await expect(form.getByRole("status")).toHaveText("");
+  expect(puts.map((body) => [body.review!.include_bot_prs, body.review!.automatic, body.expected_updated_at]))
+    .toEqual([[true, true, null], [true, false, "2026-10-05T11:00:00Z"]]);
+});
+
+test("organization apply confirms the previewed template version and unknown sections are not organization pages", async ({ page }) => {
+  await mock(page);
+  await page.clock.install();
+  let saved: Schema["OrganizationSettingsOut"] = { ...organizationDefaults, updated_at: at };
+  const applies: Schema["OrganizationApplyInput"][] = [];
+  await page.route("**/api/v1/organizations/acme/settings", (route) => route.fulfill({ json: saved }));
+  await page.route("**/api/v1/organizations/acme/settings/apply", (route) => {
+    const body: Schema["OrganizationApplyInput"] = route.request().postDataJSON();
+    applies.push(body);
+    if (body.expected_updated_at !== saved.updated_at) {
+      return route.fulfill({ status: 409, json: { detail: "Organization settings changed. Reload settings and try again." } });
+    }
+    return route.fulfill({ json: { applied: !body.dry_run, repositories: [
+      { id: 22, full_name: "acme/payments", changes: [{ field: "settings.effort", before: "medium", after: "high" }] },
+    ] } });
+  });
+  await page.goto("/organizations/acme/settings");
+  const form = page.getByRole("form", { name: "Organization settings" });
+  await form.getByRole("button", { name: "Apply to existing repositories" }).click();
+  const dialog = page.getByRole("dialog", { name: "Apply to existing repositories?" });
+  await expect(dialog).toContainText("Review effort: medium → high");
+  // Another administrator saves while the preview is open; the clean form adopts the new version.
+  saved = { ...saved, review: { ...saved.review, effort: "low" }, updated_at: "2026-10-05T14:00:00Z" };
+  await page.clock.fastForward(20_000);
+  const refetched = page.waitForResponse((response) => response.url().endsWith("/api/v1/organizations/acme/settings")
+    && response.request().method() === "GET");
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  expect((await (await refetched).json()).updated_at).toBe("2026-10-05T14:00:00Z");
+  await dialog.getByRole("button", { name: "Apply to 1 repository", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Organization settings changed");
+  expect(applies.at(-1)).toEqual({ dry_run: false, expected_updated_at: at, repository_ids: [22] });
+
+  await page.goto("/organizations/acme/unknown");
+  await expect(page.getByRole("navigation", { name: "Breadcrumb" }).locator('[aria-current="page"]')).toHaveText("Page not found");
+  await expect(page.getByRole("navigation", { name: "Organization sections" })).toHaveCount(0);
+  await expect(page.locator('[data-slot="sidebar-trigger"]')).toHaveCount(0);
+});
+
+test("organization custom rules stay hidden from members", async ({ page }) => {
+  await mock(page, { role: "member" });
+  await page.route("**/api/v1/organizations/acme/**", () => { throw new Error("Members must not load organization data."); });
+  await page.goto("/organizations/acme/custom-rules");
+  await expect(page).toHaveURL("/organizations/acme/repositories");
+  await page.goto("/organizations/acme/settings");
+  await expect(page).toHaveURL("/organizations/acme/repositories");
+  await expect(page.getByRole("navigation", { name: "Organization sections" })).toHaveCount(0);
+  await expect(page.locator('[data-slot="sidebar-trigger"]')).toHaveCount(0);
+});
+
 test("repository custom rules use the workspace width and persist confirmed changes", async ({ page }, info) => {
   const requests = await mock(page);
   const legacy = { rules: [{ path: "**/*.py", rule: "Keep old checks" }] };

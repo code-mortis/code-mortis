@@ -9,6 +9,7 @@ from code_mortis.api.routers import (
     findings,
     installations,
     members,
+    organizations,
     pulls,
     repositories,
     repository_chat,
@@ -34,6 +35,7 @@ router.include_router(connections.router)
 router.include_router(settings.router)
 router.include_router(installations.router)
 router.include_router(members.router)
+router.include_router(organizations.router)
 router.include_router(webhooks.router)
 
 router.include_router(subscriptions.router)

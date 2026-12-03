@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ListChecks, MoreHorizontal, Plus, X } from "lucide-react";
-import { useLocation, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { api, type Repository, type Schema } from "../api";
 import { INBOX_QUERY_MAX_LENGTH, INBOX_SEARCH_DEBOUNCE_MS } from "../lib/inbox-filters";
@@ -23,6 +23,7 @@ type RuleDraft = Schema["ReviewRule"] & { glob: string; active: boolean };
 type Rule = Schema["StoredReviewRule"] & RuleDraft;
 const ruleOrderings = { created_at: "Created", updated_at: "Updated", name: "Name" };
 const targetLimit = 20;
+const noRules: Schema["StoredReviewRule"][] = [];
 
 function normalizeRules(rules: Schema["StoredReviewRule"][] = []): Rule[] {
   return rules.map(({ glob = "", active = true, ...rule }) => ({ ...rule, glob, active }));
@@ -119,22 +120,36 @@ function RuleFileInput({ id, repository, value, selected, disabled, onChange, on
 }
 
 export function RepositoryReviewRules({ repository }: { repository: Repository }) {
+  const cache = useQueryClient();
+  const owner = repository.full_name.split("/")[0];
+  const count = repository.organization_rule_count ?? 0;
+  return <ReviewRulesEditor scope="repository" repository={repository} rules={repository.review_rules ?? noRules}
+    endpoint={`/repositories/${repository.id}/review-rules`}
+    onSaved={async (next) => {
+      await cache.cancelQueries({ queryKey: ["/repositories"], exact: true });
+      cache.setQueryData<Repository[]>(["/repositories"], (repositories) => repositories?.map((row) =>
+        row.id === repository.id ? { ...row, review_rules: next } : row));
+    }}
+    notice={count > 0 && <p className="mt-4 text-xs leading-relaxed text-muted-foreground">
+      {count === 1 ? "1 active organization rule also applies" : `${count} active organization rules also apply`} before these rules.{" "}
+      <Link className="underline underline-offset-2 hover:text-foreground" to={`/organizations/${encodeURIComponent(owner)}/custom-rules`}>Manage organization rules</Link>
+    </p>} />;
+}
+
+export function ReviewRulesEditor({ scope, rules: savedRules, endpoint, repository, onSaved, notice }: {
+  scope: "repository" | "organization"; rules: Schema["StoredReviewRule"][]; endpoint: string;
+  repository?: Repository; onSaved: (rules: Rule[]) => Promise<void> | void; notice?: ReactNode;
+}) {
   const id = useId();
-  const endpoint = `/repositories/${repository.id}/review-rules`;
   const { state } = useLocation();
   const [params, setParams] = useSearchParams();
   const searchInput = useRef<HTMLInputElement>(null);
   const [searchResetKey, setSearchResetKey] = useState(0);
-  const cache = useQueryClient();
   const save = useMutation({
     mutationFn: async (body: Schema["ReviewRulesUpdate"]) => normalizeRules(await api<Schema["StoredReviewRule"][]>(endpoint, "PUT", body)),
-    onSuccess: async (next) => {
-      await cache.cancelQueries({ queryKey: ["/repositories"], exact: true });
-      cache.setQueryData<Repository[]>(["/repositories"], (repositories) => repositories?.map((row) =>
-        row.id === repository.id ? { ...row, review_rules: next } : row));
-    },
+    onSuccess: onSaved,
   });
-  const [rules, setRules] = useState(() => normalizeRules(repository.review_rules));
+  const [rules, setRules] = useState(() => normalizeRules(savedRules));
   const [editor, setEditor] = useState<{ index: number | null; draft: RuleDraft } | null>(null);
   const [fileInput, setFileInput] = useState("");
   const [globInput, setGlobInput] = useState("");
@@ -171,8 +186,8 @@ export function RepositoryReviewRules({ repository }: { repository: Repository }
 
   useEffect(() => {
     if (save.isPending || editing || deleting !== null) return;
-    setRules(normalizeRules(repository.review_rules));
-  }, [deleting, editing, repository.review_rules, save.isPending]);
+    setRules(normalizeRules(savedRules));
+  }, [deleting, editing, savedRules, save.isPending]);
 
   const search = useCallback((value: string) => {
     const next = new URLSearchParams(params);
@@ -256,7 +271,9 @@ export function RepositoryReviewRules({ repository }: { repository: Repository }
         <Plus aria-hidden="true" /> Add rule
       </Button>
     }>
-      Give Mortis instructions for matching files in pull request reviews.
+      {scope === "organization"
+        ? "Give Mortis instructions for matching files in every repository of this organization. Repository rules apply after these."
+        : "Give Mortis instructions for matching files in pull request reviews."}
     </PageTitle>
     <Dialog open={editor !== null} onOpenChange={(open) => {
       if (!open && !save.isPending) {
@@ -267,7 +284,9 @@ export function RepositoryReviewRules({ repository }: { repository: Repository }
       <DialogContent className="max-h-[90dvh] overflow-y-auto" showCloseButton={!save.isPending} onCloseAutoFocus={restoreFocus}>
         <DialogHeader>
           <DialogTitle>{editing ? "Edit rule" : "Add rule"}</DialogTitle>
-          <DialogDescription>The rule applies when any file or glob matches. Leave both lists empty to apply it to all files.</DialogDescription>
+          <DialogDescription>{repository
+            ? "The rule applies when any file or glob matches. Leave both lists empty to apply it to all files."
+            : "The rule applies when any glob matches. Leave the list empty to apply it to all files."}</DialogDescription>
         </DialogHeader>
         {editor && <form className="space-y-4" onSubmit={(event) => {
           event.preventDefault();
@@ -277,7 +296,7 @@ export function RepositoryReviewRules({ repository }: { repository: Repository }
             disabled={save.isPending} onChange={(event) => changeDraft({ name: event.target.value })} />}</Field>
           <Field label="Instructions">{(id) => <Textarea id={id} required rows={4} maxLength={4000} value={editor.draft.instructions}
             disabled={save.isPending} onChange={(event) => changeDraft({ instructions: event.target.value })} />}</Field>
-          <Field label="Files" hint={files.length >= targetLimit ? "You can add up to 20 files."
+          {repository && <Field label="Files" hint={files.length >= targetLimit ? "You can add up to 20 files."
             : repository.code_graph_enabled ? "Exact paths. Suggestions come from the last indexed default branch." : "Enter an exact path relative to the repository root."}>
             {(id) => <>
               <RuleFileInput id={id} repository={repository} value={fileInput} selected={files}
@@ -285,7 +304,7 @@ export function RepositoryReviewRules({ repository }: { repository: Repository }
               <TargetList values={files} kind="file" disabled={save.isPending}
                 onRemove={(index) => changeDraft({ files: files.filter((_, i) => i !== index) })} />
             </>}
-          </Field>
+          </Field>}
           <Field label="Glob patterns" hint={globs.length >= targetLimit ? "You can add up to 20 glob patterns."
             : "Match groups of files with wildcards such as ** and *."}>
             {(id) => <>
@@ -344,7 +363,7 @@ export function RepositoryReviewRules({ repository }: { repository: Repository }
       <div aria-hidden="true" className="settings-record settings-rule-row settings-list-heading border-b bg-muted/30 px-4 py-3 text-xs font-medium text-muted-foreground md:px-5">
         <span>Rule</span><span>Targets</span><span>Created</span><span>Updated</span><span>Status</span><span />
       </div>
-      <ul aria-label="Repository review rules" className="divide-y">
+      <ul aria-label={scope === "organization" ? "Organization review rules" : "Repository review rules"} className="divide-y">
         {rows.map(({ rule, index }) => {
           const name = rule.name.trim() || "Untitled rule";
           const targets = [rule.files?.length && "Files", ruleGlobs(rule).length && "Globs"].filter(Boolean).join(" · ");
@@ -405,7 +424,8 @@ export function RepositoryReviewRules({ repository }: { repository: Repository }
       <div><Button variant="outline" className="mt-4" onClick={clearFilters}>Clear filters</Button></div>
     </Empty> : <Empty title="No custom rules yet">Add a rule to apply review instructions to all files or paths.</Empty>}
 
-    {repository.settings.rules && Object.keys(repository.settings.rules).length > 0 &&
+    {notice}
+    {repository?.settings.rules && Object.keys(repository.settings.rules).length > 0 &&
       <p className="mt-4 text-xs leading-relaxed text-muted-foreground">Legacy repository rules still apply.</p>}
 
     <Dialog open={deleting !== null} onOpenChange={(open) => {
@@ -418,7 +438,7 @@ export function RepositoryReviewRules({ repository }: { repository: Repository }
         <DialogHeader>
           <DialogTitle>Delete rule?</DialogTitle>
           <DialogDescription className="break-words">
-            Delete {deleting !== null ? rules[deleting]?.name.trim() || "this rule" : "this rule"} from this repository?
+            Delete {deleting !== null ? rules[deleting]?.name.trim() || "this rule" : "this rule"} from this {scope}?
           </DialogDescription>
         </DialogHeader>
         <ErrorNotice error={saveError} />

@@ -152,7 +152,7 @@ def enqueue(db, repo, actor, connection, model, limits=None, *, mode=None, gener
     payload = {
         "repository_id": repo.id, "actor_id": actor.id, "connection_id": connection.id,
         **engine, "execution_limits": EXECUTION_LIMITS,
-        "connection": snapshot, "limits": limits.model_dump(), "file_policy": file_policy.policy(repo.settings),
+        "connection": snapshot, "limits": limits.model_dump(), "file_policy": file_policy.policy(file_policy.effective_settings(repo)),
     }
     at = now().timestamp()
     if mode is not None:
@@ -222,7 +222,7 @@ def collect(repo, env, sha, stopped, *, exclusions=""):
             continue
         metadata, path = entry.split("\t", 1)
         mode, kind, _, size = metadata.split()
-        category = None if file_policy.excluded(path, {"exclusions": file_policy.patterns(exclusions)}) else source_kind(path)
+        category = None if file_policy.excluded(path, {"exclusions": file_policy.patterns(exclusions, limit=file_policy.MERGED_PATTERN_CHARS)}) else source_kind(path)
         if mode in {"100644", "100755"} and kind == "blob" and category and int(size) <= 64_000:
             candidates.append((category, path))
     candidates.sort(key=lambda item: (item[1].count("/"), item[1]))
@@ -391,7 +391,7 @@ def perform(job_id, attempt):
         token = "" if use_saved_context else github.installation_token(db, repo.installation_id)
         credentials = review_context.execution_credentials(db, repo.id, json.loads(unseal(connection.secret)), token)
         secret = connection.secret
-        exclusions = payload.get("file_policy", file_policy.policy(repo.settings)).get("exclusions", [])
+        exclusions = payload.get("file_policy", file_policy.policy(file_policy.effective_settings(repo))).get("exclusions", [])
     if stopped():
         raise ReviewStopped("Background generation stopped.")
     if use_saved_context:
