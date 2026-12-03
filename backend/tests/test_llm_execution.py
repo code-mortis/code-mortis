@@ -198,8 +198,9 @@ def test_valid_result_persists_known_or_retained_unknown_usage(seed, known_usage
         charge = db.get(AnalysisBudget, (plan, "analysis")).charged_tokens
     assert charge == (12 if known_usage else llm.reservation(snapshot, values["a"]) + 32)
     if not known_usage:
-        assert execute(ids["b"], values["b"], handler) is None
-        assert len(wire) == 1
+        # Unknown usage blocks later dispatch only under a token limit.
+        assert (execute(ids["b"], values["b"], handler) is None) is (budget is not None)
+        assert len(wire) == (1 if budget is not None else 2)
 
 
 def test_request_mutation_fails_before_reservation_or_http(seed):
