@@ -2,15 +2,32 @@
 
 ## Unreleased
 
-- Code Graph uses the extractor from Mortis Engine 0.1.11. Python imports of unique local modules from the repository root and package roots now resolve as `absolute_path` edges. One invalid fact fails only its own file. Tree-sitter moves to 0.27 with updated C# and PHP grammars. Every enabled repository indexes again after the upgrade. Until then, review graph context is omitted and the repository status shows the index as stale.
+## 0.1.6
+
+- Administrators set organization defaults in **Organization settings**: the AI connection and model, pull request review behavior, security scan defaults and the chat default. New repositories copy these defaults when they are first synchronized, and their reviews stay off until an administrator turns them on. **Apply to existing repositories** shows a preview first. It skips repositories without GitHub write access, and enabled repositories must keep a usable model. A connection that an organization default uses cannot be deleted.
+- Organization AI path exclusions and project context add to each repository's own values. They apply to reviews, summaries, chat, background drafts and the Code Graph. Repository settings show the organization values that also apply. A repository transferred to another organization takes its new organization's values at the next synchronization.
+- Organizations have their own **Custom rules**. Reviews apply workspace, organization and repository rules in that order, and rule previews label the source of each rule. Organization rules target glob paths only.
+- Administrators can set an optional monthly token budget for an organization in **Organization settings → Budget**. Administrators get an inbox warning at 80% and at 100% of the budget each month. The budget never stops reviews, scans or chat.
+- The App bundles [Mortis Engine 0.1.11](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.11). Code Graph uses the Mortis Engine extractor. Python imports of unique local modules from the repository root and package roots now resolve as `absolute_path` edges. One invalid fact fails only its own file. Tree-sitter moves to 0.27 with updated C# and PHP grammars. Every enabled repository indexes again after the upgrade. Until then, review graph context is omitted and the repository status shows the index as stale.
 - Reviews, security scans, chat and the graph use the Mortis Engine list of mandatory exclusions. It also excludes key files with other suffixes, such as `server.key.bak`, `.in` templates of excluded files, and directories such as `.codereview/`. Program source such as `src/api.key.ts` and files under folders such as `.github/actions/code-review/` stay eligible. The file policy version changes from 2 to 4.
+- A provider failure with unknown token usage now blocks queued AI work only when a token limit could be exceeded. Before, one such failure stopped every queued task, retry and follow-up round, even without a limit.
+- Reviews ask the model to repair an invalid result up to two times. When the model still does not return a valid result, the run page names the model and suggests another model. Each failed file shows a plain reason, such as a timeout or a connection failure.
+- The workspace repository picker is easier to scan. Tinted light surfaces and search menus render without extra backgrounds.
+- Worker logs name the low-level cause of AI provider and GitHub transport failures, without response text. Finished maintenance jobs older than seven days are deleted, unless saved work refers to them.
 
 ### Upgrade
 
-Drain review, chat and graph work before you replace the workers. The file policy version is part of each saved plan and chat:
+Back up PostgreSQL and `CM_ENCRYPTION_KEY`. Drain review, chat and graph work before you replace the workers. Download `compose.yaml` and `manage.py` from the v0.1.6 GitHub Release into your existing Compose project. Keep its `.env` and volumes. Run `docker compose pull` followed by `docker compose up -d --wait --remove-orphans`.
+
+The migrations from v0.1.5 add the organization settings, context, custom rules and budget tables and columns, and an index on AI attempt start times. They do not change existing repository settings. There are no new environment variables.
+
+The file policy version is part of each saved plan, chat and graph:
 
 - A review that is interrupted and resumes after the upgrade stops with "The original analysis scope or execution settings changed". Its saved results stay. Start a new review.
 - Saved repository chats are hidden after the upgrade, because they were made under the previous exclusions. They stay in the database. Chat turns that are running stop.
+- Every repository with Code Graph enabled indexes again. Until then, review graph context is omitted.
+
+For Coolify, set the image anchor in `compose.coolify.yaml` to `codemortis/code-mortis:0.1.6` after publication and redeploy the existing resource. [Coolify deployment instructions](https://github.com/code-mortis/code-mortis#deploy-with-coolify)
 
 ## 0.1.5
 
