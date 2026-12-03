@@ -1,6 +1,7 @@
 """Offline protocol contracts; no provider credentials or real network calls."""
 
 import asyncio
+import errno
 import json
 import time
 
@@ -449,6 +450,28 @@ def test_send_preserves_transport_retry_policy(monkeypatch, protocol, options, s
             assert error.retry_after == 2 and error.request_id == "retry-fixture"
     asyncio.run(run())
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("failure,code,cause", [
+    (httpx.ConnectError, "connection", "ConnectError <- TimeoutError[ETIMEDOUT]"),
+    (httpx.ReadTimeout, "timeout", "ReadTimeout <- TimeoutError[ETIMEDOUT]"),
+    (httpx.RemoteProtocolError, "transport", "RemoteProtocolError <- TimeoutError[ETIMEDOUT]"),
+])
+def test_transport_failures_log_cause_without_message(caplog, failure, code, cause):
+    async def handler(wire):
+        try:
+            raise OSError(errno.ETIMEDOUT, "private-provider-key")
+        except OSError as exc:
+            raise failure("private-provider-key", request=wire) from exc
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False) as client:
+            with pytest.raises(llm_http.InferenceError) as caught:
+                await llm_http.post_json(client, "https://provider.test/v1/responses", {}, {"input": "x"})
+            assert caught.value.code == code
+    with caplog.at_level("WARNING", logger=llm_http.__name__):
+        asyncio.run(run())
+    assert caplog.messages == [f"Inference {code} failure: {cause}"]
+    assert "private-provider-key" not in caplog.text
 
 
 @pytest.mark.parametrize("value,expected", [("nan", None), ("inf", None), ("-1", 0),
