@@ -3,11 +3,11 @@
 from collections import deque
 from typing import Literal
 
+from mortis_engine.code_graph.syntax import LANGUAGES
 from pydantic import Field
 from sqlalchemy import func, or_, select
 
 from code_mortis.code_graph import service, store
-from code_mortis.code_graph.syntax import LANGUAGES
 from code_mortis.core.db import transaction
 from code_mortis.models import CodeGraphFile, CodeGraphImport, CodeGraphSnapshot, CodeGraphSymbol, Repository
 from code_mortis.schemas.code_graph import (

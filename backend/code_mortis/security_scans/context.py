@@ -6,7 +6,8 @@ from pathlib import PurePosixPath
 from threading import Lock
 from types import SimpleNamespace
 
-from code_mortis.code_graph.syntax import import_target
+from mortis_engine.code_graph.syntax import import_target
+
 from code_mortis.core.errors import ReviewStopped
 from code_mortis.core.source import repository_path
 

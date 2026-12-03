@@ -9,8 +9,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from mortis_engine.code_graph.syntax import LANGUAGES
+
 from code_mortis.code_graph import client
-from code_mortis.code_graph.syntax import LANGUAGES
 from code_mortis.core import file_policy
 from code_mortis.schemas.code_graph import CodeGraphRequest, blob_sha
 

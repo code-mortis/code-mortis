@@ -2,35 +2,17 @@
 
 import re
 from fnmatch import fnmatchcase
-from pathlib import PurePosixPath
 
-VERSION = 2
-EXCLUDED_DIRS = {
-    ".git", ".agents", ".claude", ".codex", ".cursor", ".opencodereview", ".aws", ".ssh", ".azure", ".kube",
-    "node_modules", "vendor", "dist", "build", "target", ".venv", "venv", "__pycache__", "coverage", "generated",
-    ".next", ".nuxt", ".cache", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".turbo",
-}
-EXTENSIONS = (
-    "png jpeg jpg gif webp avif bmp ico tiff tif heic heif svg "
-    "mp3 wav ogg flac aac m4a mp4 webm mov avi mkv mpeg mpg "
-    "woff woff2 ttf otf eot zip tar gz tgz bz2 xz 7z rar pdf doc docx xls xlsx ppt pptx "
-    "wasm node so dylib dll exe o obj a lib class jar pyc pyo pem key p12 pfx lock"
-).split()
-NAMES = {
-    "agents.md", "claude.md", "gemini.md", ".mcp.json", "copilot-instructions.md",
-    "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "bun.lockb", "yarn.lock",
-    "pipfile.lock", "poetry.lock", "uv.lock", "cargo.lock", "composer.lock", "gemfile.lock",
-    "go.sum", "packages.lock.json", "packages-lock.json",
-}
-MANDATORY = sorted({
-    *(f"**/*.{ext}" for ext in EXTENSIONS), *(f"**/{name}" for name in NAMES),
-    *(f"**/{name}/**" for name in EXCLUDED_DIRS),
-    "**/*.map", "**/*.min.js", "**/*.min.css", "**/.env*", "**/.env*/**",
-    *(pattern for word in ("secret", "credential", "password", "privatekey", "private-key", "private_key")
-      for pattern in (f"**/*{word}*", f"**/*{word}*/**")),
-})
+from mortis_engine.review import file_policy as engine_policy
+
+# Mandatory exclusions come from Mortis Engine, so App graph requests pass the engine contract validation.
+VERSION = 3
+EXCLUDED_DIRS = engine_policy.EXCLUDED_DIRS
+EXTENSIONS = engine_policy.EXTENSIONS
+NAMES = engine_policy.NAMES
+MANDATORY = engine_policy.MANDATORY
 # Review text scope is independent of the structural parser's capabilities.
-TEXT_CONTEXT = [f"**/*.{ext}" for ext in "md markdown mdx rst txt adoc json yaml yml toml sql html css astro".split()]
+TEXT_CONTEXT = engine_policy.TEXT_CONTEXT
 
 
 SOURCE_PATTERN_CHARS = 4000
@@ -74,11 +56,7 @@ def additionally_excluded(path, rules):
 
 
 def excluded(path, rules=None):
-    parts = PurePosixPath(path).parts
-    if (not parts or path.startswith("/") or PurePosixPath(path).as_posix() != path or "\\" in path
-        or ".." in parts or any(ord(c) < 32 or ord(c) == 127 for c in path)):
-        return True
-    return any(matches(path.lower(), pattern) for pattern in MANDATORY) or additionally_excluded(path, rules)
+    return engine_policy.excluded(path) or additionally_excluded(path, rules)
 
 
 def review_rules(options):

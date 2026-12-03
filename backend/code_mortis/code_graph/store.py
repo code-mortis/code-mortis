@@ -11,8 +11,9 @@ from contextlib import contextmanager
 from pathlib import PurePosixPath
 from uuid import UUID
 
+from mortis_engine.code_graph.syntax import LANGUAGES
+
 from code_mortis.code_graph import errors
-from code_mortis.code_graph.syntax import LANGUAGES
 from code_mortis.core import file_policy, process
 from code_mortis.core.config import settings
 from code_mortis.core.errors import RunnerBlocked

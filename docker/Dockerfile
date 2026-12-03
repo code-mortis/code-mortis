@@ -28,9 +28,9 @@ RUN set -eu; case "$TARGETARCH" in amd64) arch=64bit ;; arm64) arch=ARM64 ;; *) 
 COPY --from=ghcr.io/astral-sh/uv:0.9.14 /uv /usr/local/bin/uv
 WORKDIR /app/backend
 COPY backend/pyproject.toml backend/uv.lock ./
-RUN uv sync --frozen --no-dev --group code-graph --no-install-project
+RUN uv sync --frozen --no-dev --no-install-project
 COPY backend/ ./
-RUN uv sync --frozen --no-dev --group code-graph && groupadd -g 10001 mortis && useradd -u 10001 -g mortis -m mortis && mkdir -p /var/cache/mortis-trivy /var/lib/code-mortis/code-graph && chown -R mortis:mortis /home/mortis /var/cache/mortis-trivy /var/lib/code-mortis
+RUN uv sync --frozen --no-dev && groupadd -g 10001 mortis && useradd -u 10001 -g mortis -m mortis && mkdir -p /var/cache/mortis-trivy /var/lib/code-mortis/code-graph && chown -R mortis:mortis /home/mortis /var/cache/mortis-trivy /var/lib/code-mortis
 COPY --chmod=755 docker/sync-worker.sh /usr/local/bin/code-mortis-sync
 COPY --from=frontend /src/frontend/dist /app/frontend/dist
 COPY LICENSE /app/

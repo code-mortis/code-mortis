@@ -9,10 +9,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from mortis_engine.code_graph.extract import extract
+from mortis_engine.code_graph.syntax import LANGUAGES
 
 from code_mortis.code_graph import client, sandbox
-from code_mortis.code_graph.extract import extract
-from code_mortis.code_graph.syntax import LANGUAGES
 from code_mortis.core import file_policy
 from code_mortis.schemas.code_graph import (
     MAX_FILE_BYTES,
@@ -31,6 +31,17 @@ def request(files=None):
                                         exclusion="excluded" if file_policy.excluded(path) else None)
                                    for path, text in files.items()
                                    for raw in [text.encode() if isinstance(text, str) else text]])
+
+
+def test_invalid_file_fact_fails_only_that_file_and_passes_host_validation():
+    name = "f" * 600  # Longer than the 512-character symbol contract.
+    payload = request({"bad.py": f"def {name}():\n    return 1\n", "good.py": "import bad\n\ndef ok():\n    return 1\n"})
+    result = client.validate_result(payload, extract(payload))
+    files = {item.path: item for item in result.files}
+    assert (files["bad.py"].status, files["bad.py"].reason, files["bad.py"].line_count) == ("failed", "parse_error", None)
+    assert files["good.py"].status == "parsed" and [item.name for item in result.symbols] == ["ok"]
+    # A failed file is not an available import target.
+    assert [(item.specifier, item.target_path) for item in result.imports] == [("bad", None)]
 
 
 def test_multilanguage_parser_fixtures():

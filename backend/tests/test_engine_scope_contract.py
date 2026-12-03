@@ -4,13 +4,13 @@ import json
 from pathlib import Path
 
 import pytest
+from mortis_engine.code_graph.extract import extract
 from test_graph_admission_policy import manifest_request
 from test_pr_planning import plan, write
 from test_pr_planning import repository as repository
 
 from code_mortis.code_graph import errors
 from code_mortis.code_graph.client import validate_result
-from code_mortis.code_graph.extract import extract
 from code_mortis.core import file_policy
 from code_mortis.reviews import engine
 from code_mortis.schemas.code_graph import CodeGraphLimits

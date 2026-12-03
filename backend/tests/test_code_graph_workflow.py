@@ -7,11 +7,11 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from mortis_engine.code_graph.extract import extract
 from sqlalchemy import event, func, select
 
 from code_mortis import jobs
 from code_mortis.code_graph import client, service, store
-from code_mortis.code_graph.extract import extract
 from code_mortis.core import process
 from code_mortis.core.config import settings
 from code_mortis.core.db import engine, now, transaction
