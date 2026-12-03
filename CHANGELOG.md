@@ -27,7 +27,7 @@ The file policy version is part of each saved plan, chat and graph:
 - Saved repository chats are hidden after the upgrade, because they were made under the previous exclusions. They stay in the database. Chat turns that are running stop.
 - Every repository with Code Graph enabled indexes again. Until then, review graph context is omitted.
 
-For Coolify, set the image anchor in `compose.coolify.yaml` to `codemortis/code-mortis:0.1.6` after publication and redeploy the existing resource. [Coolify deployment instructions](https://github.com/code-mortis/code-mortis#deploy-with-coolify)
+For Coolify, `compose.coolify.yaml` selects `codemortis/code-mortis:0.1.6`. Redeploy the existing resource after the image is published. [Coolify deployment instructions](https://github.com/code-mortis/code-mortis#deploy-with-coolify)
 
 ## 0.1.5
 
