@@ -278,7 +278,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "jsonschema", specifier = ">=4.23,<5" },
     { name = "mcp", specifier = "==2.3.0" },
-    { name = "mortis-engine", extras = ["graph"], specifier = "==0.1.10" },
+    { name = "mortis-engine", extras = ["graph"], specifier = "==0.1.11" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2,<4" },
     { name = "pydantic-settings", specifier = ">=2.8,<3" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10,<3" },
@@ -776,7 +776,7 @@ wheels = [
 
 [[package]]
 name = "mortis-engine"
-version = "0.1.10"
+version = "0.1.11"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "botocore" },
@@ -787,9 +787,9 @@ dependencies = [
     { name = "rich" },
     { name = "tomli-w" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/cf/eb/ba56a061e6abc803348967b218b03c02ac4688c40a86fe7c5de22405e538/mortis_engine-0.1.10.tar.gz", hash = "sha256:63815edab6fdac98f6cfe6c08f41dad958d6f40349245cf0d277fc895c531394", size = 467092, upload-time = "2026-12-03T19:25:33.84Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b1/4d/10c8894c20314b769269baf3be331a24d88cb848220d2e2a289a86808d65/mortis_engine-0.1.11.tar.gz", hash = "sha256:711af349487861903eead161edb75fa6b522c6d19dc8c0432234b903fc1f2fe4", size = 468583, upload-time = "2026-12-03T21:25:46.155Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ee/94/7445902a1ce8b1158f2579e440a650d4719436ddab524d1dbfee7ee3c1a5/mortis_engine-0.1.10-py3-none-any.whl", hash = "sha256:107386cdd5e657d2ec0c4f16657b165f7a661c05d136df8e3daa8c5b89f05926", size = 268480, upload-time = "2026-12-03T19:25:32.462Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/c6/f7517aa3d8574d0d8c9ca6d71826919194d3fab9b4d497ac699e13ccd8f0/mortis_engine-0.1.11-py3-none-any.whl", hash = "sha256:9ed47f299421283ae0b561c6bd8dbd61d6bc2d3e0350d2dbc14d5bab852aa59d", size = 269020, upload-time = "2026-12-03T21:25:44.928Z" },
 ]
 
 [package.optional-dependencies]

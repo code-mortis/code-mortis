@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Code Graph uses the extractor from Mortis Engine 0.1.10. Python imports of unique local modules from the repository root and package roots now resolve as `absolute_path` edges. One invalid fact fails only its own file. Tree-sitter moves to 0.27 with updated C# and PHP grammars. Every enabled repository indexes again after the upgrade. Until then, review graph context is omitted and the repository status shows the index as stale.
-- Reviews, security scans, chat and the graph use the Mortis Engine list of mandatory exclusions. It also excludes key files with other suffixes, such as `server.key.bak`, `.in` templates of excluded files, and directories such as `.codereview/`. The file policy version changes from 2 to 3.
+- Code Graph uses the extractor from Mortis Engine 0.1.11. Python imports of unique local modules from the repository root and package roots now resolve as `absolute_path` edges. One invalid fact fails only its own file. Tree-sitter moves to 0.27 with updated C# and PHP grammars. Every enabled repository indexes again after the upgrade. Until then, review graph context is omitted and the repository status shows the index as stale.
+- Reviews, security scans, chat and the graph use the Mortis Engine list of mandatory exclusions. It also excludes key files with other suffixes, such as `server.key.bak`, `.in` templates of excluded files, and directories such as `.codereview/`. Program source such as `src/api.key.ts` and files under folders such as `.github/actions/code-review/` stay eligible. The file policy version changes from 2 to 4.
 
 ### Upgrade
 

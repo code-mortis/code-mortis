@@ -6,7 +6,7 @@ from fnmatch import fnmatchcase
 from mortis_engine.review import file_policy as engine_policy
 
 # Mandatory exclusions come from Mortis Engine, so App graph requests pass the engine contract validation.
-VERSION = 3
+VERSION = 4
 EXCLUDED_DIRS = engine_policy.EXCLUDED_DIRS
 EXTENSIONS = engine_policy.EXTENSIONS
 NAMES = engine_policy.NAMES
