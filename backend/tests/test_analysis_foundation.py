@@ -142,6 +142,19 @@ def test_parallel_scan_attempts_reserve_and_settle_both_token_budgets(seed, unkn
         assert verification is not None and verification.output_tokens == 1150
 
 
+@pytest.mark.parametrize("limit", [None, 1000])
+def test_unknown_usage_blocks_dispatch_only_under_a_token_limit(seed, limit):
+    plan, tasks = planned(seed, budgets={"analysis": limit, "assessment": None, "summary": 20}, tasks=[
+        {"key": key, "stage": "analysis", "input_hash": "d" * 64, "scope": [{"path": "src/a.py"}]} for key in ("a", "b")])
+    first = claim(tasks["a"])
+    assert first and analysis.finish_task(first, usage_tokens=None, error_code="transport")
+    with transaction() as db:
+        _, unknown, _ = analysis.budget_state(db, plan, "analysis")
+        assert db.get(AnalysisAttempt, first.attempt_id).usage_state == "unknown"
+    assert unknown is (limit is not None)
+    assert (claim(tasks["b"]) is None) is (limit is not None)
+
+
 @pytest.mark.parametrize("phase", [["assessment"], {"stage": "assessment"}, 1, "summary"])
 def test_invalid_scan_budget_stage_does_not_break_reservation_or_settlement(seed, phase):
     plan, tasks = planned(seed, budgets={"security": 100, "summary": 100},
@@ -475,3 +488,22 @@ def test_additive_upgrade_keeps_mixed_history_and_jobs_without_inference(seed, c
         response = client.get(f"/api/v1/runs/legacy-{kind}")
         assert response.status_code == 200, response.text
         assert response.json()["run"]["engine"] == kind
+
+
+def test_prune_keeps_recent_active_workflow_and_referenced_jobs(seed):
+    from code_mortis.jobs import prune_finished_jobs
+
+    planned(seed)
+    old, recent = now() - timedelta(days=8), now() - timedelta(days=6)
+    with transaction() as db:
+        db.get(Job, "analysis-job").kind, db.get(Job, "analysis-job").status = "sync_pr", "done"
+        db.get(Job, "analysis-job").available_at = old
+        db.add_all([Job(id=key, kind=kind, payload={}, status=status, available_at=at) for key, kind, status, at in [
+            ("old-done", "sync_pr", "done", old), ("recent-done", "sync_pr", "done", recent),
+            ("old-queued", "sync_pr", "queued", old), ("old-failed", "sync_summary", "failed", old),
+            ("old-review", "review", "done", old)]])
+    with transaction() as db:
+        assert prune_finished_jobs(db) == 1
+    with transaction() as db:
+        assert set(db.scalars(select(Job.id))) == {
+            "analysis-job", "recent-done", "old-queued", "old-failed", "old-review"}

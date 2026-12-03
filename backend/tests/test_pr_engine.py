@@ -315,16 +315,17 @@ def test_required_oversize_fails_without_dispatch(monkeypatch):
     assert result[1]["errors"][0]["message"] == "required_context_limit"
 
 
-def test_one_schema_repair_is_bounded_and_never_counts_invalid_result(monkeypatch):
+def test_schema_repairs_are_bounded_and_never_count_invalid_result(monkeypatch):
     value, batches = plan(), prepared()
     invalid = final(batches[0]) | {"completed_units": []}
-    result, ledger = run(monkeypatch, value, batches, [response(invalid), response(invalid)])
+    result, ledger = run(monkeypatch, value, batches, [response(invalid)] * (engine.MAX_REPAIRS + 1))
     assert result[0] == "failed" and not result[1]["manifest"]["coverage"]["completed"]
-    assert len(ledger.calls) == 2 and len(ledger.appended) == 1
+    assert len(ledger.calls) == engine.MAX_REPAIRS + 1 and len(ledger.appended) == engine.MAX_REPAIRS
     assert "validation_feedback" in ledger.calls[1].messages[1].content
     assert all("Incorrect" not in json.dumps(row["result"]) for row in ledger.rows.values())
     validation = ledger.rows[batches[0].key]["result"]["validation"]
     assert validation["issues"][0]["code"] == "assigned_coverage"
+    assert all(unit.key in validation["issues"][0]["message"] for unit in batches[0].units)
     assert json.loads(ledger.calls[1].messages[1].content)["validation_diagnostics"] == validation
     assert result[1]["units"][0]["validation"] == validation
 
@@ -402,12 +403,12 @@ def test_independent_development_contract_rejections_have_safe_precise_diagnosti
 def test_schema_diagnostics_are_bounded_even_for_many_hostile_extra_fields(monkeypatch):
     value, batches = plan(), prepared()
     invalid = final(batches[0]) | {f"fixture-key-{index}-" + "x" * 1000: "PRIVATE_RESPONSE_MARKER" for index in range(30)}
-    result, ledger = run(monkeypatch, value, batches, [response(invalid), response(invalid)])
+    result, ledger = run(monkeypatch, value, batches, [response(invalid)] * (engine.MAX_REPAIRS + 1))
     diagnostics = ledger.rows[batches[0].key]["result"]["validation"]
     assert diagnostics["truncated"] and len(diagnostics["issues"]) == 8
     stored = json.dumps([row["result"] for row in ledger.rows.values()])
     assert len(stored) < 5000 and "fixture-key" not in stored and "PRIVATE_RESPONSE_MARKER" not in stored
-    assert result[0] == "failed" and len(ledger.calls) == 2
+    assert result[0] == "failed" and len(ledger.calls) == engine.MAX_REPAIRS + 1
     fallback = engine._validation_feedback(ValueError("fixture-key PRIVATE_EXCEPTION_MARKER"))
     assert fallback["issues"][0]["code"] == "invalid_result"
     assert "PRIVATE_EXCEPTION_MARKER" not in json.dumps(fallback)

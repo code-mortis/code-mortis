@@ -80,7 +80,10 @@ def budget_state(db, plan_id, stage, *, scoped_stage=None):
         remaining = select(AnalysisBudget.token_limit - AnalysisBudget.charged_tokens).where(
             AnalysisBudget.plan_id == plan_id, AnalysisBudget.stage == scoped_stage).correlate(None).scalar_subquery()
         query = query.add_columns(remaining)
-    return db.execute(query).one()
+    budget, unknown, running, *scoped = db.execute(query).one()
+    # Unknown usage stays recorded, but it only blocks dispatch when a token limit could be exceeded.
+    unknown = bool(unknown and (budget.token_limit is not None or any(value is not None for value in scoped)))
+    return budget, unknown, running, *scoped
 
 
 def lock_task_budgets(db, task):
@@ -417,7 +420,7 @@ def claim_task(task_id: str, job_id: str, job_attempt: int, *, input_tokens: int
                     return None
         budgets = lock_task_budgets(db, task)
         budget = next(row for row in budgets if row.stage == task.stage)
-        unknown = db.scalar(select(AnalysisAttempt.id).join(AnalysisTask).where(
+        unknown = any(row.token_limit is not None for row in budgets) and db.scalar(select(AnalysisAttempt.id).join(AnalysisTask).where(
             AnalysisTask.plan_id == plan.id, AnalysisTask.stage == task.stage,
             AnalysisAttempt.usage_state == "unknown").limit(1))
         timestamp = now()

@@ -2,8 +2,11 @@
 
 import asyncio
 import copy
+import errno
 import json
+import logging
 import math
+import ssl
 import time
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -17,6 +20,7 @@ from jsonschema.exceptions import SchemaError, ValidationError
 from code_mortis.core.security import clean_text, digest, safe_endpoint
 from code_mortis.schemas.inference import Request, Response, ToolCall, Usage
 
+logger = logging.getLogger(__name__)
 MAX_RESPONSE_BYTES = 20_000_000
 MAX_REQUEST_BYTES = 32_000_000
 PROTECTED = {
@@ -489,6 +493,21 @@ async def _bounded(awaitable, stopped, timeout):
             await _drain(task)
 
 
+def _log_transport_failure(code: str, exc: BaseException):
+    """Name the low-level cause; free-text messages can echo provider data, so they are never logged."""
+    causes, seen = [], set()
+    while exc is not None and id(exc) not in seen and len(causes) < 6:
+        seen.add(id(exc))
+        name = type(exc).__name__
+        if isinstance(exc, ssl.SSLError):
+            name += f"[{exc.reason}]" if isinstance(exc.reason, str) and exc.reason.isidentifier() else ""
+        elif isinstance(exc, OSError) and exc.errno:
+            name += f"[{errno.errorcode.get(exc.errno, exc.errno)}]"
+        causes.append(name)
+        exc = exc.__cause__ or exc.__context__
+    logger.warning("Inference %s failure: %s", code, " <- ".join(causes))
+
+
 async def post_json(client: httpx.AsyncClient, url: str, headers, body: dict | bytes,
                     *, stopped=lambda: False, timeout: float = 120, retry_codes=None):
     """Use exact bytes for signed requests; return (decoded object, safe request ID)."""
@@ -551,11 +570,14 @@ async def post_json(client: httpx.AsyncClient, url: str, headers, body: dict | b
             finally:
                 await response.aclose()
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            _log_transport_failure("connection", exc)
             raise InferenceError("connection", "Could not connect to the selected inference endpoint.",
                                  retryable=True, consumption_unknown=False) from exc
         except httpx.TimeoutException as exc:
+            _log_transport_failure("timeout", exc)
             raise InferenceError("timeout", "The inference request timed out; consumption is unknown.") from exc
         except httpx.HTTPError as exc:
+            _log_transport_failure("transport", exc)
             raise InferenceError("transport", "The inference connection failed; consumption is unknown.") from exc
     return await _bounded(perform(), stopped, timeout)
 

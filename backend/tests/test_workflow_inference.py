@@ -138,10 +138,19 @@ def test_post_response_failure_preserves_consumption_but_never_accepts_evidence(
         assert db.get(AnalysisBudget, (task.plan_id, "assessment")).charged_tokens == 12
 
 
-def test_unknown_consumption_retains_completed_result_but_blocks_new_tasks(workflow):
+@pytest.mark.parametrize("budget", [100_000, None])
+def test_unknown_consumption_retains_completed_result_but_blocks_new_tasks_under_a_limit(workflow, budget):
+    if budget is not None:
+        with transaction() as db:
+            run = db.get(ReviewRun, "mortis-run")
+            run.config = {**run.config, "settings": {**run.config["settings"], "assessment_token_budget": budget}}
     workflow["usage"] = False
     assert call(workflow) == ({"ok": True}, {"tokens": None})
     assert call(workflow) == ({"ok": True}, {"tokens": None})
+    if budget is None:
+        assert call(workflow, task_key="second:0") == ({"ok": True}, {"tokens": None})
+        assert len(workflow["wire"]) == 2
+        return
     with pytest.raises(InferenceOutputError, match="unknown consumption"):
         call(workflow, task_key="second:0")
     assert len(workflow["wire"]) == 1
