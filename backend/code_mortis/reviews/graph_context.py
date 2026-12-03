@@ -52,7 +52,9 @@ def prepare(options, path, sha, repo, env, review_options, credentials, stopped,
     neutral = options.get("version") == ENGINE_VERSION
     identity = {
         "version": options.get("version"), "repository_id": options["repository_id"], "commit_sha": sha,
-        "extractor_version": EXTRACTOR_VERSION, "policy_digest": options["policy_digest"],
+        # A frozen selection never queries the graph again; its files are rechecked against Git blobs below.
+        "extractor_version": saved.get("extractor_version") if saved is not None else EXTRACTOR_VERSION,
+        "policy_digest": options["policy_digest"],
     }
     if neutral:
         identity.update(assigned_path=path, base_sha=base_sha,

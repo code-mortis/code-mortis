@@ -1,6 +1,16 @@
 # Changelog
 
-## 0.1.5
+## Unreleased
+
+- Code Graph uses the extractor from Mortis Engine 0.1.10. Python imports of unique local modules from the repository root and package roots now resolve as `absolute_path` edges. One invalid fact fails only its own file. Tree-sitter moves to 0.27 with updated C# and PHP grammars. Every enabled repository indexes again after the upgrade. Until then, review graph context is omitted and the repository status shows the index as stale.
+- Reviews, security scans, chat and the graph use the Mortis Engine list of mandatory exclusions. It also excludes key files with other suffixes, such as `server.key.bak`, `.in` templates of excluded files, and directories such as `.codereview/`. The file policy version changes from 2 to 3.
+
+### Upgrade
+
+Drain review, chat and graph work before you replace the workers. The file policy version is part of each saved plan and chat:
+
+- A review that is interrupted and resumes after the upgrade stops with "The original analysis scope or execution settings changed". Its saved results stay. Start a new review.
+- Saved repository chats are hidden after the upgrade, because they were made under the previous exclusions. They stay in the database. Chat turns that are running stop.
 
 - Ask questions about a repository in **Repository chat**. Each chat is private to the person who started it and reads code, findings, and the optional Code Graph at the commit it recorded. A chat can also focus on the changes in a pull request or branch. Answers stream as they are written, cite their sources, link to findings, and can include saved documents, charts, and diagrams. Choose the model and reasoning effort for each message.
 - Administrators enable chat and set its connection, model, and limits per repository in **Settings → Chat**. Chat is off for repositories that existed before this release and on by default for repositories added later.

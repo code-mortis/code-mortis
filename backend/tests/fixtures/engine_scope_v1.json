@@ -1,7 +1,7 @@
 {
   "schema_version": "code-mortis.engine-scope/v1",
   "source_baseline": "0cfebd5",
-  "policy_version": 2,
+  "policy_version": 3,
   "note": "Deterministic policy/admission fixtures, not independently adjudicated model-quality cases. Policy eligibility alone does not prove OCR selected a file.",
   "graph_defaults": {"max_files": 1000, "max_file_bytes": 1048576, "max_source_bytes": 8388608},
   "graph_maxima": {"max_files": 5000, "max_file_bytes": 4194304, "max_source_bytes": 33554432},
@@ -37,7 +37,11 @@
     {"id": "additional-directory", "path": "fixtures/app.py", "exclusions": "fixtures", "eligible": false},
     {"id": "additional-glob", "path": "docs/page.mdx", "exclusions": "docs/**", "eligible": false},
     {"id": "custom-case-preserved", "path": "Docs/page.mdx", "exclusions": "docs/**", "eligible": true},
-    {"id": "root-glob", "path": "test_app.py", "exclusions": "**/test_*.py", "eligible": false}
+    {"id": "root-glob", "path": "test_app.py", "exclusions": "**/test_*.py", "eligible": false},
+    {"id": "review-tool-dir", "path": ".codereview/notes.py", "eligible": false},
+    {"id": "key-backup-suffix", "path": "certs/server.KEY.bak", "eligible": false},
+    {"id": "excluded-template-source", "path": "config/.env.in", "eligible": false},
+    {"id": "template-source", "path": "setup.py.in", "eligible": true}
   ],
   "graph_cases": [
     {

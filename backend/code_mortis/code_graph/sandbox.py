@@ -8,8 +8,9 @@ import resource
 import signal
 import sys
 
-from code_mortis.code_graph.extract import extract
-from code_mortis.code_graph.syntax import LANGUAGES
+from mortis_engine.code_graph.extract import extract
+from mortis_engine.code_graph.syntax import LANGUAGES
+
 from code_mortis.schemas.code_graph import (
     EXTRACTION_SECONDS,
     MAX_REQUEST_BYTES,

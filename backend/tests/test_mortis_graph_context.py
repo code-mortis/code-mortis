@@ -112,6 +112,19 @@ def test_shared_retry_freezes_selection_after_index_retention(neutral, monkeypat
     assert repeated == saved and second == first
 
 
+def test_shared_retry_after_parser_upgrade_reuses_frozen_selection(neutral, monkeypatch):
+    saved, first = prepare(neutral)
+    monkeypatch.setattr(graph_context, "EXTRACTOR_VERSION", "tree-sitter/upgraded-parser")
+    query = retrieval.query
+    monkeypatch.setattr(retrieval, "query", lambda *a: pytest.fail("Retry reselected graph evidence"))
+    repeated, second = prepare(neutral, saved=saved, remaining=0)
+    assert repeated == saved and second == first
+    # New selections still require a snapshot from the current parser.
+    monkeypatch.setattr(retrieval, "query", query)
+    fresh, supporting = prepare(neutral)
+    assert fresh["reason"] == "incompatible_context" and supporting is None
+
+
 @pytest.mark.parametrize("field,value", [("repository_id", 23), ("commit_sha", "f" * 40),
                                          ("extractor_version", "older-parser")])
 def test_retrieval_cannot_supply_a_different_identity(neutral, monkeypatch, field, value):

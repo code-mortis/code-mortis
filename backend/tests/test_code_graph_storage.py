@@ -5,6 +5,7 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
+from mortis_engine.code_graph import contracts as engine_contracts
 from pydantic import ValidationError
 from sqlalchemy import MetaData, func, select, text
 from sqlalchemy.exc import IntegrityError
@@ -164,7 +165,7 @@ def test_contract_bounds_and_skipped_file_metadata(monkeypatch):
     data["files"] = [file | {"path": f"{i}.py"} for i in range(1001)]
     with pytest.raises(ValidationError, match="configured file limits"):
         contracts.CodeGraphResult.model_validate(data)
-    monkeypatch.setattr(contracts, "MAX_RESULT_BYTES", 1000)
+    monkeypatch.setattr(engine_contracts, "MAX_RESULT_BYTES", 1000)
     with pytest.raises(ValidationError, match="serialized byte limit"):
         contracts.CodeGraphResult.model_validate(extraction())
 

@@ -2,12 +2,12 @@ import base64
 from types import SimpleNamespace
 
 import pytest
+from mortis_engine.code_graph.extract import extract
 from test_code_graph_workflow import fixture_git, run
 from test_code_graph_workflow import graph as graph
 
 from code_mortis.code_graph import client as parser
 from code_mortis.code_graph import errors, retrieval, service, store
-from code_mortis.code_graph.extract import extract
 from code_mortis.core import file_policy
 from code_mortis.core.db import transaction
 from code_mortis.models import CodeGraphRepository, Repository
