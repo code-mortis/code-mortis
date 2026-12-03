@@ -622,9 +622,15 @@ def execute_job(job_id: str):
         if retry_summary:
             log.info("summary_sync_retry id=%s attempt=%s github_status=%s delay_seconds=%s", job_id, attempt, exc.status, delay)
             return
+        detail = ""
+        if isinstance(exc, github.GitHubError):
+            # GitHub messages can echo response text; log only the status and the low-level cause type.
+            cause = exc.__cause__ or exc.__context__
+            detail = (f" github_status={exc.status} retry_after={exc.retry_after}"
+                      f" cause={type(cause).__name__ if cause else None}")
         log.warning(
-            "job_failed id=%s kind=%s run_id=%s error_type=%s retry=%s",
-            job_id, kind, payload.get("run_id"), type(exc).__name__, retry
+            "job_failed id=%s kind=%s run_id=%s error_type=%s retry=%s%s",
+            job_id, kind, payload.get("run_id"), type(exc).__name__, retry, detail
         )
         return
     else:

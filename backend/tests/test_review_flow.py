@@ -796,6 +796,26 @@ def test_publish_failure_with_missing_run_preserves_job_error(monkeypatch, error
         assert job.attempts == 1
 
 
+def test_github_job_failure_logs_status_and_cause_without_message(monkeypatch, caplog):
+    import httpx
+
+    with transaction() as db:
+        job_id = reviews.enqueue(db, "publish", {"run_id": "missing"}).id
+
+    def fail_publication(run_id):
+        try:
+            raise httpx.ConnectTimeout("secret response text")
+        except httpx.ConnectTimeout as exc:
+            raise github.GitHubError(503, "GitHub said secret-body", 2) from exc
+
+    monkeypatch.setattr(jobs, "publish_run", fail_publication)
+    with caplog.at_level("WARNING", logger=jobs.log.name):
+        jobs.execute_job(job_id)
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("job_failed"))
+    assert "error_type=GitHubError retry=True github_status=503 retry_after=2 cause=ConnectTimeout" in line
+    assert "secret" not in line
+
+
 def test_jobs_claim_once_and_recover_lost_dispatch(seed, monkeypatch):
     with transaction() as db:
         job = reviews.enqueue(db, "scan_repository", {"repository_id": 22})
