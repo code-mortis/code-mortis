@@ -122,6 +122,13 @@ def test_apply_previews_and_overwrites_existing_repositories_with_write_access(o
         assert db.get(Repository, 23).settings == {} and db.get(Repository, 24).settings == {}
 
 
+def test_apply_requires_saved_settings_without_reporting_a_false_conflict(organization, client, github_stub):
+    response = client.post(f"{SETTINGS}/apply", json={"dry_run": True, "expected_updated_at": None})
+    assert response.status_code == 422 and "Save organization settings" in response.json()["detail"]
+    stale = client.post(f"{SETTINGS}/apply", json={"dry_run": True, "expected_updated_at": "2026-01-01T00:00:00Z"})
+    assert stale.status_code == 409
+
+
 def test_apply_refuses_to_leave_an_enabled_repository_without_a_model(organization, client, github_stub):
     with transaction() as db:
         db.add(Connection(id="blank", name="Blank", provider="openai", protocol="openai", model="",

@@ -361,8 +361,8 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
           </div>}
           <div className="flex flex-wrap items-center justify-end gap-2">
             <p role="status" className="mr-auto text-sm text-muted-foreground empty:sr-only">{dirty ? "Unsaved changes" : ""}</p>
-            <Button type="button" variant="outline" disabled={dirty || apply.isPending || save.isPending} aria-haspopup="dialog"
-              title={dirty ? "Save your changes first." : undefined} onClick={() => void openPreview()}>
+            <Button type="button" variant="outline" disabled={dirty || !baseline.updated_at || apply.isPending || save.isPending}
+              aria-haspopup="dialog" title={dirty || !baseline.updated_at ? "Save your changes first." : undefined} onClick={() => void openPreview()}>
               {apply.isPending && !preview ? "Checking repositories…" : "Apply to existing repositories"}
             </Button>
             <Button type="submit" disabled={save.isPending}>{save.isPending ? "Saving…" : "Save"}</Button>

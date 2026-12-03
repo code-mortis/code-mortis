@@ -9821,6 +9821,11 @@ test("organization settings save templates and apply them after a preview", asyn
   await page.getByRole("option", { name: "high", exact: true }).click();
   await expect(form.getByRole("status")).toHaveText("Unsaved changes");
   await expect(form.getByRole("button", { name: "Apply to existing repositories" })).toBeDisabled();
+  await page.reload();
+  // Organizations without saved settings have no template to apply yet.
+  await expect(form.getByRole("button", { name: "Apply to existing repositories" })).toBeDisabled();
+  await form.getByLabel("Review effort", { exact: true }).click();
+  await page.getByRole("option", { name: "high", exact: true }).click();
   await page.getByRole("navigation", { name: "Organization settings sections" }).getByRole("link", { name: "AI defaults" }).click();
   await form.getByLabel("Default AI connection", { exact: true }).click();
   await page.getByRole("option", { name: "Team reviews", exact: true }).click();

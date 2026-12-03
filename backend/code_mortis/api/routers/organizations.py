@@ -155,8 +155,11 @@ def apply_organization_settings(owner: Owner, body: OrganizationApplyInput, db: 
 
 def _current_template(db, installation, body):
     row = db.get(OrganizationSettings, installation.account_id)
-    if row is None or row.updated_at != body.expected_updated_at:
+    # A missing row matches updated_at=None, as in the settings read and update endpoints.
+    if (row.updated_at if row else None) != body.expected_updated_at:
         raise HTTPException(409, "Organization settings changed. Reload settings and try again.")
+    if row is None:
+        raise HTTPException(422, "Save organization settings before applying them to existing repositories.")
     return row
 
 
