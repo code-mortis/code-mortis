@@ -12,6 +12,8 @@ Drain review, chat and graph work before you replace the workers. The file polic
 - A review that is interrupted and resumes after the upgrade stops with "The original analysis scope or execution settings changed". Its saved results stay. Start a new review.
 - Saved repository chats are hidden after the upgrade, because they were made under the previous exclusions. They stay in the database. Chat turns that are running stop.
 
+## 0.1.5
+
 - Ask questions about a repository in **Repository chat**. Each chat is private to the person who started it and reads code, findings, and the optional Code Graph at the commit it recorded. A chat can also focus on the changes in a pull request or branch. Answers stream as they are written, cite their sources, link to findings, and can include saved documents, charts, and diagrams. Choose the model and reasoning effort for each message.
 - Administrators enable chat and set its connection, model, and limits per repository in **Settings → Chat**. Chat is off for repositories that existed before this release and on by default for repositories added later.
 - Chats run on a dedicated `chat-worker` service, so they do not delay PR summaries. The worker runs four chats at a time (`CM_CHAT_CONCURRENCY`), with at most two for each repository. The sync worker also runs the chat dispatcher.
