@@ -488,3 +488,22 @@ def test_additive_upgrade_keeps_mixed_history_and_jobs_without_inference(seed, c
         response = client.get(f"/api/v1/runs/legacy-{kind}")
         assert response.status_code == 200, response.text
         assert response.json()["run"]["engine"] == kind
+
+
+def test_prune_keeps_recent_active_workflow_and_referenced_jobs(seed):
+    from code_mortis.jobs import prune_finished_jobs
+
+    planned(seed)
+    old, recent = now() - timedelta(days=8), now() - timedelta(days=6)
+    with transaction() as db:
+        db.get(Job, "analysis-job").kind, db.get(Job, "analysis-job").status = "sync_pr", "done"
+        db.get(Job, "analysis-job").available_at = old
+        db.add_all([Job(id=key, kind=kind, payload={}, status=status, available_at=at) for key, kind, status, at in [
+            ("old-done", "sync_pr", "done", old), ("recent-done", "sync_pr", "done", recent),
+            ("old-queued", "sync_pr", "queued", old), ("old-failed", "sync_summary", "failed", old),
+            ("old-review", "review", "done", old)]])
+    with transaction() as db:
+        assert prune_finished_jobs(db) == 1
+    with transaction() as db:
+        assert set(db.scalars(select(Job.id))) == {
+            "analysis-job", "recent-done", "old-queued", "old-failed", "old-review"}

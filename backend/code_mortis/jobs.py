@@ -9,7 +9,7 @@ from celery import Celery
 from celery.signals import worker_process_init, worker_process_shutdown, worker_shutdown
 from redis import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy import and_, case, delete, func, or_, select, update
 
 from code_mortis.core import organizations
 from code_mortis.core.analysis import cancel_tasks_in_transaction, fingerprint
@@ -20,13 +20,17 @@ from code_mortis.core.security import unseal
 from code_mortis.core.telemetry import init_sentry
 from code_mortis.integrations import github, installations, llm
 from code_mortis.models import (
+    AnalysisPlan,
+    CodeGraphSnapshot,
     Connection,
     Finding,
+    InferenceAdmission,
     Installation,
     Job,
     OrganizationSettings,
     PullRequest,
     Repository,
+    RepositoryChatTurn,
     ReviewRun,
     SecurityFinding,
     SecurityScan,
@@ -870,6 +874,22 @@ def schedule_reconciliation():
             enqueue_reconciliation(
                 db, "sync_pr", {"repository_id": pr.repository_id, "number": pr.number, "automatic": False}
             )
+    with transaction() as db:
+        prune_finished_jobs(db)
+
+
+# Reconciliation re-enqueues these every few minutes; only queued or running rows are ever read back.
+PRUNABLE_JOB_KINDS = ("sync_pr", "security_issue_sync", "sync_summary", "security_refresh", "code_graph_refresh",
+                      "sync_repositories", "code_graph_cleanup", "sync_check")
+
+
+def prune_finished_jobs(db, *, keep=timedelta(days=7), limit=5000):
+    """Delete old finished maintenance jobs; rows that saved work references stay."""
+    referenced = [select(model.job_id).where(model.job_id == Job.id).exists()
+                  for model in (AnalysisPlan, InferenceAdmission, RepositoryChatTurn, CodeGraphSnapshot)]
+    doomed = select(Job.id).where(Job.status == "done", Job.kind.in_(PRUNABLE_JOB_KINDS),
+                                  Job.available_at < now() - keep, *[~exists for exists in referenced]).limit(limit)
+    return db.execute(delete(Job).where(Job.id.in_(doomed.scalar_subquery()))).rowcount
 
 
 @celery.task(name="mortis.organization_budgets")
