@@ -644,6 +644,38 @@ def test_generation_has_independent_allowance_and_no_repeat(seed, generation, st
         assert run.status == status and reviews.publication_plan(db, run) == []
 
 
+@pytest.mark.parametrize("unchanged", [True, False])
+def test_later_push_keeps_an_accurate_summary_verbatim(seed, generation, monkeypatch, unchanged):
+    completed_run()
+    identity = ready_run()
+    seen = []
+
+    def infer(*args, **kwargs):
+        seen.append((copy.deepcopy(args[2]), kwargs))
+        response = {**copy.deepcopy(RESULT), "narrative": "Rewritten narrative.", "unchanged": unchanged}
+        return kwargs["validator"](response, args[2]), {"tokens": 50}
+
+    monkeypatch.setattr(verification, "mortis_verify", infer)
+    generate(identity)
+    (context, options), = seen
+    assert context["previous_summary"] == RESULT
+    assert "unchanged" in options["schema"]["properties"] and "previous_summary" in options["instructions"]
+    with transaction() as db:
+        summary = db.get(ReviewRun, identity).summary
+        assert summary["status"] == "completed" and summary["tokens"] == 50
+        assert summary["result"]["narrative"] == (RESULT["narrative"] if unchanged else "Rewritten narrative.")
+
+
+def test_previous_summary_outside_the_current_scope_is_not_offered(seed, generation):
+    earlier = completed_run()
+    with transaction() as db:
+        run = db.get(ReviewRun, earlier)
+        run.summary = {**run.summary, "result": {**RESULT, "groups": [{**RESULT["groups"][0], "paths": ["src/removed.py"]}]}}
+    generate(ready_run())
+    (args, options), = generation
+    assert "previous_summary" not in args[2] and "unchanged" not in options["schema"]["properties"]
+
+
 @pytest.mark.parametrize("native", [False, True])
 def test_legacy_summary_settings_keep_default_limits(seed, generation, monkeypatch, native):
     identity = ready_run()
