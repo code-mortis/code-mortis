@@ -959,7 +959,9 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
           {!history.isPending && !history.error && savedChats.length === 0 && !detailDenied &&
             <p className="px-3 py-2 text-sm text-muted-foreground">{historyQuery ? "No chats match your search." : "Saved chats will appear here."}</p>}
           {savedChats.length > 0 && <ul className="min-h-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto">
-            {savedChats.map((saved) => <li key={saved.id} className="group/chat flex min-w-0 items-center gap-1">
+            {savedChats.map((saved) => <li key={saved.id} className={"group/chat flex min-w-0 items-center gap-1 rounded-lg pr-1 transition-colors"
+              // The row, not only the link, shows hover and selection, so the actions button sits inside the highlight.
+              + (renaming?.id === saved.id ? "" : " hover:bg-muted has-[a[aria-current=page]]:bg-accent has-[a[aria-current=page]]:text-accent-foreground")}>
               {renaming?.id === saved.id ? <form className="flex-1 px-1 py-1" onSubmit={(event) => {
                 event.preventDefault();
                 if (renaming.title.trim()) manage.mutate({ chatId: saved.id, title: renaming.title.trim() });
@@ -971,7 +973,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
               </form> : <Link to={{ pathname: location.pathname, search: "?" + new URLSearchParams({ chat: saved.id }) }}
                 state={location.state} aria-current={selected === saved.id ? "page" : undefined}
                 aria-disabled={send.isPending || undefined}
-                className="flex min-h-10 min-w-0 flex-1 items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:bg-accent aria-[current=page]:text-accent-foreground pointer-coarse:min-h-11"
+                className="flex min-h-10 min-w-0 flex-1 items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:min-h-11"
                 onClick={(event) => {
                   if (send.isPending) { event.preventDefault(); return; }
                   setHistoryOpen(false);

@@ -97,7 +97,7 @@ export function AppSidebar({ admin }: { admin: boolean }) {
   </SidebarMenu>;
   return <SidebarFrame label="Repository sections">
     {menu(items)}
-    {menu(explore)}
+    {menu(explore, "mt-1")}
     {settings.length > 0 && menu(settings, "mt-auto pt-4")}
   </SidebarFrame>;
 }

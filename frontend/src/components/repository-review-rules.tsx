@@ -375,11 +375,20 @@ export function ReviewRulesEditor({ scope, rules: savedRules, endpoint, reposito
         {rows.map(({ rule, index }) => {
           const name = rule.name.trim() || "Untitled rule";
           const targets = [rule.files?.length && "Files", ruleGlobs(rule).length && "Globs"].filter(Boolean).join(" · ");
-          return <li key={index} className="settings-record settings-rule-row px-4 py-4 text-sm md:px-5 md:py-3">
+          return <li key={index} className="settings-record settings-rule-row cursor-pointer px-4 py-4 text-sm transition-colors hover:bg-muted/50 md:px-5 md:py-3"
+            onClick={(event) => {
+              // The switch and the menu keep their own action; a click anywhere else in the row edits the rule.
+              if (save.isPending || (event.target as Element).closest("button, a, input, [role=menuitem]")) return;
+              returnFocus.current = event.currentTarget.querySelector("h2 button");
+              openEditor(index);
+            }}>
             <div className="settings-identity flex min-w-0 items-center gap-3">
               <ListChecks aria-hidden="true" className="size-4 shrink-0 text-primary" />
               <div className="min-w-0 flex-1">
-                <h2 className="truncate font-medium" title={name}>{name}</h2>
+                <h2 className="truncate font-medium" title={name}>
+                  <button type="button" className="inline rounded-sm text-left disabled:cursor-default" disabled={save.isPending}
+                    onClick={(event) => { returnFocus.current = event.currentTarget; openEditor(index); }}>{name}</button>
+                </h2>
                 <p className="mt-2 truncate text-xs text-muted-foreground">{rule.instructions}</p>
               </div>
             </div>
