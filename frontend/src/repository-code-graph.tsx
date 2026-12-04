@@ -293,7 +293,7 @@ function GraphWorkspace({ base, scope, snapshot, commit, refresh, settings }: {
   const chip = "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs text-muted-foreground pointer-coarse:h-11";
   return <>
     <CodeGraphHeader actions={<>{focusBar}{settings}<GraphFilters filters={filters} options={filterOptions} focused={!!focusPath} onChange={setFilters} /></>} />
-    <div data-slot="code-graph-surface" className="relative isolate -mt-2 -mb-6 h-[max(26rem,calc(100dvh-12.25rem))] min-w-0 lg:-mb-8 lg:h-[max(26rem,calc(100dvh-7.75rem))]">
+    <div data-slot="code-graph-surface" className="relative isolate -mt-2 -mb-6 ml-[calc((100%-100cqw)/2)] w-[100cqw] h-[max(26rem,calc(100dvh-12.25rem))] min-w-0 lg:-mb-8 lg:h-[max(26rem,calc(100dvh-7.75rem))]">
       {canvasView.current && <div className={`absolute inset-0 ${graphVisible ? "" : "invisible pointer-events-none"}`}>
         <RepositoryGraphCanvas
           graph={canvasView.current.graph} viewKey={canvasView.current.key}
