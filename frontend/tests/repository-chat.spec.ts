@@ -1033,3 +1033,68 @@ test("highlight code files in the artifact sheet", async ({ page }) => {
   await expect(code.locator("code.language-python .hljs-keyword").first()).toHaveText("def");
   await expect(code.locator("[data-slot=code-line-numbers]")).toHaveText("1\n2");
 });
+
+const proposals: Schema["ChatRuleSet"] = { kind: "rules", title: "Proposed rules", rules: [
+  { name: "Validate queue input", instructions: "Check that queued jobs validate their payload.", globs: ["src/review/**"],
+    files: [], glob: "", active: true, rationale: "The queue accepts external payloads.", citations: ["source-1"] },
+  { name: "Existing", instructions: "Already saved.", globs: [], files: [sourcePath], glob: "", active: true,
+    rationale: "Duplicate of a saved rule.", citations: ["source-1"] },
+] };
+const savedRule: Schema["StoredReviewRule"] = { name: "Existing", instructions: "Already saved.", glob: "", files: [sourcePath], active: true };
+
+async function asAdmin(page: Page) {
+  await page.route("**/api/v1/auth/me", (route) => route.fulfill({ json: { id: 7, login: "developer", role: "admin", csrf: "csrf", avatar_url: "" } }));
+}
+
+async function openRules(page: Page) {
+  await page.goto(chatPage + "?chat=" + savedId);
+  await page.getByRole("button", { name: "Artifacts (1)" }).click();
+  await page.getByRole("dialog", { name: "Saved artifacts" }).getByRole("button", { name: /Proposed rules/ }).click();
+  return page.getByRole("dialog").filter({ has: page.getByRole("heading", { name: "Proposed rules" }) });
+}
+
+test("admins add proposed review rules from a chat one at a time", async ({ page }) => {
+  const server = await mockRepository(page, undefined, { review_rules: [savedRule] });
+  server.saved.set(savedId, { ...summary(savedId, "Rules"), turns: [{ ...turn(prompt, "done", "rules"), answer: { ...answer, artifacts: [proposals] } }] });
+  await asAdmin(page);
+  const puts: Schema["ReviewRulesUpdate"][] = [];
+  await page.route("**/api/v1/repositories/22/review-rules", (route) => {
+    const body = route.request().postDataJSON() as Schema["ReviewRulesUpdate"];
+    puts.push(body);
+    return route.fulfill({ json: [...body.expected_rules, body.change.operation === "add" ? body.change.rule : savedRule] });
+  });
+  const sheet = await openRules(page);
+  await expect(sheet.getByText("The queue accepts external payloads.")).toBeVisible();
+  await expect(sheet.getByRole("button", { name: "Added Existing" })).toBeDisabled();
+  await sheet.getByRole("button", { name: "Add rule Validate queue input" }).click();
+  await expect(sheet.getByRole("button", { name: "Added Validate queue input" })).toBeDisabled();
+  expect(puts).toEqual([{ expected_rules: [savedRule], change: { operation: "add", rule: {
+    name: "Validate queue input", instructions: "Check that queued jobs validate their payload.", glob: "",
+    files: [], globs: ["src/review/**"], active: true } } }]);
+  const file = await download(page, sheet.getByRole("button", { name: "Download JSON" }));
+  expect(file.name).toBe("proposed-rules.json");
+  expect(JSON.parse(file.text)).toEqual(proposals.rules);
+});
+
+test("members see proposed review rules without an add action", async ({ page }) => {
+  const server = await mockRepository(page, undefined, { review_rules: [] });
+  server.saved.set(savedId, { ...summary(savedId, "Rules"), turns: [{ ...turn(prompt, "done", "rules"), answer: { ...answer, artifacts: [proposals] } }] });
+  const sheet = await openRules(page);
+  await expect(sheet.getByRole("heading", { name: "Validate queue input" })).toBeVisible();
+  await expect(sheet.getByRole("button", { name: /Add rule|Added/ })).toHaveCount(0);
+});
+
+test("suggest rules opens a prefilled rules request that waits for Send", async ({ page }) => {
+  const server = await mockRepository(page, undefined, { review_rules: [] });
+  await asAdmin(page);
+  await page.goto(repository + "/custom-rules");
+  await page.getByRole("link", { name: "Suggest rules" }).click();
+  await expect(page).toHaveURL(new RegExp(chatPage + "$"));
+  await expect(composer(page)).toHaveValue("Propose review rules for this repository.");
+  expect(server.submissions).toHaveLength(0);
+  await send(page).click();
+  await expect.poll(() => server.submissions.length).toBe(1);
+  expect(server.submissions[0]).toMatchObject({ output: "rules", question: "Propose review rules for this repository." });
+  await page.getByRole("button", { name: "New chat", exact: true }).first().click();
+  await expect(composer(page)).toHaveValue("");
+});

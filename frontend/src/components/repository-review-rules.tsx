@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ListChecks, MoreHorizontal, Plus, X } from "lucide-react";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { ListChecks, MoreHorizontal, Plus, Sparkles, X } from "lucide-react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { api, type Repository, type Schema } from "../api";
@@ -119,26 +119,33 @@ function RuleFileInput({ id, repository, value, selected, disabled, onChange, on
   </Combobox>;
 }
 
+export async function storeRepositoryRules(cache: QueryClient, repositoryId: number, next: Schema["StoredReviewRule"][]) {
+  await cache.cancelQueries({ queryKey: ["/repositories"], exact: true });
+  cache.setQueryData<Repository[]>(["/repositories"], (repositories) => repositories?.map((row) =>
+    row.id === repositoryId ? { ...row, review_rules: next } : row));
+}
+
+export const ruleSuggestionState = { ruleSuggestion: true } as const;
+
 export function RepositoryReviewRules({ repository }: { repository: Repository }) {
   const cache = useQueryClient();
   const owner = repository.full_name.split("/")[0];
   const count = repository.organization_rule_count ?? 0;
   return <ReviewRulesEditor scope="repository" repository={repository} rules={repository.review_rules ?? noRules}
     endpoint={`/repositories/${repository.id}/review-rules`}
-    onSaved={async (next) => {
-      await cache.cancelQueries({ queryKey: ["/repositories"], exact: true });
-      cache.setQueryData<Repository[]>(["/repositories"], (repositories) => repositories?.map((row) =>
-        row.id === repository.id ? { ...row, review_rules: next } : row));
-    }}
+    onSaved={(next) => storeRepositoryRules(cache, repository.id, next)}
+    actions={repository.chat_settings?.enabled !== false && <Button asChild variant="outline">
+      <Link to={`/repositories/${repository.id}/chat`} state={ruleSuggestionState}><Sparkles aria-hidden="true" /> Suggest rules</Link>
+    </Button>}
     notice={count > 0 && <p className="mt-4 text-xs leading-relaxed text-muted-foreground">
       {count === 1 ? "1 active organization rule also applies" : `${count} active organization rules also apply`} before these rules.{" "}
       <Link className="underline underline-offset-2 hover:text-foreground" to={`/organizations/${encodeURIComponent(owner)}/custom-rules`}>Manage organization rules</Link>
     </p>} />;
 }
 
-export function ReviewRulesEditor({ scope, rules: savedRules, endpoint, repository, onSaved, notice }: {
+export function ReviewRulesEditor({ scope, rules: savedRules, endpoint, repository, onSaved, notice, actions }: {
   scope: "repository" | "organization"; rules: Schema["StoredReviewRule"][]; endpoint: string;
-  repository?: Repository; onSaved: (rules: Rule[]) => Promise<void> | void; notice?: ReactNode;
+  repository?: Repository; onSaved: (rules: Rule[]) => Promise<void> | void; notice?: ReactNode; actions?: ReactNode;
 }) {
   const id = useId();
   const { state } = useLocation();
@@ -262,7 +269,8 @@ export function ReviewRulesEditor({ scope, rules: savedRules, endpoint, reposito
   }
 
   return <section aria-labelledby={`${id}-heading`} className="min-w-0">
-    <PageTitle title="Custom rules" headingProps={{ id: `${id}-heading` }} actions={
+    <PageTitle title="Custom rules" headingProps={{ id: `${id}-heading` }} actions={<>
+      {actions}
       <Button ref={addButton} type="button" aria-haspopup="dialog" disabled={save.isPending || rules.length >= 50}
         onClick={(event) => {
           returnFocus.current = event.currentTarget;
@@ -270,7 +278,7 @@ export function ReviewRulesEditor({ scope, rules: savedRules, endpoint, reposito
         }}>
         <Plus aria-hidden="true" /> Add rule
       </Button>
-    }>
+    </>}>
       {scope === "organization"
         ? "Give Mortis instructions for matching files in every repository of this organization. Repository rules apply after these."
         : "Give Mortis instructions for matching files in pull request reviews."}

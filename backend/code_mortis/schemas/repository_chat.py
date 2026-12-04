@@ -6,9 +6,9 @@ from uuid import UUID
 
 from pydantic import AfterValidator, Field, StringConstraints, model_validator
 
-from code_mortis.schemas.common import StrictModel
+from code_mortis.schemas.common import ReviewRule, StrictModel
 
-OutputKind = Literal["auto", "chart", "diagram", "plan", "file"]
+OutputKind = Literal["auto", "chart", "diagram", "plan", "file", "rules"]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 # Git ref rules: no control characters, spaces or ref syntax, and no leading dash.
 def git_ref_name(value):
@@ -86,6 +86,17 @@ class ChatDiagram(StrictModel):
         return self
 
 
+class ProposedRule(ReviewRule):
+    rationale: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    citations: list[str] = Field(min_length=1, max_length=8)
+
+
+class ChatRuleSet(StrictModel):
+    kind: Literal["rules"]
+    title: Label
+    rules: list[ProposedRule] = Field(min_length=1, max_length=10)
+
+
 class ChatChoice(StrictModel):
     label: Label
     description: str = Field(min_length=1, max_length=400)
@@ -108,7 +119,7 @@ class ChatQuestion(StrictModel):
 class ChatAnswer(StrictModel):
     message: str = Field(min_length=1)
     citations: list[str] = Field(max_length=32)
-    artifacts: list[ChatDocument | ChatChart | ChatDiagram] = Field(max_length=4)
+    artifacts: list[ChatDocument | ChatChart | ChatDiagram | ChatRuleSet] = Field(max_length=4)
     questions: list[ChatQuestion] = Field(default_factory=list, max_length=3)
 
 
@@ -172,7 +183,7 @@ class ChatArtifactSummary(StrictModel):
     chat_title: str
     turn_id: str
     index: int
-    kind: Literal["plan", "file", "chart", "diagram"]
+    kind: Literal["plan", "file", "chart", "diagram", "rules"]
     name: str
     commit_sha: str
     created_at: datetime

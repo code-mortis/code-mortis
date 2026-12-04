@@ -80,7 +80,8 @@ const authError = (error?: ApiError | null) => [401, 403, 404, 409].includes(err
 const pendingLabel = (status: string, phase?: keyof typeof chatPhases) => phase
   ? chatPhases[phase] : status === "queued" ? chatPhases.queued : "Thinking…";
 const artifactId = (turnId: string, index: number) => turnId + "-" + index;
-const artifactType = { plan: "Plan", file: "File", chart: "Chart", diagram: "Diagram" } as const;
+const artifactType = { plan: "Plan", file: "File", chart: "Chart", diagram: "Diagram", rules: "Rules" } as const;
+const ruleSuggestionQuestion = "Propose review rules for this repository.";
 
 const efforts: { value: Effort; label: string }[] = [
   { value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" },
@@ -626,9 +627,13 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   const modelKey = (model ? model.connection_id + "\u0000" + model.model : "") + "\u0000" + effort;
   const scopeKey = requestedScope.pr ? "pr:" + requestedScope.pr : requestedScope.branch ? "branch:" + requestedScope.branch : "";
   const draftKey = selected ?? "new:" + findingKey(linkedFinding) + ":" + scopeKey;
+  // The Rules page opens a new chat with a rules request; the user still reviews and sends it.
+  // Navigation keeps location.state, so the request seeds only the first new chat.
+  const [ruleSuggestion, setRuleSuggestion] = useState(() => (location.state as { ruleSuggestion?: unknown } | null)?.ruleSuggestion === true);
+  const suggestRules = ruleSuggestion && !selected && !linkedFinding;
   const draft = drafts[draftKey] ?? {
-    question: linkedFinding ? "Explain this finding and where it was detected." : "",
-    output: "auto",
+    question: linkedFinding ? "Explain this finding and where it was detected." : suggestRules ? ruleSuggestionQuestion : "",
+    output: suggestRules ? "rules" : "auto",
     finding: linkedFinding,
   };
   const attachedFinding = draft.finding;
@@ -733,6 +738,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
           delete next[draftKey];
           return next;
         });
+        if (!reply) setRuleSuggestion(false);
         follow.current = true;
         if (selected) updateTurn(chatId, turn);
         else {
@@ -1035,7 +1041,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
             <SheetDescription>Saved repository chat artifact</SheetDescription>
           </SheetHeader>
           <div className="pt-1">
-            <ChatArtifact artifact={artifact} revise={artifact.kind === "plan" && !cannotEdit
+            <ChatArtifact artifact={artifact} repositoryId={Number(repositoryId)} canAddRules={admin} revise={artifact.kind === "plan" && !cannotEdit
               ? () => revisePlan(artifact.filename) : undefined} />
           </div>
         </div>}

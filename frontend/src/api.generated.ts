@@ -3044,7 +3044,7 @@ export interface components {
             /** Citations */
             citations: string[];
             /** Artifacts */
-            artifacts: (components["schemas"]["ChatDocument"] | components["schemas"]["ChatChart"] | components["schemas"]["ChatDiagram"])[];
+            artifacts: (components["schemas"]["ChatDocument"] | components["schemas"]["ChatChart"] | components["schemas"]["ChatDiagram"] | components["schemas"]["ChatRuleSet"])[];
             /** Questions */
             questions?: components["schemas"]["ChatQuestion"][];
         };
@@ -3075,7 +3075,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "plan" | "file" | "chart" | "diagram";
+            kind: "plan" | "file" | "chart" | "diagram" | "rules";
             /** Name */
             name: string;
             /** Commit Sha */
@@ -3185,7 +3185,7 @@ export interface components {
              * @default auto
              * @enum {string}
              */
-            output: "auto" | "chart" | "diagram" | "plan" | "file";
+            output: "auto" | "chart" | "diagram" | "plan" | "file" | "rules";
             finding?: components["schemas"]["ChatFindingRef"] | null;
             /** Connection Id */
             connection_id?: string | null;
@@ -3225,6 +3225,18 @@ export interface components {
             pinned_sha: string;
             /** Latest Sha */
             latest_sha: string | null;
+        };
+        /** ChatRuleSet */
+        ChatRuleSet: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "rules";
+            /** Title */
+            title: string;
+            /** Rules */
+            rules: components["schemas"]["ProposedRule"][];
         };
         /** ChatSettings */
         ChatSettings: {
@@ -3355,7 +3367,7 @@ export interface components {
              * @default auto
              * @enum {string}
              */
-            output: "auto" | "chart" | "diagram" | "plan" | "file";
+            output: "auto" | "chart" | "diagram" | "plan" | "file" | "rules";
             /** Status */
             status: string;
             finding?: components["schemas"]["ChatFindingRef"] | null;
@@ -4890,6 +4902,31 @@ export interface components {
             token: string;
             /** Missing Token */
             missing_token?: string | null;
+        };
+        /** ProposedRule */
+        ProposedRule: {
+            /** Name */
+            name: string;
+            /** Instructions */
+            instructions: string;
+            /**
+             * Glob
+             * @default
+             */
+            glob: string;
+            /** Files */
+            files?: string[];
+            /** Globs */
+            globs?: string[];
+            /**
+             * Active
+             * @default true
+             */
+            active: boolean;
+            /** Rationale */
+            rationale: string;
+            /** Citations */
+            citations: string[];
         };
         /** PullOverview */
         PullOverview: {
@@ -7626,7 +7663,7 @@ export interface operations {
         parameters: {
             query?: {
                 page?: number;
-                kind?: ("plan" | "file" | "chart" | "diagram") | null;
+                kind?: ("plan" | "file" | "chart" | "diagram" | "rules") | null;
             };
             header?: never;
             path: {

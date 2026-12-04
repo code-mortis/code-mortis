@@ -20,7 +20,9 @@ from code_mortis.models import (
     AnalysisPlan,
     AnalysisTask,
     CodeGraphRepository,
+    CustomReviewRule,
     InferenceAdmission,
+    Installation,
     Job,
     Repository,
     RepositoryChat,
@@ -33,6 +35,10 @@ ROOT = "/api/v1/repositories/22/chats"
 SHA = "a" * 40
 FINDING_SHA = "b" * 40
 BRANCH_SHA = "c" * 40
+
+
+RULE = {"name": "Validate route input", "instructions": "Check that each route validates its input.", "glob": "",
+        "files": [], "globs": ["*.py"], "active": True, "rationale": "Routes are registered in app.py.", "citations": ["source-1"]}
 
 
 def plan(title="Add search"):
@@ -106,6 +112,8 @@ def chat_api(seed, github_stub, client, monkeypatch):
                                         "detail": "Index the repository before I can verify where to add the search route."}
         elif "validation_feedback" in context and "repair_artifact" in state:
             output["artifacts"] = [state["repair_artifact"]]
+        elif "first_artifact" in state:
+            output["artifacts"] = [state["first_artifact"]]
         elif context["planning"] and not state.get("vague_plan"):
             output["plan"] = plan(state.get("plan_title", "Add search"))
             if "finding_context" in context:
@@ -297,14 +305,41 @@ def test_chat_repairs_a_bad_citation_once(chat_api, client):
     {"kind": "file", "filename": "report.txt", "content": "Results"},
     {"kind": "chart", "title": "Totals", "unit": "files", "points": [{"label": "Python", "value": 1}]},
     {"kind": "diagram", "title": "Flow", "nodes": ["Start"], "edges": []},
+    {"kind": "rules", "title": "Proposed rules", "rules": [RULE]},
 ])
 def test_empty_artifact_reply_requires_repair(chat_api, client, artifact):
     path, body, state, calls = chat_api
     state["repair_artifact"] = artifact
     jobs.execute_job(submit(client, path, {**body, "output": artifact["kind"]}))
     turn = client.get(path).json()["turns"][0]
-    assert turn["status"] == "done" and turn["answer"]["artifacts"] == [artifact]
+    # Saved rules omit an empty file list, as stored review rules do.
+    saved = {**artifact, "rules": [{k: v for k, v in RULE.items() if k != "files"}]} if artifact["kind"] == "rules" else artifact
+    assert turn["status"] == "done" and turn["answer"]["artifacts"] == [saved]
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize("change", [{"citations": ["source-9"]}, {"files": ["missing.py"]}, {"files": ["./app.py"]}])
+def test_rule_proposals_must_use_turn_evidence(chat_api, client, change):
+    path, body, state, calls = chat_api
+    with transaction() as db:
+        db.get(Installation, 10).account_id = 77
+        # Members cannot read organization or workspace rules, and inactive rules do not apply.
+        db.add_all([
+            CustomReviewRule(scope="repository", repository_id=22, position=0,
+                             definition={"name": "Existing", "instructions": "Check app.py.", "globs": ["app.py"]}),
+            CustomReviewRule(scope="repository", repository_id=22, position=1,
+                             definition={"name": "Paused", "instructions": "Check.", "active": False}),
+            CustomReviewRule(scope="organization", account_id=77, position=0, definition={"name": "Org", "instructions": "Check."}),
+            CustomReviewRule(scope="workspace", position=0, definition={"name": "Workspace", "instructions": "Check."}),
+        ])
+    repaired = {"kind": "rules", "title": "Proposed rules", "rules": [{**RULE, "files": ["app.py"]}]}
+    state.update(first_artifact={**repaired, "rules": [{**RULE, **change}]}, repair_artifact=repaired)
+    jobs.execute_job(submit(client, path, {**body, "output": "rules", "question": "Propose review rules."}))
+    turn = client.get(path).json()["turns"][0]
+    assert turn["status"] == "done" and turn["answer"]["artifacts"] == [repaired]
+    data = provider_context(calls)
+    assert "validation_feedback" in data and "Return one rules artifact" in calls[-1]["messages"][0]["content"]
+    assert data["existing_rules"] == [{"name": "Existing", "globs": ["app.py"], "files": []}]
 
 
 def test_explicit_markdown_quickstart_overrides_incorrect_plan_route(chat_api, client):
@@ -979,6 +1014,11 @@ def test_artifacts_page_lists_saved_artifacts_of_visible_chats(chat_api, client)
     assert client.get(artifacts, params={"kind": "chart"}).json() == {"items": [], "total": 0, "page": 1, "page_size": 25}
     assert client.get(artifacts, params={"page": 0}).status_code == 422
     assert client.get(artifacts, params={"kind": "other"}).status_code == 422
+    with transaction() as db:
+        saved = db.get(RepositoryChatTurn, turn)
+        saved.answer = {**saved.answer, "artifacts": [{"kind": "rules", "title": "Proposed rules", "rules": [RULE]}]}
+    assert [(item["kind"], item["name"]) for item in client.get(artifacts, params={"kind": "rules"}).json()["items"]] == [
+        ("rules", "Proposed rules")]
     # A file policy change hides older chats and their artifacts.
     with transaction() as db:
         db.get(RepositoryChat, chat_id).policy_digest = "0" * 64

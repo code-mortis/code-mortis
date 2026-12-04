@@ -1,10 +1,14 @@
 import { useEffect, useId, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Code, fileLanguage } from "./code";
-import { ChartNoAxesColumn, Download, FileText, Pencil, Workflow } from "lucide-react";
-import type { Schema } from "../api";
+import { Check, ChartNoAxesColumn, Download, FileText, ListChecks, Pencil, Plus, Workflow } from "lucide-react";
+import { toast } from "sonner";
+import { api, ApiError, type Schema } from "../api";
+import { useWorkspaceNavigation } from "../hooks/use-workspace-navigation";
 import { layoutPullDiagram } from "../lib/pr-diagram-layout";
 import { csvCell, downloadTextFile } from "../lib/text-download";
-import { Markdown } from "./common";
+import { ErrorNotice, Markdown } from "./common";
+import { storeRepositoryRules } from "./repository-review-rules";
 import { Button } from "./ui/button";
 
 type Artifact = Schema["ChatAnswer"]["artifacts"][number];
@@ -25,6 +29,8 @@ function mermaidSource(artifact: Schema["ChatDiagram"]) {
 function downloadArtifact(artifact: Artifact) {
   if (artifact.kind === "diagram") {
     downloadTextFile(slug(artifact.title, "flowchart") + ".mmd", mermaidSource(artifact));
+  } else if (artifact.kind === "rules") {
+    downloadTextFile(slug(artifact.title, "review-rules") + ".json", JSON.stringify(artifact.rules, null, 2) + "\n");
   } else if (artifact.kind === "chart") {
     const rows = artifact.points.map(({ label, value }) => [label, value, artifact.unit].map(csvCell).join(","));
     downloadTextFile(slug(artifact.title, "chart") + ".csv", "\uFEFF" + ["label,value,unit", ...rows, ""].join("\r\n"), "text/csv");
@@ -121,12 +127,64 @@ export function chatArtifactName(artifact: Artifact) {
   return "filename" in artifact ? artifact.filename : artifact.title;
 }
 
-export function ChatArtifact({ artifact, revise }: { artifact: Artifact; revise?: () => void }) {
+type ProposedRule = Schema["ProposedRule"];
+
+function RuleSetPreview({ rules, repositoryId, canAdd }: { rules: ProposedRule[]; repositoryId?: number; canAdd: boolean }) {
+  const cache = useQueryClient();
+  const { repository } = useWorkspaceNavigation();
+  const saved = repository?.id === repositoryId ? repository?.review_rules ?? [] : null;
+  const [added, setAdded] = useState<Set<number>>(() => new Set());
+  const add = useMutation({
+    mutationFn: ({ rule }: { index: number; rule: ProposedRule }) => api<Schema["StoredReviewRule"][]>(
+      `/repositories/${repositoryId}/review-rules`, "PUT", {
+        change: { operation: "add", rule: { name: rule.name, instructions: rule.instructions, glob: rule.glob ?? "",
+          files: rule.files ?? [], globs: rule.globs ?? [], active: true } },
+        expected_rules: saved ?? [],
+      }),
+    onSuccess: async (next, { index }) => {
+      await storeRepositoryRules(cache, repositoryId!, next);
+      setAdded((current) => new Set(current).add(index));
+      toast.success("Rule added.");
+    },
+    // Rules changed elsewhere: reload them so the next attempt sends the current list.
+    onError: (error) => { if (error instanceof ApiError && error.status === 409) void cache.invalidateQueries({ queryKey: ["/repositories"], exact: true }); },
+  });
+  const names = new Set((saved ?? []).map((rule) => rule.name.trim().toLowerCase()));
+  return <div className="space-y-4">
+    <ErrorNotice error={add.error} />
+    <ol className="space-y-3">
+      {rules.map((rule, index) => {
+        const targets = [...(rule.glob ? [rule.glob] : []), ...(rule.globs ?? []), ...(rule.files ?? [])];
+        const exists = added.has(index) || names.has(rule.name.trim().toLowerCase());
+        return <li key={index} className="space-y-2 rounded-lg border p-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <h4 className="min-w-0 wrap-anywhere text-sm font-semibold">{rule.name}</h4>
+            {canAdd && saved && <Button type="button" size="sm" variant="outline" className="pointer-coarse:min-h-11"
+              aria-label={(exists ? "Added " : "Add rule ") + rule.name}
+              disabled={exists || add.isPending || saved.length >= 50} onClick={() => add.mutate({ index, rule })}>
+              {exists ? <><Check aria-hidden="true" />Added</> : <><Plus aria-hidden="true" />Add rule</>}
+            </Button>}
+          </div>
+          <p className="text-xs text-muted-foreground wrap-anywhere">
+            {targets.length ? targets.map((target, i) => <code key={i} className="mr-2">{target}</code>) : "All reviewed files"}
+          </p>
+          <p className="whitespace-pre-wrap wrap-anywhere text-sm">{rule.instructions}</p>
+          <p className="text-xs text-muted-foreground wrap-anywhere">{rule.rationale}</p>
+        </li>;
+      })}
+    </ol>
+  </div>;
+}
+
+export function ChatArtifact({ artifact, revise, repositoryId, canAddRules = false }: {
+  artifact: Artifact; revise?: () => void; repositoryId?: number; canAddRules?: boolean;
+}) {
   const title = chatArtifactName(artifact);
-  const kindLabel = { chart: "Chart", diagram: "Flow diagram", plan: "Plan", file: "File" }[artifact.kind];
-  const Icon = artifact.kind === "chart" ? ChartNoAxesColumn : artifact.kind === "diagram" ? Workflow : FileText;
-  const downloadLabel = artifact.kind === "chart" ? "CSV"
-    : artifact.kind === "diagram" ? "Mermaid" : documentFilename(artifact.filename);
+  const kindLabel = { chart: "Chart", diagram: "Flow diagram", plan: "Plan", file: "File", rules: "Proposed review rules" }[artifact.kind];
+  const Icon = artifact.kind === "chart" ? ChartNoAxesColumn : artifact.kind === "diagram" ? Workflow
+    : artifact.kind === "rules" ? ListChecks : FileText;
+  const downloadLabel = artifact.kind === "chart" ? "CSV" : artifact.kind === "diagram" ? "Mermaid"
+    : artifact.kind === "rules" ? "JSON" : documentFilename(artifact.filename);
   const heading = useId();
   return <section aria-labelledby={heading} className="min-w-0">
     <header className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 border-b bg-background py-3 pr-14 pl-5 sm:pl-7">
@@ -144,13 +202,14 @@ export function ChatArtifact({ artifact, revise }: { artifact: Artifact; revise?
         <Button type="button" variant="outline" size="sm" aria-label={"Download " + downloadLabel}
           className="max-w-full whitespace-normal pointer-coarse:min-h-11"
           onClick={() => downloadArtifact(artifact)}>
-          <Download aria-hidden="true" />{artifact.kind === "chart" || artifact.kind === "diagram" ? "Download " + downloadLabel : "Download"}
+          <Download aria-hidden="true" />{artifact.kind === "plan" || artifact.kind === "file" ? "Download" : "Download " + downloadLabel}
         </Button>
       </div>
     </header>
     <div className="min-w-0 px-5 py-5 sm:px-7">
       {artifact.kind === "chart" ? <ChartPreview chart={artifact} />
         : artifact.kind === "diagram" ? <DiagramPreview diagram={artifact} />
+        : artifact.kind === "rules" ? <RuleSetPreview rules={artifact.rules} repositoryId={repositoryId} canAdd={canAddRules} />
           : artifact.kind === "plan" || /\.md$/i.test(artifact.filename)
             ? <Markdown gfm links={false} className="space-y-3 wrap-anywhere text-[0.9375rem] leading-relaxed
               [&_h1]:mt-8 [&_h1]:text-xl [&_h2]:mt-7 [&_h2]:text-lg [&_h3]:mt-5 [&_h3]:text-base"

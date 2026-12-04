@@ -103,11 +103,11 @@ SOCIAL_REPLIES = (
      "¡De nada!"),
     ({"help", "help me", "what can you do", "what can i ask", "what can you help me with", "how can you help"},
      "I can explain code and findings, trace how a feature works, and help you plan changes. "
-     "I can also save charts, Mermaid diagrams, plans, and files in this chat. What are you working on?"),
+     "I can also save charts, Mermaid diagrams, plans, files, and proposed review rules in this chat. What are you working on?"),
     ({"ayuda", "ayúdame", "ayudame", "qué puedes hacer", "que puedes hacer", "qué te puedo preguntar",
       "que te puedo preguntar", "cómo puedes ayudar", "como puedes ayudar", "en qué puedes ayudarme"},
      "Puedo explicar el código y los hallazgos, seguir el flujo de una función y ayudarte a planificar cambios. "
-     "También puedo guardar gráficos, diagramas Mermaid, planes y archivos en este chat. ¿En qué estás trabajando?"),
+     "También puedo guardar gráficos, diagramas Mermaid, planes, archivos y reglas de revisión propuestas en este chat. ¿En qué estás trabajando?"),
 )
 
 
