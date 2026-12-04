@@ -266,14 +266,26 @@ test("open repository chat from Code graph and reopen its saved answer and files
   expect(plan).toEqual({ name: "retry-plan.md", text: planText });
   await planDialog.getByRole("button", { name: "Close", exact: true }).click();
 
-  await messages(page).getByRole("button", { name: /Review flow/ }).click();
+  // Diagrams and charts render in the answer with their own copy and open actions.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: async (value: string) => { document.body.dataset.copied = value; },
+    } });
+  });
+  const inlineFlow = messages(page).getByRole("region", { name: "Review flow", exact: true });
+  await expect(inlineFlow.getByRole("region", { name: "Review flow diagram" })).toBeVisible();
+  await inlineFlow.getByRole("button", { name: "Copy Mermaid source" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-copied", 'flowchart TD\n  n0["Queue"]\n  n1["Worker"]\n  n0 --> n1\n');
+  await inlineFlow.getByRole("button", { name: "Open artifact" }).click();
   const graphDialog = page.getByRole("dialog", { name: "Review flow", exact: true });
   await expect(graphDialog.getByRole("region", { name: "Review flow diagram" })).toBeVisible();
   const graph = await download(page, graphDialog.getByRole("button", { name: "Download Mermaid" }));
   expect(graph).toEqual({ name: "review-flow.mmd", text: 'flowchart TD\n  n0["Queue"]\n  n1["Worker"]\n  n0 --> n1\n' });
   await graphDialog.getByRole("button", { name: "Close", exact: true }).click();
 
-  await messages(page).getByRole("button", { name: /Recent reviews/ }).click();
+  const inlineChart = messages(page).getByRole("region", { name: "Recent reviews", exact: true });
+  await expect(inlineChart.getByRole("table", { name: "Recent reviews bar chart" })).toBeVisible();
+  await inlineChart.getByRole("button", { name: "Open artifact" }).click();
   const chartDialog = page.getByRole("dialog", { name: "Recent reviews", exact: true });
   const chartPreview = chartDialog.getByRole("table", { name: "Recent reviews bar chart" });
   await expect(chartPreview.getByRole("row", { name: "Complete 8" })).toBeVisible();

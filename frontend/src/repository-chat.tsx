@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, ArrowUp, Braces, Check, ChevronDown, Copy, CopyPlus, Download, FileText, Files, Gauge, GitBranch, GitCommitHorizontal, GitPullRequest, Info, Link2, LoaderCircle, MessageSquareOff, MoreHorizontal, Network, PanelRightOpen, Pencil, RotateCcw, Search, Settings2, ShieldCheck, Square, SquarePen, Trash2, TriangleAlert, X } from "lucide-react";
+import { ArrowRight, ArrowUp, Braces, Check, ChevronDown, Copy, CopyPlus, Download, FileText, Files, Gauge, GitBranch, GitCommitHorizontal, GitPullRequest, Info, Link2, LoaderCircle, Maximize2, MessageSquareOff, MoreHorizontal, Network, PanelRightOpen, Pencil, RotateCcw, Search, Settings2, ShieldCheck, Square, SquarePen, Trash2, TriangleAlert, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
@@ -7,7 +7,7 @@ import { api, type ApiError, type Schema } from "./api";
 import { toast } from "sonner";
 import { active, date, Empty, ErrorNotice, FeatureOff, ListDate, Markdown } from "./components/common";
 import { breadcrumbActionsId } from "./components/app-breadcrumb";
-import { ChatArtifact, chatArtifactIcon, chatArtifactName } from "./components/repository-chat-artifact";
+import { artifactText, ChartPreview, ChatArtifact, chatArtifactIcon, chatArtifactName, DiagramPreview } from "./components/repository-chat-artifact";
 import { ChatQuestions } from "./components/repository-chat-questions";
 import { Button } from "./components/ui/button";
 import { Combobox, ComboboxCollection, ComboboxContent, ComboboxEmpty, ComboboxGroup, ComboboxInput, ComboboxItem, ComboboxLabel, ComboboxList, ComboboxTrigger } from "./components/ui/combobox";
@@ -486,7 +486,20 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
         </MessageActions>
         {questions.length > 0 && <ChatQuestions questions={questions} interactive={interactive} busy={busy} limit={questionLimit}
           submit={(message) => reply(message, turn.output)} />}
-        {entries.length > 0 && <div className="overflow-hidden rounded-lg border [&_button]:rounded-none [&_button]:px-3"><ChatArtifactList entries={entries} open={openArtifact} /></div>}
+        {entries.map(({ id, artifact }) => (artifact.kind === "diagram" || artifact.kind === "chart") && <section key={id}
+          aria-label={chatArtifactName(artifact)} className="min-w-0 overflow-hidden rounded-lg border">
+          <div className="flex items-center justify-between gap-2 border-b py-1 pr-1.5 pl-3">
+            <h4 className="min-w-0 truncate text-xs font-medium">{chatArtifactName(artifact)}</h4>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <CopyAction text={() => artifactText(artifact)} label={artifact.kind === "diagram" ? "Mermaid source" : "CSV"} />
+              <Action label="Open artifact" icon={Maximize2} onClick={() => openArtifact(id)} />
+            </div>
+          </div>
+          <div className="p-3">{artifact.kind === "diagram" ? <DiagramPreview diagram={artifact} /> : <ChartPreview chart={artifact} />}</div>
+        </section>)}
+        {entries.some(({ artifact }) => artifact.kind !== "diagram" && artifact.kind !== "chart") && <div className="overflow-hidden rounded-lg border [&_button]:rounded-none [&_button]:px-3">
+          <ChatArtifactList entries={entries.filter(({ artifact }) => artifact.kind !== "diagram" && artifact.kind !== "chart")} open={openArtifact} />
+        </div>}
       </> : active(turn.status) ? <div className="space-y-3">
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <LoaderCircle aria-hidden="true" className="size-4 shrink-0 text-primary motion-safe:animate-spin" />
