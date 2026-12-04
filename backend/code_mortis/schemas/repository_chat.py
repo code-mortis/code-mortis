@@ -6,9 +6,9 @@ from uuid import UUID
 
 from pydantic import AfterValidator, Field, StringConstraints, model_validator
 
-from code_mortis.schemas.common import StrictModel
+from code_mortis.schemas.common import ReviewRule, StrictModel
 
-OutputKind = Literal["auto", "chart", "diagram", "plan", "file"]
+OutputKind = Literal["auto", "chart", "diagram", "plan", "file", "rules"]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 # Git ref rules: no control characters, spaces or ref syntax, and no leading dash.
 def git_ref_name(value):
@@ -86,6 +86,49 @@ class ChatDiagram(StrictModel):
         return self
 
 
+class ProposedRule(ReviewRule):
+    rationale: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    citations: list[str] = Field(min_length=1, max_length=8)
+
+
+class RuleSnapshot(StrictModel):
+    """The saved rule a change targets, copied by the server from the turn's evidence."""
+    name: str
+    instructions: str
+    globs: list[str]
+    files: list[str]
+    # Identifies the target among identical rules; answers saved before it was added have none.
+    rule_id: str | None = None
+
+
+class ProposedRuleChange(StrictModel):
+    operation: Literal["edit", "delete"]
+    target: Annotated[str, StringConstraints(pattern=r"^source-[1-9][0-9]{0,9}$")]
+    rule: ReviewRule | None
+    rationale: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    citations: list[str] = Field(min_length=1, max_length=8)
+    saved: RuleSnapshot | None = None
+
+    @model_validator(mode="after")
+    def matching_rule(self):
+        if (self.operation == "edit") != (self.rule is not None):
+            raise ValueError("An edit needs the complete new rule, and a delete has no rule.")
+        return self
+
+
+class ChatRuleSet(StrictModel):
+    kind: Literal["rules"]
+    title: Label
+    rules: list[ProposedRule] = Field(max_length=10)
+    changes: list[ProposedRuleChange] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def not_empty(self):
+        if not self.rules and not self.changes:
+            raise ValueError("A rule set needs at least one new rule or change.")
+        return self
+
+
 class ChatChoice(StrictModel):
     label: Label
     description: str = Field(min_length=1, max_length=400)
@@ -108,14 +151,14 @@ class ChatQuestion(StrictModel):
 class ChatAnswer(StrictModel):
     message: str = Field(min_length=1)
     citations: list[str] = Field(max_length=32)
-    artifacts: list[ChatDocument | ChatChart | ChatDiagram] = Field(max_length=4)
+    artifacts: list[ChatDocument | ChatChart | ChatDiagram | ChatRuleSet] = Field(max_length=4)
     questions: list[ChatQuestion] = Field(default_factory=list, max_length=3)
 
 
 class ChatSource(StrictModel):
     id: str
     label: str
-    kind: Literal["code", "graph", "scan", "review", "context", "diff"]
+    kind: Literal["code", "graph", "scan", "review", "context", "diff", "rule"]
     path: str | None = None
     revision: str | None = None
     record_id: str | None = None
@@ -172,7 +215,7 @@ class ChatArtifactSummary(StrictModel):
     chat_title: str
     turn_id: str
     index: int
-    kind: Literal["plan", "file", "chart", "diagram"]
+    kind: Literal["plan", "file", "chart", "diagram", "rules"]
     name: str
     commit_sha: str
     created_at: datetime

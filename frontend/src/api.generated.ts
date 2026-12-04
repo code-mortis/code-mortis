@@ -3044,7 +3044,7 @@ export interface components {
             /** Citations */
             citations: string[];
             /** Artifacts */
-            artifacts: (components["schemas"]["ChatDocument"] | components["schemas"]["ChatChart"] | components["schemas"]["ChatDiagram"])[];
+            artifacts: (components["schemas"]["ChatDocument"] | components["schemas"]["ChatChart"] | components["schemas"]["ChatDiagram"] | components["schemas"]["ChatRuleSet"])[];
             /** Questions */
             questions?: components["schemas"]["ChatQuestion"][];
         };
@@ -3075,7 +3075,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "plan" | "file" | "chart" | "diagram";
+            kind: "plan" | "file" | "chart" | "diagram" | "rules";
             /** Name */
             name: string;
             /** Commit Sha */
@@ -3185,7 +3185,7 @@ export interface components {
              * @default auto
              * @enum {string}
              */
-            output: "auto" | "chart" | "diagram" | "plan" | "file";
+            output: "auto" | "chart" | "diagram" | "plan" | "file" | "rules";
             finding?: components["schemas"]["ChatFindingRef"] | null;
             /** Connection Id */
             connection_id?: string | null;
@@ -3225,6 +3225,20 @@ export interface components {
             pinned_sha: string;
             /** Latest Sha */
             latest_sha: string | null;
+        };
+        /** ChatRuleSet */
+        ChatRuleSet: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "rules";
+            /** Title */
+            title: string;
+            /** Rules */
+            rules: components["schemas"]["ProposedRule"][];
+            /** Changes */
+            changes?: components["schemas"]["ProposedRuleChange"][];
         };
         /** ChatSettings */
         ChatSettings: {
@@ -3299,7 +3313,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "code" | "graph" | "scan" | "review" | "context" | "diff";
+            kind: "code" | "graph" | "scan" | "review" | "context" | "diff" | "rule";
             /** Path */
             path?: string | null;
             /** Revision */
@@ -3355,7 +3369,7 @@ export interface components {
              * @default auto
              * @enum {string}
              */
-            output: "auto" | "chart" | "diagram" | "plan" | "file";
+            output: "auto" | "chart" | "diagram" | "plan" | "file" | "rules";
             /** Status */
             status: string;
             finding?: components["schemas"]["ChatFindingRef"] | null;
@@ -4891,6 +4905,47 @@ export interface components {
             /** Missing Token */
             missing_token?: string | null;
         };
+        /** ProposedRule */
+        ProposedRule: {
+            /** Name */
+            name: string;
+            /** Instructions */
+            instructions: string;
+            /**
+             * Glob
+             * @default
+             */
+            glob: string;
+            /** Files */
+            files?: string[];
+            /** Globs */
+            globs?: string[];
+            /**
+             * Active
+             * @default true
+             */
+            active: boolean;
+            /** Rationale */
+            rationale: string;
+            /** Citations */
+            citations: string[];
+        };
+        /** ProposedRuleChange */
+        ProposedRuleChange: {
+            /**
+             * Operation
+             * @enum {string}
+             */
+            operation: "edit" | "delete";
+            /** Target */
+            target: string;
+            rule: components["schemas"]["ReviewRule"] | null;
+            /** Rationale */
+            rationale: string;
+            /** Citations */
+            citations: string[];
+            saved?: components["schemas"]["RuleSnapshot"] | null;
+        };
         /** PullOverview */
         PullOverview: {
             /** Base Sha */
@@ -5310,6 +5365,16 @@ export interface components {
              */
             active: boolean;
         };
+        /**
+         * ReviewRulesBatch
+         * @description Changes saved together in order; each index refers to the rules after the previous changes.
+         */
+        ReviewRulesBatch: {
+            /** Changes */
+            changes: (components["schemas"]["AddReviewRule"] | components["schemas"]["EditReviewRule"] | components["schemas"]["DeleteReviewRule"])[];
+            /** Expected Rules */
+            expected_rules: components["schemas"]["StoredReviewRule"][];
+        };
         /** ReviewRulesPreview */
         ReviewRulesPreview: {
             /** Branch */
@@ -5341,6 +5406,22 @@ export interface components {
             change: components["schemas"]["AddReviewRule"] | components["schemas"]["EditReviewRule"] | components["schemas"]["DeleteReviewRule"];
             /** Expected Rules */
             expected_rules: components["schemas"]["StoredReviewRule"][];
+        };
+        /**
+         * RuleSnapshot
+         * @description The saved rule a change targets, copied by the server from the turn's evidence.
+         */
+        RuleSnapshot: {
+            /** Name */
+            name: string;
+            /** Instructions */
+            instructions: string;
+            /** Globs */
+            globs: string[];
+            /** Files */
+            files: string[];
+            /** Rule Id */
+            rule_id?: string | null;
         };
         /** RunDetail */
         RunDetail: {
@@ -6886,7 +6967,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ReviewRulesUpdate"];
+                "application/json": components["schemas"]["ReviewRulesUpdate"] | components["schemas"]["ReviewRulesBatch"];
             };
         };
         responses: {
@@ -7626,7 +7707,7 @@ export interface operations {
         parameters: {
             query?: {
                 page?: number;
-                kind?: ("plan" | "file" | "chart" | "diagram") | null;
+                kind?: ("plan" | "file" | "chart" | "diagram" | "rules") | null;
             };
             header?: never;
             path: {

@@ -341,7 +341,7 @@ def submit(db, repo, actor, remote, chat_id, body):
 
 
 ARTIFACT_PAGE = 25
-ARTIFACT_KINDS = ("plan", "file", "chart", "diagram")
+ARTIFACT_KINDS = ("plan", "file", "chart", "diagram", "rules")
 
 
 def artifacts(db, repo, actor, redact, kind=None, page=1):

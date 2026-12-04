@@ -17,7 +17,8 @@ from code_mortis.schemas.repository_chat import ChatAnswer, ChatDocument, ChatQu
 
 EXPLICIT_PLAN = re.compile(
     r"(?:^\W*(?:plan|roadmap)\b|"
-    r"\b(?:write|create|draft|design|make|prepare|build|give me|need|want|revise|update|refine)\b.{0,35}"
+    r"\b(?:write|create|draft|design|make|prepare|build|give me|need|want|revise|update|refine|"
+    r"haz|hazme|crea|dame|escribe|prepara|necesito|quiero)\b.{0,35}"
     r"\b(?:plan|roadmap)\b|"
     r"\b(?:implementation plan|feature plan|planifica(?:r)?|planificaci[oó]n|hoja de ruta|diseña un plan)\b)",
     re.IGNORECASE,
@@ -49,10 +50,48 @@ PAST_ARTIFACT = re.compile(
     r"(?:you (?:just )?(?:created|saved|generated)|from (?:earlier|this chat)|que (?:creaste|guardaste|generaste))\b", re.I,
 )
 
+_RULES = r"(?:review\s+|custom\s+)?(?:rules|reglas)"
+_RULE_VERBS = (r"propose|suggest|recommend|give me|create|generate|write|draft|make|prop[oó]n|proponer|sugiere|sugerir|"
+               r"recomienda|recomendar|dame|crea|crear|genera|generar|escribe|redacta")
+# Cleanup verbs also fit code ("fix the firewall rule"), so they count only for clearly saved review rules.
+_EDIT_VERBS = (r"review|evaluate|consolidate|merge|clean up|dedupe|improve|fix|edit|delete|remove|apply|"
+               r"revisa|eval[uú]a|consolida|fusiona|limpia|mejora|corrige|edita|elimina|borra|aplica")
+_SAVED_RULES = (r"(?:custom|review|saved|existing|duplicated|duplicate|overlapping)\s+rules?|(?:the|all)\s+rules\b|"
+                r"(?:my|our|these|those)\s+(?:(?:\d+|two|three|four|five|old|current|existing|custom|review|saved)\s+){0,2}rules?|rules?\s+\d+|"
+                r"reglas?\s+(?:personalizadas?|de\s+revisi[oó]n|guardadas?|duplicadas?|\d+)|(?:mis|estas|esas)\s+reglas")
+# Only quantity and quality words may sit between the verb and "rules": "create validation rules" is about code.
+_RULE_FILLER = (r"me|us|a|an|the|some|few|couple|set|of|several|more|new|good|useful|better|additional|extra|specific|"
+                r"custom|review|security|my|our|these|those|\d+|two|three|four|five|"
+                r"nos|las|unas|algunas|nuevas|buenas|mejores|m[aá]s")
+# "the rules engine" or "the rules file" names code, not saved rules.
+_NOT_CODE = r"(?!\W+(?:engine|file|module|parser|config|class|table|schema|loader|service)s?\b)"
+# A file name or a code tool near "rules" means rules in the code; the router still decides those messages.
+CODE_RULES = re.compile(r"(?<![\w/])(?!(?:e\.g|i\.e)\b)[\w-]*\.[A-Za-z]\w*\b|\b(?:eslint|lint(?:er|ing)?|firewall|nginx|iptables|"
+                        r"apache|validation|css|regex|routing|cors|waf|prettier|ruff|stylelint)\b", re.I)
+RULES_REQUEST = re.compile(
+    rf"\b(?:{_RULE_VERBS})\b(?:\W+(?:{_RULE_FILLER})){{0,4}}\W+{_RULES}\b{_NOT_CODE}|"
+    rf"\b{_RULES}\b{_NOT_CODE}(?:\W+\w+){{0,4}}?\W+(?:you\s+)?(?:recommend|suggest|propose|recomiendas|sugieres|propones)\b|"
+    rf"\b(?:{_EDIT_VERBS})\b(?:\W+\w+){{0,4}}?\W+(?:{_SAVED_RULES})\b{_NOT_CODE}", re.I,
+)
+# Saved custom rules live in the database, not in the code, so a message about rules loads them as evidence.
+RULES_TOPIC = re.compile(r"\b(?:rules?|reglas?)\b", re.I)
+# A follow-up in a chat whose latest artifact is a rule set refers to those rules.
+RULES_FOLLOWUP = re.compile(r"\b(?:rules|reglas|artifact|artefacto|buttons?|bot[oó]n(?:es)?)\b", re.I)
 
-def requested_output(output, question):
+
+def latest_rules(history):
+    """The rule set of the newest history turn that saved artifacts, if that turn saved one."""
+    latest = next((item["artifacts"] for item in reversed(history) if item.get("artifacts")), [])
+    return any(artifact.get("kind") == "rules" for artifact in latest)
+
+
+def requested_output(output, question, history=()):
     if output != "auto":
         return output
+    # An explicit plan request wins, even when the plan is about rules.
+    if not EXPLICIT_PLAN.search(question) and (
+            (RULES_REQUEST.search(question) and not CODE_RULES.search(question)) or (RULES_FOLLOWUP.search(question) and latest_rules(history))):
+        return "rules"
     if re.match(r"^\s*(?:please\s+)?chart\s+(?:the|our|my|current|recent)\b", question, re.I):
         return "chart"
     match = DELIVERABLE.search(question)
@@ -103,11 +142,11 @@ SOCIAL_REPLIES = (
      "¡De nada!"),
     ({"help", "help me", "what can you do", "what can i ask", "what can you help me with", "how can you help"},
      "I can explain code and findings, trace how a feature works, and help you plan changes. "
-     "I can also save charts, Mermaid diagrams, plans, and files in this chat. What are you working on?"),
+     "I can also save charts, Mermaid diagrams, plans, files, and proposed review rules in this chat. What are you working on?"),
     ({"ayuda", "ayúdame", "ayudame", "qué puedes hacer", "que puedes hacer", "qué te puedo preguntar",
       "que te puedo preguntar", "cómo puedes ayudar", "como puedes ayudar", "en qué puedes ayudarme"},
      "Puedo explicar el código y los hallazgos, seguir el flujo de una función y ayudarte a planificar cambios. "
-     "También puedo guardar gráficos, diagramas Mermaid, planes y archivos en este chat. ¿En qué estás trabajando?"),
+     "También puedo guardar gráficos, diagramas Mermaid, planes, archivos y reglas de revisión propuestas en este chat. ¿En qué estás trabajando?"),
 )
 
 
@@ -162,7 +201,8 @@ class Lookups(StrictModel):
     terms: LookupTerms = Field(max_length=4)
 
 
-EvidenceKind = Literal["code", "review_runs", "scan_runs", "finding_counts", "finding_observations", "analytics", "context", "diff"]
+EvidenceKind = Literal["code", "review_runs", "scan_runs", "finding_counts", "finding_observations", "analytics", "context", "diff",
+                       "rules"]
 
 
 class Interaction(StrictModel):
@@ -173,9 +213,11 @@ class Interaction(StrictModel):
     message: str = Field(max_length=1800)
     questions: list[ChatQuestion] = Field(max_length=3)
     terms: LookupTerms = Field(max_length=4)
-    evidence_kinds: list[EvidenceKind] = Field(default_factory=list, max_length=7)
+    evidence_kinds: list[EvidenceKind] = Field(default_factory=list, max_length=9)
     trace_code: bool = False
     recent_runs_first: bool = False
+    # Word patterns miss many phrasings, so the router also decides whether the message is about the saved rules.
+    rules_request: bool = False
     # A short name for the conversation; it replaces the truncated first question until the user renames the chat.
     title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] = ""
 

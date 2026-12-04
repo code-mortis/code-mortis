@@ -115,3 +115,99 @@ def test_clarification_uses_original_search_intent():
 def test_requested_artifact_format_is_distinct_from_its_subject(question, expected):
     assert planning.requested_output("auto", question) == expected
     assert planning.requested_output("file", question) == "file"
+
+
+RULES_CHAT = [{"artifacts": [{"kind": "file", "filename": "a.md"}]}, {"artifacts": []}, {"artifacts": [{"kind": "rules", "title": "R"}]}]
+
+
+@pytest.mark.parametrize(("question", "history", "expected"), [
+    ("Propose review rules for this repository.", [], "rules"),
+    ("dame las reglas", [], "rules"),
+    ("Which rules do you recommend?", [], "rules"),
+    ("How are review rules applied?", [], "auto"),
+    ("List the rules", [], "auto"),
+    ("Review the custom rules I have on this repo", [], "rules"),
+    ("Delete rule 2", [], "rules"),
+    ("Merge the duplicated rules", [], "rules"),
+    ("revisa mis reglas", [], "rules"),
+    ("Evaluate the rules on this chat", [], "rules"),
+    # Code questions that mention a rule keep their normal answer.
+    ("Fix the firewall rule bug", [], "auto"),
+    ("Remove the deprecated validation rules from parser.py", [], "auto"),
+    ("How do I apply this rule to tests?", [], "auto"),
+    ("Corrige la regla de validacion en app.py", [], "auto"),
+    ("fix our firewall rules in nginx.conf", [], "auto"),
+    ("create validation rules for the signup form", [], "auto"),
+    ("write a parser for the rules file", [], "auto"),
+    ("remove these eslint rules that fail", [], "auto"),
+    ("review the rules engine module", [], "auto"),
+    ("Suggest a few rules", [], "rules"),
+    ("clean up my rules", [], "rules"),
+    ("Propose custom review rules for this repository", [], "rules"),
+    ("Suggest a set of rules for the API", [], "rules"),
+    ("Remove those two rules", [], "rules"),
+    ("Fix the rules in nginx.conf", [], "auto"),
+    ("Remove all rules from the firewall config", [], "auto"),
+    ("Generate the rules for eslint", [], "auto"),
+    ("What rules engine do you recommend?", [], "auto"),
+    ("Suggest review rules, e.g. for error handling", [], "rules"),
+    ("Propose review rules, i.e. checks for migrations", [], "rules"),
+    ("damelo actualizado en el artefacto para agregarlos", RULES_CHAT, "rules"),
+    ("the rules with the buttons, give me these 3", RULES_CHAT, "rules"),
+    ("Explain rule 3", RULES_CHAT, "auto"),
+    ("Create a plan to implement these rules", RULES_CHAT, "plan"),
+    ("Plan how to implement these rules", RULES_CHAT, "plan"),
+    ("haz un plan para estas reglas", RULES_CHAT, "plan"),
+    # Only the newest saved artifacts count: an older rule set does not capture a later artifact.
+    ("Update the artifact", [*RULES_CHAT, {"artifacts": [{"kind": "diagram", "title": "D"}]}], "auto"),
+])
+def test_rules_requests_and_followups_select_rules_output(question, history, expected):
+    output = planning.requested_output("auto", question, history)
+    assert ("plan" if planning.wants_plan(output, question, history) else output) == expected
+
+
+def test_replayed_rule_files_stay_valid_without_new_evidence():
+    rule = {"name": "Check", "instructions": "Check it.", "glob": "", "files": ["old.py"], "globs": [], "active": True,
+            "rationale": "It matters.", "citations": ["source-1"]}
+    reply = {"message": "Here.", "citations": [], "artifacts": [{"kind": "rules", "title": "Rules", "rules": [rule]}]}
+    context = {"evidence": {"source-1": {"path": "app.py"}}}
+    with pytest.raises(ResultValidationError):
+        validate_answer(reply, context)
+    context["recent_history"] = [{"saved_artifact": {"kind": "rules", "title": "Rules", "rules": [rule]}}]
+    assert validate_answer(reply, context)["citations"] == ["source-1"]
+    # The new rule of a replayed edit was also checked against the evidence of its own turn.
+    edited = {key: value for key, value in rule.items() if key not in {"rationale", "citations"}}
+    context["recent_history"] = [{"saved_artifact": {"kind": "rules", "title": "Rules", "rules": [], "changes": [
+        {"operation": "edit", "rule": edited, "rationale": "It matters.", "citations": ["source-1"]}]}}]
+    assert validate_answer(reply, context)["citations"] == ["source-1"]
+
+
+def test_rule_changes_target_saved_rules_and_copy_them_from_evidence():
+    saved = {"kind": "rule", "label": "Custom review rule 1: Old", "name": "Old", "instructions": "Check old.",
+             "globs": ["a/*.py"], "files": ["a/x.py"], "active": True, "position": 1, "rule_id": "r-1"}
+    context = {"evidence": {"source-1": {"kind": "code", "path": "app.py"}, "source-2": saved}}
+    new = {"name": "Old", "instructions": "Check old and new.", "glob": "", "files": ["a/x.py"], "globs": [], "active": True}
+    edit = {"operation": "edit", "target": "source-2", "rule": new, "rationale": "Merge.", "citations": ["source-1"], "saved": None}
+    copy = {"name": "Old", "instructions": "Check old.", "globs": ["a/*.py"], "files": ["a/x.py"], "rule_id": "r-1"}
+
+    def reply(*changes):
+        return {"message": "Here.", "citations": [], "artifacts": [{"kind": "rules", "title": "T", "rules": [], "changes": list(changes)}]}
+
+    result = validate_answer(reply(edit), context)
+    # The server fills its copy of the target; a repeated change keeps the copy only if it names the same rule.
+    assert result["artifacts"][0]["changes"][0]["saved"] == copy and result["citations"] == ["source-1"]
+    assert validate_answer(reply({**edit, "saved": copy}), context)["artifacts"][0]["changes"][0]["saved"] == copy
+    # A change repeated from an answer saved before rule IDs still names the same rule.
+    legacy = {key: value for key, value in copy.items() if key != "rule_id"}
+    assert validate_answer(reply({**edit, "saved": legacy}), context)["artifacts"][0]["changes"][0]["saved"] == copy
+    # Masked rule text cannot match the stored rule, and an edit would save the mask.
+    with pytest.raises(ResultValidationError, match="cannot change"):
+        validate_answer(reply(edit), {"evidence": {**context["evidence"], "source-2": {**saved, "redacted": True}}})
+    delete = {**edit, "operation": "delete", "rule": None}
+    for changes in ([{**edit, "target": "source-9"}], [{**edit, "target": "source-1"}], [edit, delete],
+                    [{**edit, "saved": {**copy, "name": "Other rule"}}], [{**edit, "saved": {**copy, "rule_id": "r-2"}}],
+                    [{**edit, "rule": None}], [{**delete, "rule": new}]):
+        with pytest.raises(ResultValidationError):
+            validate_answer(reply(*changes), context)
+    with pytest.raises(ResultValidationError):
+        validate_answer({"message": "Here.", "citations": ["source-1"], "artifacts": [{"kind": "rules", "title": "T", "rules": []}]}, context)

@@ -244,7 +244,8 @@ export function Markdown({ children, gfm = false, links = true, citations, class
           a: ({ href, children }) => {
             const citation = href ? citations?.get(href) : undefined;
             if (citation) {
-              const className = "inline-flex rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[0.7rem] text-primary no-underline! hover:bg-accent";
+              // Models often write adjacent citations with no space, so each pill keeps its own gap.
+              const className = "mx-0.5 inline-flex rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[0.7rem] text-primary no-underline! hover:bg-accent";
               return citation.startsWith("https://github.com/") ? <a href={citation} target="_blank" rel="noreferrer" className={className}>{children}</a>
                 : <Link to={citation} className={className}>{children}</Link>;
             }

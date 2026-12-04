@@ -10106,6 +10106,14 @@ test("repository custom rules use the workspace width and persist confirmed chan
   expect(await panel.evaluate((element) => element.clientWidth === element.parentElement?.clientWidth)).toBe(true);
   await noOverflow(page);
   await panel.screenshot({ path: info.outputPath("custom-rules-list.png") });
+  // A click on the row outside its controls edits the rule; the name is the keyboard target.
+  const oldRow = list.getByRole("listitem").filter({ has: page.getByRole("heading", { name: "Old", exact: true }) });
+  const rowDialog = page.getByRole("dialog", { name: "Edit rule", exact: true });
+  await oldRow.locator("p").click();
+  await expect(rowDialog.getByLabel("Name", { exact: true })).toHaveValue("Old");
+  await page.keyboard.press("Escape");
+  await expect(rowDialog).toHaveCount(0);
+  await expect(oldRow.getByRole("button", { name: "Old", exact: true })).toBeFocused();
 
   const actionsFor = (name: string) => panel.getByRole("button", { name: `Actions for ${name}`, exact: true });
   async function selectRuleAction(name: string, action: "Edit" | "Delete") {

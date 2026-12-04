@@ -7,7 +7,7 @@ import { api, type ApiError, type Schema } from "./api";
 import { toast } from "sonner";
 import { active, date, Empty, ErrorNotice, FeatureOff, ListDate, Markdown } from "./components/common";
 import { breadcrumbActionsId } from "./components/app-breadcrumb";
-import { ChatArtifact, chatArtifactName } from "./components/repository-chat-artifact";
+import { ChatArtifact, chatArtifactIcon, chatArtifactName } from "./components/repository-chat-artifact";
 import { ChatQuestions } from "./components/repository-chat-questions";
 import { Button } from "./components/ui/button";
 import { Combobox, ComboboxCollection, ComboboxContent, ComboboxEmpty, ComboboxGroup, ComboboxInput, ComboboxItem, ComboboxLabel, ComboboxList, ComboboxTrigger } from "./components/ui/combobox";
@@ -80,7 +80,8 @@ const authError = (error?: ApiError | null) => [401, 403, 404, 409].includes(err
 const pendingLabel = (status: string, phase?: keyof typeof chatPhases) => phase
   ? chatPhases[phase] : status === "queued" ? chatPhases.queued : "Thinking…";
 const artifactId = (turnId: string, index: number) => turnId + "-" + index;
-const artifactType = { plan: "Plan", file: "File", chart: "Chart", diagram: "Diagram" } as const;
+const artifactType = { plan: "Plan", file: "File", chart: "Chart", diagram: "Diagram", rules: "Rules" } as const;
+const ruleSuggestionQuestion = "Propose review rules for this repository.";
 
 const efforts: { value: Effort; label: string }[] = [
   { value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" },
@@ -235,6 +236,7 @@ function chatUuid(value: string | null) {
 
 function sourcePath(repositoryId: string, repositoryName: string | undefined, source: ChatSource) {
   const repository = "/repositories/" + repositoryId;
+  if (source.kind === "rule") return repository + "/custom-rules";
   if ((source.kind === "code" || source.kind === "graph") && source.revision && source.path) {
     if (source.origin === "github") return githubFindingBlob(repositoryName, source.revision, source.path, source.line);
     const params = new URLSearchParams({ path: source.path, commit_sha: source.revision });
@@ -264,7 +266,7 @@ function AnswerText({ repositoryId, repositoryName, turn }: { repositoryId: stri
     return ["[" + id + "]: " + marker];
   });
   const content = [turn.answer.message, references.join("\n")].join("\n\n");
-  const sourceTypes = { code: "Code", graph: "Code graph", scan: "Security scan", review: "Review", context: "Repository context", diff: "Change" };
+  const sourceTypes = { code: "Code", graph: "Code graph", scan: "Security scan", review: "Review", context: "Repository context", diff: "Change", rule: "Custom rule" };
   return <>
     <Markdown gfm links={false} citations={links} className="wrap-anywhere text-[0.9375rem] leading-[1.7] [&_p]:max-w-[72ch] [&_h1]:text-xl [&_h2]:text-lg [&_h3]:text-base">{content}</Markdown>
     {sources.length > 0 && <details className="group">
@@ -358,15 +360,18 @@ function RunDetails({ turn }: { turn: ChatTurn }) {
 
 function ChatArtifactList({ entries, open }: { entries: ArtifactEntry[]; open: (id: string) => void }) {
   return <ul className="divide-y">
-    {entries.map(({ id, artifact }) => <li key={id}>
+    {entries.map(({ id, artifact }) => {
+      const Icon = chatArtifactIcon[artifact.kind];
+      return <li key={id}>
       <Button type="button" variant="ghost" className="h-auto min-h-10 w-full justify-start gap-2 whitespace-normal px-2 text-left pointer-coarse:min-h-11"
         onClick={() => open(id)}>
-        <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         <span className="min-w-0 grow wrap-anywhere">{chatArtifactName(artifact)}</span>
         <span className="shrink-0 text-xs text-muted-foreground">{artifactType[artifact.kind]}</span>
         <ArrowRight className="size-3.5 text-muted-foreground" aria-hidden="true" />
       </Button>
-    </li>)}
+    </li>;
+    })}
   </ul>;
 }
 
@@ -626,9 +631,19 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   const modelKey = (model ? model.connection_id + "\u0000" + model.model : "") + "\u0000" + effort;
   const scopeKey = requestedScope.pr ? "pr:" + requestedScope.pr : requestedScope.branch ? "branch:" + requestedScope.branch : "";
   const draftKey = selected ?? "new:" + findingKey(linkedFinding) + ":" + scopeKey;
+  // The Rules page opens a new chat with a rules request; the user still reviews and sends it.
+  const [ruleSuggestion, setRuleSuggestion] = useState(() => (location.state as { ruleSuggestion?: unknown } | null)?.ruleSuggestion === true);
+  useEffect(() => {
+    // History state survives reloads and chat links forward it, so drop the request once it is in component state.
+    const state = location.state as { ruleSuggestion?: unknown } | null;
+    if (state?.ruleSuggestion === undefined) return;
+    const { ruleSuggestion: _, ...rest } = state;
+    setParams(params, { replace: true, state: rest });
+  }, [location.state, params, setParams]);
+  const suggestRules = ruleSuggestion && !selected && !linkedFinding;
   const draft = drafts[draftKey] ?? {
-    question: linkedFinding ? "Explain this finding and where it was detected." : "",
-    output: "auto",
+    question: linkedFinding ? "Explain this finding and where it was detected." : suggestRules ? ruleSuggestionQuestion : "",
+    output: suggestRules ? "rules" : "auto",
     finding: linkedFinding,
   };
   const attachedFinding = draft.finding;
@@ -733,6 +748,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
           delete next[draftKey];
           return next;
         });
+        if (!reply) setRuleSuggestion(false);
         follow.current = true;
         if (selected) updateTurn(chatId, turn);
         else {
@@ -827,7 +843,9 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
         rows={1} placeholder="Ask about this repository…" aria-describedby={nearLimit ? scope + "-count" : undefined} value={draft.question} maxLength={questionLimit}
         // Read-only while sending keeps focus in the field; disabled would drop it.
         disabled={cannotEdit && !send.isPending} readOnly={send.isPending}
-        onChange={(event) => editDraft(event.currentTarget.value, draft.output)}
+        // The seeded rules request has no visible output picker, so a different question goes back to automatic output.
+        onChange={(event) => editDraft(event.currentTarget.value,
+          draft.output === "rules" && event.currentTarget.value !== ruleSuggestionQuestion ? "auto" : draft.output)}
         onKeyDown={(event) => {
           if (event.key !== "Enter" || event.nativeEvent.isComposing || event.altKey || event.shiftKey) return;
           event.preventDefault();
@@ -950,7 +968,9 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
           {!history.isPending && !history.error && savedChats.length === 0 && !detailDenied &&
             <p className="px-3 py-2 text-sm text-muted-foreground">{historyQuery ? "No chats match your search." : "Saved chats will appear here."}</p>}
           {savedChats.length > 0 && <ul className="min-h-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto">
-            {savedChats.map((saved) => <li key={saved.id} className="group/chat flex min-w-0 items-center gap-1">
+            {savedChats.map((saved) => <li key={saved.id} className={"group/chat flex min-w-0 items-center gap-1 rounded-lg pr-1 transition-colors"
+              // The row, not only the link, shows hover and selection, so the actions button sits inside the highlight.
+              + (renaming?.id === saved.id ? "" : " hover:bg-muted has-[a[aria-current=page]]:bg-accent has-[a[aria-current=page]]:text-accent-foreground")}>
               {renaming?.id === saved.id ? <form className="flex-1 px-1 py-1" onSubmit={(event) => {
                 event.preventDefault();
                 if (renaming.title.trim()) manage.mutate({ chatId: saved.id, title: renaming.title.trim() });
@@ -962,7 +982,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
               </form> : <Link to={{ pathname: location.pathname, search: "?" + new URLSearchParams({ chat: saved.id }) }}
                 state={location.state} aria-current={selected === saved.id ? "page" : undefined}
                 aria-disabled={send.isPending || undefined}
-                className="flex min-h-10 min-w-0 flex-1 items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:bg-accent aria-[current=page]:text-accent-foreground pointer-coarse:min-h-11"
+                className="flex min-h-10 min-w-0 flex-1 items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:min-h-11"
                 onClick={(event) => {
                   if (send.isPending) { event.preventDefault(); return; }
                   setHistoryOpen(false);
@@ -1035,7 +1055,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
             <SheetDescription>Saved repository chat artifact</SheetDescription>
           </SheetHeader>
           <div className="pt-1">
-            <ChatArtifact artifact={artifact} revise={artifact.kind === "plan" && !cannotEdit
+            <ChatArtifact artifact={artifact} repositoryId={Number(repositoryId)} canAddRules={admin} revise={artifact.kind === "plan" && !cannotEdit
               ? () => revisePlan(artifact.filename) : undefined} />
           </div>
         </div>}

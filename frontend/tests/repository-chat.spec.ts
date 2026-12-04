@@ -1033,3 +1033,210 @@ test("highlight code files in the artifact sheet", async ({ page }) => {
   await expect(code.locator("code.language-python .hljs-keyword").first()).toHaveText("def");
   await expect(code.locator("[data-slot=code-line-numbers]")).toHaveText("1\n2");
 });
+
+const proposals: Schema["ChatRuleSet"] = { kind: "rules", title: "Proposed rules", rules: [
+  { name: "Validate queue input", instructions: "Check that queued jobs validate their payload.", globs: ["src/review/**"],
+    files: [], glob: "", active: true, rationale: "The queue accepts external payloads.", citations: ["source-1"] },
+  { name: "Existing", instructions: "Already saved.", globs: [], files: [sourcePath], glob: "", active: true,
+    rationale: "Duplicate of a saved rule.", citations: ["source-1"] },
+] };
+const savedRule: Schema["StoredReviewRule"] = { name: "Existing", instructions: "Already saved.", glob: "", files: [sourcePath], active: true };
+
+async function asAdmin(page: Page) {
+  await page.route("**/api/v1/auth/me", (route) => route.fulfill({ json: { id: 7, login: "developer", role: "admin", csrf: "csrf", avatar_url: "" } }));
+}
+
+// The mocked endpoint applies a batch in order, like the server.
+async function mockRuleSaves(page: Page) {
+  const puts: Schema["ReviewRulesBatch"][] = [];
+  await page.route("**/api/v1/repositories/22/review-rules", (route) => {
+    const body = route.request().postDataJSON() as Schema["ReviewRulesBatch"];
+    puts.push(body);
+    const next = [...body.expected_rules];
+    for (const change of body.changes) {
+      if (change.operation === "add") next.push(change.rule);
+      else if (change.operation === "edit") next[change.index] = change.rule;
+      else next.splice(change.index, 1);
+    }
+    return route.fulfill({ json: next });
+  });
+  return puts;
+}
+
+async function openRules(page: Page) {
+  await page.goto(chatPage + "?chat=" + savedId);
+  await page.getByRole("button", { name: "Artifacts (1)" }).click();
+  const entry = page.getByRole("dialog", { name: "Saved artifacts" }).getByRole("button", { name: /Proposed rules/ });
+  await expect(entry.locator("svg.lucide-list-checks")).toHaveCount(1);
+  await entry.click();
+  return page.getByRole("dialog").filter({ has: page.getByRole("heading", { name: "Proposed rules" }) });
+}
+
+test("admins add proposed review rules from a chat one at a time", async ({ page }) => {
+  const server = await mockRepository(page, undefined, { review_rules: [savedRule] });
+  server.saved.set(savedId, { ...summary(savedId, "Rules"), turns: [{ ...turn(prompt, "done", "rules"), answer: { ...answer, artifacts: [proposals] } }] });
+  await asAdmin(page);
+  const puts = await mockRuleSaves(page);
+  const sheet = await openRules(page);
+  await expect(sheet.getByText("The queue accepts external payloads.")).toBeVisible();
+  await expect(sheet.getByRole("button", { name: "Added Existing" })).toBeDisabled();
+  await sheet.getByRole("button", { name: "Add rule Validate queue input" }).click();
+  await expect(sheet.getByRole("button", { name: "Added Validate queue input" })).toBeDisabled();
+  expect(puts).toEqual([{ expected_rules: [savedRule], changes: [{ operation: "add", rule: {
+    name: "Validate queue input", instructions: "Check that queued jobs validate their payload.", glob: "",
+    files: [], globs: ["src/review/**"], active: true } }] }]);
+  const file = await download(page, sheet.getByRole("button", { name: "Download JSON" }));
+  expect(file.name).toBe("proposed-rules.json");
+  expect(JSON.parse(file.text)).toEqual(proposals.rules);
+});
+
+test("members see proposed review rules without an add action", async ({ page }) => {
+  const server = await mockRepository(page, undefined, { review_rules: [] });
+  server.saved.set(savedId, { ...summary(savedId, "Rules"), turns: [{ ...turn(prompt, "done", "rules"), answer: { ...answer, artifacts: [proposals] } }] });
+  const sheet = await openRules(page);
+  await expect(sheet.getByRole("heading", { name: "Validate queue input" })).toBeVisible();
+  await expect(sheet.getByRole("button", { name: /Add rule|Added/ })).toHaveCount(0);
+});
+
+test("suggest rules opens a prefilled rules request that waits for Send", async ({ page }) => {
+  const server = await mockRepository(page, undefined, { review_rules: [] });
+  await asAdmin(page);
+  await page.goto(repository + "/custom-rules");
+  await page.getByRole("link", { name: "Suggest rules" }).click();
+  await expect(page).toHaveURL(new RegExp(chatPage + "$"));
+  await expect(composer(page)).toHaveValue("Propose review rules for this repository.");
+  expect(server.submissions).toHaveLength(0);
+  await send(page).click();
+  await expect.poll(() => server.submissions.length).toBe(1);
+  expect(server.submissions[0]).toMatchObject({ output: "rules", question: "Propose review rules for this repository." });
+  await page.getByRole("button", { name: "New chat", exact: true }).first().click();
+  await expect(composer(page)).toHaveValue("");
+});
+
+test("a replaced rules suggestion sends an automatic question and does not return after reload", async ({ page }) => {
+  const server = await mockRepository(page, undefined, { review_rules: [] });
+  await asAdmin(page);
+  await page.goto(repository + "/custom-rules");
+  await page.getByRole("link", { name: "Suggest rules" }).click();
+  await composer(page).fill("How does the webhook handler validate signatures?");
+  await send(page).click();
+  await expect.poll(() => server.submissions.length).toBe(1);
+  expect(server.submissions[0]).toMatchObject({ output: "auto" });
+  await page.reload();
+  await page.getByRole("button", { name: "New chat", exact: true }).first().click();
+  await expect(composer(page)).toHaveValue("");
+});
+
+const keep: Schema["StoredReviewRule"] = { name: "SSRF checks", instructions: "Check provider URLs.", glob: "", globs: ["core/*.py"], files: [], active: false };
+const twin: Schema["StoredReviewRule"] = { name: "SSRF twin", instructions: "Also check provider URLs.", glob: "", files: [], active: true };
+const other: Schema["StoredReviewRule"] = { name: "Other", instructions: "Unrelated.", glob: "", files: [], active: true };
+const copy = (rule: Schema["StoredReviewRule"]) => ({ name: rule.name, instructions: rule.instructions, globs: rule.globs ?? [], files: rule.files ?? [] });
+// The model repeats its first pattern in the legacy glob field; the save sends each pattern once.
+const merged = { name: "SSRF checks", instructions: "Check provider URLs and their redirects.", glob: "core/*.py", globs: ["core/*.py"], files: [], active: true };
+const cleanup: Schema["ChatRuleSet"] = { kind: "rules", title: "Proposed rules", rules: [proposals.rules[0]], changes: [
+  { operation: "edit", target: "source-2", rule: merged, rationale: "Merge the twin into the kept rule.", citations: ["source-1"], saved: copy(keep) },
+  { operation: "delete", target: "source-3", rule: null, rationale: "Covered by the merged rule.", citations: ["source-1"], saved: copy(twin) },
+] };
+
+async function openCleanup(page: Page, rules: Schema["StoredReviewRule"][], artifact = cleanup) {
+  const server = await mockRepository(page, undefined, { review_rules: rules });
+  server.saved.set(savedId, { ...summary(savedId, "Rules"), turns: [{ ...turn(prompt, "done", "rules"), answer: { ...answer, artifacts: [artifact] } }] });
+  await asAdmin(page);
+  const puts = await mockRuleSaves(page);
+  return { puts, sheet: await openRules(page) };
+}
+
+test("admins apply every proposed rule change in one confirmed save", async ({ page }) => {
+  const { puts, sheet } = await openCleanup(page, [keep, other, twin]);
+  await expect(sheet.getByText("Check provider URLs and their redirects.")).toBeVisible();
+  await expect(sheet.getByText("3 changes are ready to apply.")).toBeVisible();
+  await sheet.getByRole("button", { name: "Apply all" }).click();
+  const confirm = page.getByRole("dialog", { name: "Apply 3 rule changes?" });
+  await expect(confirm.getByRole("listitem")).toHaveText(["Edit SSRF checks", "Delete SSRF twin", "Add Validate queue input"]);
+  expect(puts).toHaveLength(0);
+  await confirm.getByRole("button", { name: "Apply changes" }).click();
+  await expect(confirm).toHaveCount(0);
+  // Edits keep the saved active state; the delete uses the live index of the matching rule.
+  expect(puts).toEqual([{ expected_rules: [keep, other, twin], changes: [
+    { operation: "edit", index: 0, rule: { ...merged, glob: "", active: false } },
+    { operation: "delete", index: 2 },
+    { operation: "add", rule: { ...proposals.rules[0], rationale: undefined, citations: undefined, active: true } },
+  ].map((change) => JSON.parse(JSON.stringify(change))) }]);
+  await expect(sheet.getByRole("button", { name: "Applied SSRF checks" })).toBeDisabled();
+  await expect(sheet.getByRole("button", { name: "Applied SSRF twin" })).toBeDisabled();
+  await expect(sheet.getByRole("button", { name: "Added Validate queue input" })).toBeDisabled();
+  await expect(sheet.getByRole("button", { name: "Apply all" })).toHaveCount(0);
+});
+
+test("a single delete asks first and a changed saved rule cannot be targeted", async ({ page }) => {
+  const { puts, sheet } = await openCleanup(page, [keep, { ...twin, instructions: "Edited after the answer." }]);
+  await expect(sheet.getByText("Some saved rules changed after this answer.", { exact: false })).toBeVisible();
+  await expect(sheet.getByRole("button", { name: "Apply all" })).toBeDisabled();
+  await expect(sheet.getByRole("button", { name: "Delete rule SSRF twin" })).toBeDisabled();
+  await expect(sheet.getByText("This saved rule changed after the answer. Ask the chat again.")).toBeVisible();
+  await sheet.getByRole("button", { name: "Edit rule SSRF checks" }).click();
+  // An edit can weaken a rule as much as a delete, so it is confirmed too.
+  expect(puts).toHaveLength(0);
+  await page.getByRole("dialog", { name: "Edit SSRF checks?" }).getByRole("button", { name: "Apply edit" }).click();
+  await expect(sheet.getByRole("button", { name: "Applied SSRF checks" })).toBeDisabled();
+  expect(puts).toEqual([{ expected_rules: [keep, { ...twin, instructions: "Edited after the answer." }],
+    changes: [{ operation: "edit", index: 0, rule: { ...merged, glob: "", active: false } }] }]);
+});
+
+const firstTwin = { ...twin, rule_id: "11111111-1111-4111-8111-111111111111" };
+const secondTwin = { ...twin, rule_id: "22222222-2222-4222-8222-222222222222" };
+const dedupe: Schema["ChatRuleSet"] = { kind: "rules", title: "Proposed rules",
+  rules: [{ ...proposals.rules[0], name: "ssrf twin" }], changes: [{ operation: "delete", target: "source-3", rule: null,
+    rationale: "Duplicate.", citations: ["source-1"], saved: { ...copy(twin), rule_id: secondTwin.rule_id } }] };
+
+test("a change targets its saved rule by ID among identical copies", async ({ page }) => {
+  const { puts, sheet } = await openCleanup(page, [firstTwin, secondTwin], dedupe);
+  // A different rule with a saved rule's name was not added.
+  await expect(sheet.getByRole("button", { name: "Name in use: ssrf twin" })).toBeDisabled();
+  await sheet.getByRole("button", { name: "Delete rule SSRF twin" }).click();
+  await page.getByRole("dialog", { name: "Delete SSRF twin?" }).getByRole("button", { name: "Delete rule" }).click();
+  await expect(sheet.getByRole("button", { name: "Applied SSRF twin" })).toBeDisabled();
+  expect(puts).toEqual([{ expected_rules: [firstTwin, secondTwin], changes: [{ operation: "delete", index: 1 }] }]);
+});
+
+test("a reopened answer shows earlier changes as applied, not stale", async ({ page }) => {
+  const { sheet } = await openCleanup(page, [firstTwin], dedupe);
+  await expect(sheet.getByRole("button", { name: "Applied SSRF twin" })).toBeDisabled();
+  await expect(sheet.getByText("This saved rule changed after the answer.", { exact: false })).toHaveCount(0);
+});
+
+test("deleting one saved rule from a chat needs confirmation", async ({ page }) => {
+  const { puts, sheet } = await openCleanup(page, [twin]);
+  await sheet.getByRole("button", { name: "Delete rule SSRF twin" }).click();
+  const confirm = page.getByRole("dialog", { name: "Delete SSRF twin?" });
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  expect(puts).toHaveLength(0);
+  await sheet.getByRole("button", { name: "Delete rule SSRF twin" }).click();
+  await confirm.getByRole("button", { name: "Delete rule" }).click();
+  await expect(sheet.getByRole("button", { name: "Applied SSRF twin" })).toBeDisabled();
+  expect(puts).toEqual([{ expected_rules: [twin], changes: [{ operation: "delete", index: 0 }] }]);
+});
+
+test("a rule list changed during confirmation closes the dialog instead of retrying stale positions", async ({ page }) => {
+  const { puts, sheet } = await openCleanup(page, [keep, other, twin]);
+  await page.route("**/api/v1/repositories/22/review-rules", (route) => {
+    puts.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { detail: "Review rules changed while you were editing. Reload settings and try again." } });
+  });
+  await sheet.getByRole("button", { name: "Apply all" }).click();
+  await page.getByRole("dialog", { name: "Apply 3 rule changes?" }).getByRole("button", { name: "Apply changes" }).click();
+  await expect(page.getByRole("dialog", { name: "Apply 3 rule changes?" })).toHaveCount(0);
+  await expect(sheet.getByRole("alert")).toContainText("Review rules changed while you were editing.");
+  expect(puts).toHaveLength(1);
+});
+
+test("a cited custom rule links to the repository rules page", async ({ page }) => {
+  const server = await mockRepository(page, undefined, { review_rules: [keep] });
+  const cited = { message: "Rule 1 is narrow. [source-9]", citations: ["source-9"], questions: [], artifacts: [] };
+  server.saved.set(savedId, { ...summary(savedId, "Rules"), turns: [{ ...turn(prompt, "done"), answer: cited,
+    sources: [{ id: "source-9", kind: "rule", label: "Custom review rule 1: SSRF checks" }] }] });
+  await page.goto(chatPage + "?chat=" + savedId);
+  await expect(page.getByRole("link", { name: "source-9" })).toHaveAttribute("href", repository + "/custom-rules");
+  await page.getByText("Sources (1)", { exact: true }).click();
+  await expect(page.getByRole("link", { name: /Custom review rule 1: SSRF checks.*Custom rule/ })).toHaveAttribute("href", repository + "/custom-rules");
+});
