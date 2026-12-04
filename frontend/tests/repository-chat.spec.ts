@@ -309,13 +309,16 @@ test("open repository chat from Code graph and reopen its saved answer and files
     await page.screenshot({ path: `${screenshotPath}/code-mortis-repository-chat-${info.project.name}.png`, fullPage: true });
   }
 
+  // An indexed file opens in a sheet and keeps the chat on the page.
   await citation.click();
-  const code = page.getByRole("region", { name: "Indexed source" });
+  const fileSheet = page.getByRole("dialog", { name: "queue.ts", exact: true });
+  const code = fileSheet.getByRole("region", { name: "Indexed source" });
   await expect(code).toContainText("const review = new ReviewQueue();");
   await expect(code).toHaveAttribute("aria-description", "Source lines 42–42");
-  await page.getByRole("button", { name: "First page" }).click();
+  await fileSheet.getByRole("button", { name: "First page" }).click();
   await expect(code).toContainText("import { ReviewQueue }");
-  await page.goBack();
+  expect(new URL(page.url()).pathname).toBe(repository + "/chat");
+  await fileSheet.getByRole("button", { name: "Close", exact: true }).click();
   await expect(page.getByText(new RegExp(answerText))).toBeVisible();
 
   const [graphRequest] = await Promise.all([

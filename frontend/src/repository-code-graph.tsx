@@ -120,7 +120,7 @@ export function RepositoryGraphFile() {
   </>;
 }
 
-function RepositoryGraphSource({ repositoryId, commit, path, initialStart }: {
+export function RepositoryGraphSource({ repositoryId, commit, path, initialStart }: {
   repositoryId: string;
   commit: string;
   path: string;

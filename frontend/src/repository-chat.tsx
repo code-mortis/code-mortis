@@ -1,11 +1,11 @@
 import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, ArrowUp, Braces, Check, ChevronDown, Copy, CopyPlus, Download, FileText, Files, Gauge, GitBranch, GitCommitHorizontal, GitPullRequest, Info, Link2, LoaderCircle, Maximize2, MessageSquareOff, MoreHorizontal, Network, PanelRightOpen, Pencil, RotateCcw, Search, Settings2, ShieldCheck, Square, SquarePen, Trash2, TriangleAlert, X } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type Schema } from "./api";
 import { toast } from "sonner";
-import { active, date, Empty, ErrorNotice, FeatureOff, ListDate, Markdown } from "./components/common";
+import { active, date, Empty, ErrorNotice, FeatureOff, ListDate, Loading, Markdown } from "./components/common";
 import { breadcrumbActionsId } from "./components/app-breadcrumb";
 import { artifactText, ChartPreview, ChatArtifact, chatArtifactIcon, chatArtifactName, DiagramPreview } from "./components/repository-chat-artifact";
 import { ChatQuestions } from "./components/repository-chat-questions";
@@ -264,29 +264,54 @@ function sourcePath(repositoryId: string, repositoryName: string | undefined, so
   return null;
 }
 
-function AnswerText({ repositoryId, repositoryName, turn }: { repositoryId: string; repositoryName?: string; turn: ChatTurn }) {
+type OpenedFile = { path: string; revision: string; startByte: number };
+
+// Findings and indexed files open in a sheet; other sources navigate.
+function sourceAction(source: ChatSource, openFinding: (finding: OpenedFinding) => void, openFile: (file: OpenedFile) => void) {
+  const { kind, finding_id, path, revision } = source;
+  if ((kind === "review" || kind === "scan") && finding_id) {
+    return () => openFinding({ kind, finding_id, record_id: source.record_id, revision, branch: source.branch });
+  }
+  if ((kind === "code" || kind === "graph") && source.origin !== "github" && path && revision) {
+    return () => openFile({ path, revision, startByte: source.start_byte ?? 0 });
+  }
+}
+
+// A plain click opens the sheet; modified clicks keep the link behavior (new tab, new window).
+function openInPlace(event: ReactMouseEvent, open?: () => void) {
+  if (!open || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  open();
+}
+
+function AnswerText({ repositoryId, repositoryName, turn, openFinding, openFile }: {
+  repositoryId: string; repositoryName?: string; turn: ChatTurn;
+  openFinding: (finding: OpenedFinding) => void; openFile: (file: OpenedFile) => void;
+}) {
   if (!turn.answer) return null;
   const cited = new Set(turn.answer.citations);
   const sources = turn.sources.filter((source) => cited.has(source.id)).map((source) => ({
-    ...source, pathToEvidence: sourcePath(repositoryId, repositoryName, source),
+    ...source, pathToEvidence: sourcePath(repositoryId, repositoryName, source), open: sourceAction(source, openFinding, openFile),
   }));
   const links = new Map<string, string>();
-  const references = sources.flatMap(({ id, pathToEvidence }, index) => {
+  const actions = new Map<string, () => void>();
+  const references = sources.flatMap(({ id, pathToEvidence, open }, index) => {
     if (!pathToEvidence || !/^source-[0-9]+$/.test(id)) return [];
     const marker = "#chat-citation-" + index;
     links.set(marker, pathToEvidence);
+    if (open) actions.set(marker, open);
     return ["[" + id + "]: " + marker];
   });
   const content = [turn.answer.message, references.join("\n")].join("\n\n");
   const sourceTypes = { code: "Code", graph: "Code graph", scan: "Security scan", review: "Review", context: "Repository context", diff: "Change", rule: "Custom rule" };
   return <>
-    <Markdown gfm links={false} citations={links} className="wrap-anywhere text-[0.9375rem] leading-[1.7] [&_p]:max-w-[72ch] [&_h1]:text-xl [&_h2]:text-lg [&_h3]:text-base">{content}</Markdown>
+    <Markdown gfm links={false} citations={links} onCitationClick={(marker, event) => openInPlace(event, actions.get(marker))} className="wrap-anywhere text-[0.9375rem] leading-[1.7] [&_p]:max-w-[72ch] [&_h1]:text-xl [&_h2]:text-lg [&_h3]:text-base">{content}</Markdown>
     {sources.length > 0 && <details className="group">
       <summary className="flex w-fit min-h-9 cursor-pointer list-none items-center gap-2 rounded-sm text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
         <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />Sources ({sources.length})
       </summary>
       <ul aria-label="Sources" className="divide-y border-y">
-        {sources.map(({ id, label, revision, branch, kind, line, pathToEvidence }) => {
+        {sources.map(({ id, label, revision, branch, kind, line, pathToEvidence, open }) => {
           const row = <>
             <span className="min-w-0 grow wrap-anywhere font-medium">{label}{line != null && " (line " + line + ")"}</span>
             <span className="min-w-0 wrap-anywhere text-xs text-muted-foreground" title={revision ?? undefined}>
@@ -297,7 +322,7 @@ function AnswerText({ repositoryId, repositoryName, turn }: { repositoryId: stri
           return <li key={id}>
             {pathToEvidence ? pathToEvidence.startsWith("https://github.com/")
               ? <a href={pathToEvidence} target="_blank" rel="noreferrer" className={rowStyle + " hover:text-primary focus-visible:outline-2 focus-visible:outline-ring"}>{row}</a>
-              : <Link to={pathToEvidence} className={rowStyle + " hover:text-primary focus-visible:outline-2 focus-visible:outline-ring"}>{row}</Link>
+              : <Link to={pathToEvidence} onClick={(event) => openInPlace(event, open)} className={rowStyle + " hover:text-primary focus-visible:outline-2 focus-visible:outline-ring"}>{row}</Link>
               : <div className={rowStyle}>{row}</div>}
           </li>;
         })}
@@ -387,6 +412,7 @@ function ChatArtifactList({ entries, open }: { entries: ArtifactEntry[]; open: (
   </ul>;
 }
 
+const GraphSource = lazy(() => import("./repository-code-graph").then((module) => ({ default: module.RepositoryGraphSource })));
 const SecurityFindingSheet = lazy(() => import("./security").then((module) => ({ default: module.FindingSheet })));
 
 type OpenedFinding = ChatFindingRef & { revision?: string | null; branch?: string | null };
@@ -428,7 +454,7 @@ function answerWithSources(repositoryId: string, repositoryName: string | undefi
   return (turn.answer?.message ?? "") + (lines.length ? "\n\n## Sources\n\n" + lines.join("\n") : "") + "\n";
 }
 
-function Turn({ repositoryId, repositoryName, locationState, turn, progress, interactive, busy, questionLimit, openArtifact, openFinding, reply, retry, resend, retryable }: {
+function Turn({ repositoryId, repositoryName, locationState, turn, progress, interactive, busy, questionLimit, openArtifact, openFinding, openFile, reply, retry, resend, retryable }: {
   repositoryId: string;
   repositoryName?: string;
   locationState: unknown;
@@ -439,6 +465,7 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
   questionLimit?: number;
   openArtifact: (id: string) => void;
   openFinding: (finding: OpenedFinding) => void;
+  openFile: (file: OpenedFile) => void;
   reply: (message: string, output: Output) => void;
   retry: () => void;
   resend: () => void;
@@ -475,7 +502,7 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
         revision={findingSource?.revision ?? locationFinding?.revision}
         branch={findingSource?.branch ?? locationFinding?.branch} open={openFinding} />}
       {turn.answer ? <>
-        <AnswerText repositoryId={repositoryId} repositoryName={repositoryName} turn={turn} />
+        <AnswerText repositoryId={repositoryId} repositoryName={repositoryName} turn={turn} openFinding={openFinding} openFile={openFile} />
         <MessageActions time={turn.finished_at ?? turn.created_at} pinned className="-mt-2">
           <CopyAction text={() => turn.answer?.message ?? ""} label="answer" />
           <CopyAction text={() => answerWithSources(repositoryId, repositoryName, turn)} label="answer with sources" icon={CopyPlus} />
@@ -569,6 +596,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   const [artifactsOpen, setArtifactsOpen] = useState(false);
   const [openedArtifact, setOpenedArtifact] = useState<string | null>(null);
   const [openedFinding, setOpenedFinding] = useState<OpenedFinding | null>(null);
+  const [openedFile, setOpenedFile] = useState<OpenedFile | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
   const path = "/repositories/" + repositoryId + "/chats";
@@ -937,7 +965,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
             locationState={repository ? location.state : undefined} turn={turn}
             progress={turn.id === streamingId ? live?.progress : undefined}
             interactive={turn.id === lastTurn?.id && !activeTurn} retryable={!activeTurn} busy={cannotEdit} questionLimit={questionLimit}
-            openArtifact={openArtifact} openFinding={setOpenedFinding} reply={(message, output) => sendMessage(message, output, null, true)}
+            openArtifact={openArtifact} openFinding={setOpenedFinding} openFile={setOpenedFile} reply={(message, output) => sendMessage(message, output, null, true)}
             retry={() => reuseQuestion(turn.question, turn.output, turn.finding ?? null)}
             resend={() => sendMessage(turn.question, turn.output, turn.finding ?? null, true)} />)}
         </div> : <div className="mx-auto flex w-full max-w-[46rem] flex-1 flex-col justify-center pb-[12vh]">
@@ -1066,6 +1094,25 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
         scanId={openedFinding.record_id ?? undefined} headSha={openedFinding.revision ?? undefined}
         branch={openedFinding.branch ?? undefined} />
     </Suspense>}
+    <Sheet open={Boolean(openedFile)} onOpenChange={(open) => { if (!open) setOpenedFile(null); }}>
+      <SheetContent className="w-full gap-0 sm:max-w-[53rem]">
+        {openedFile && <>
+          <SheetHeader className="pr-12">
+            <SheetTitle className="wrap-anywhere">{openedFile.path.split("/").pop()}</SheetTitle>
+            <SheetDescription className="wrap-anywhere">
+              {openedFile.path} · <code title={openedFile.revision}>{openedFile.revision.slice(0, 7)}</code>
+            </SheetDescription>
+            <Link to={`/repositories/${repositoryId}/code/file?` + new URLSearchParams({ path: openedFile.path, commit_sha: openedFile.revision, start_byte: String(openedFile.startByte) })}
+              className="w-fit text-xs font-medium text-primary hover:underline">Open file page</Link>
+          </SheetHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
+            <Suspense fallback={<Loading />}>
+              <GraphSource key={JSON.stringify(openedFile)} repositoryId={repositoryId} commit={openedFile.revision} path={openedFile.path} initialStart={openedFile.startByte} />
+            </Suspense>
+          </div>
+        </>}
+      </SheetContent>
+    </Sheet>
     <Sheet open={Boolean(artifact)} onOpenChange={(open) => { if (!open) setOpenedArtifact(null); }}>
       <SheetContent className="w-full max-w-[min(100%,53rem)] gap-0 sm:max-w-[53rem] [&>button]:z-20" onCloseAutoFocus={(event) => {
         event.preventDefault();
