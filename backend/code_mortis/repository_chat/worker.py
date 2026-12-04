@@ -283,6 +283,20 @@ def selected_plan(db, chat_id, question, history):
     return None
 
 
+def replay_rules(db, history):
+    """A rules follow-up selects or revises the newest proposals, so the model needs their full text."""
+    item = next(item for item in reversed(history) if item["artifacts"])
+    saved = db.scalar(select(RepositoryChatTurn.answer).where(RepositoryChatTurn.job_id == item["turn_id"]))
+    replay = next(a for a in reversed(saved["artifacts"]) if a["kind"] == "rules")
+    # Source IDs are numbered again each turn, so an old target could name a different rule now.
+    item["saved_artifact"] = {**replay, "changes": [{key: value for key, value in change.items() if key != "target"}
+                                                    for change in replay.get("changes", [])]}
+
+
+def history_context(history):
+    return [{key: value for key, value in item.items() if key not in {"turn_id", "finding_scope"}} for item in history]
+
+
 def validate_answer(value, context):
     try:
         answer = ChatAnswer.model_validate(value)
@@ -318,8 +332,15 @@ def validate_answer(value, context):
     for change in changes:
         # The apply button matches the live rule against this server copy, never against model text.
         record = saved_rules[change.target]
-        copy = RuleSnapshot.model_validate({key: record[key] for key in ("name", "instructions", "globs", "files")})
-        if change.saved is not None and change.saved != copy:
+        if record.get("redacted"):
+            raise ResultValidationError("Rule cannot change in chat.", {
+                "reason": f"Saved rule '{record['name']}' contains masked text. Drop this change; the user can edit "
+                          "that rule on the Custom rules page.",
+            })
+        copy = RuleSnapshot.model_validate({key: record.get(key) for key in ("name", "instructions", "globs", "files", "rule_id")})
+        # A repeated change from an answer saved before rule IDs has none; otherwise the ID separates identical rules.
+        if change.saved is not None and (change.saved.model_dump(exclude={"rule_id"}) != copy.model_dump(exclude={"rule_id"})
+                                         or change.saved.rule_id not in {None, copy.rule_id}):
             raise ResultValidationError("Rule target changed.", {
                 "reason": f"The change to '{change.saved.name}' targets a different saved rule. Set target to the evidence ID "
                           "of the saved rule with the same name and instructions, or drop the change if that rule is gone.",
@@ -328,8 +349,11 @@ def validate_answer(value, context):
     paths = {value.get("path") for value in available.values() if isinstance(value, dict)}
     paths |= {path for record in saved_rules.values() for path in record["files"]}
     # Files of a replayed rule set were validated against the evidence of the turn that proposed them.
-    paths |= {path for item in context.get("recent_history", []) if (item.get("saved_artifact") or {}).get("kind") == "rules"
-              for rule in item["saved_artifact"]["rules"] for path in rule.get("files", [])}
+    replayed = [item["saved_artifact"] for item in context.get("recent_history", [])
+                if (item.get("saved_artifact") or {}).get("kind") == "rules"]
+    paths |= {path for artifact in replayed
+              for rule in [*artifact["rules"], *(change["rule"] for change in artifact.get("changes", []) if change.get("rule"))]
+              for path in rule.get("files", [])}
     for rule in [*proposed, *(change.rule for change in changes if change.rule)]:
         if missing := [path for path in rule.files if path not in paths]:
             raise ResultValidationError("Unknown rule file.", {
@@ -434,19 +458,12 @@ def perform(job_id, attempt):
         output = planning.requested_output(turn.output, turn.question, history)
         rules_chat = planning.latest_rules(history)
         if output == "rules" and rules_chat:
-            # A rules follow-up selects or revises the newest proposals, so the model needs their full text.
-            item = next(item for item in reversed(history) if item["artifacts"])
-            saved = db.scalar(select(RepositoryChatTurn.answer).where(RepositoryChatTurn.job_id == item["turn_id"]))
-            replay = next(a for a in reversed(saved["artifacts"]) if a["kind"] == "rules")
-            # Source IDs are numbered again each turn, so an old target could name a different rule now.
-            item["saved_artifact"] = {**replay, "changes": [{key: value for key, value in change.items() if key != "target"}
-                                                            for change in replay.get("changes", [])]}
+            replay_rules(db, history)
         context = {"repository": repo.full_name, "revision": chat.commit_sha, "question": turn.question,
                    **({"chat_focus": evidence.scope_label(chat) + " changes"} if chat.base_sha else {}),
                    "output": output, "output_limits": {k: v for k, v in config["limits"].items()
-                       if k in {"max_answer_chars", "max_document_chars"} and v is not None}, "recent_history": [
-                       {key: value for key, value in item.items() if key not in {"turn_id", "finding_scope"}}
-                       for item in history]}
+                       if k in {"max_answer_chars", "max_document_chars"} and v is not None},
+                   "recent_history": history_context(history)}
         baseline = (selected_plan(db, chat.id, turn.question, history)
                     if output in {"auto", "plan"} else None)
         if baseline:
@@ -538,8 +555,9 @@ def perform(job_id, attempt):
     previous_finding = finding_selection.prior_finding(history)
     followup = bool(previous_finding and finding_selection.FOLLOWUP.search(turn.question))
     any_finding_requested = finding_selection.loose_example(turn.question)
+    plan_finding = baseline.get("finding") if baseline and preparing_plan else None
     resolved = (requested or finding_selection.stated_choice(turn.question, history)
-                or finding_selection.finding_ref(prior_source) or (baseline.get("finding") if baseline and preparing_plan else None))
+                or finding_selection.finding_ref(prior_source) or plan_finding)
     force_research = bool(preparing_plan or output != "auto" or resolved
                           or prior_source or cited or followup or any_finding_requested)
     if resolved:
@@ -570,6 +588,18 @@ def perform(job_id, attempt):
         terms, intent, finding_followup = lookup["terms"], lookup["finding_intent"], lookup["finding_followup"]
         if output == "auto" and lookup["rules_request"] and intent == "none":
             output = context["output"] = "rules"
+            # A rules turn returns rules only, never a plan.
+            preparing_plan, baseline = False, None
+            context.pop("saved_plan", None)
+            if plan_finding is not None and resolved is plan_finding:
+                # The finding came only from the dropped plan.
+                resolved = None
+                context.pop("requested_finding", None)
+            if rules_chat:
+                with transaction() as db:
+                    current(db, job_id, attempt)
+                    replay_rules(db, history)
+                context["recent_history"] = history_context(history)
         trace_code = lookup["trace_code"] or output == "rules"
         if (lookup["mode"] == "conversation" and not force_research and output != "rules" and intent == "none" and not finding_followup
                 and not CITED.search(lookup["message"])):

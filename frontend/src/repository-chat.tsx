@@ -632,8 +632,14 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   const scopeKey = requestedScope.pr ? "pr:" + requestedScope.pr : requestedScope.branch ? "branch:" + requestedScope.branch : "";
   const draftKey = selected ?? "new:" + findingKey(linkedFinding) + ":" + scopeKey;
   // The Rules page opens a new chat with a rules request; the user still reviews and sends it.
-  // Navigation keeps location.state, so the request seeds only the first new chat.
   const [ruleSuggestion, setRuleSuggestion] = useState(() => (location.state as { ruleSuggestion?: unknown } | null)?.ruleSuggestion === true);
+  useEffect(() => {
+    // History state survives reloads and chat links forward it, so drop the request once it is in component state.
+    const state = location.state as { ruleSuggestion?: unknown } | null;
+    if (state?.ruleSuggestion === undefined) return;
+    const { ruleSuggestion: _, ...rest } = state;
+    setParams(params, { replace: true, state: rest });
+  }, [location.state, params, setParams]);
   const suggestRules = ruleSuggestion && !selected && !linkedFinding;
   const draft = drafts[draftKey] ?? {
     question: linkedFinding ? "Explain this finding and where it was detected." : suggestRules ? ruleSuggestionQuestion : "",
@@ -837,7 +843,9 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
         rows={1} placeholder="Ask about this repository…" aria-describedby={nearLimit ? scope + "-count" : undefined} value={draft.question} maxLength={questionLimit}
         // Read-only while sending keeps focus in the field; disabled would drop it.
         disabled={cannotEdit && !send.isPending} readOnly={send.isPending}
-        onChange={(event) => editDraft(event.currentTarget.value, draft.output)}
+        // The seeded rules request has no visible output picker, so a different question goes back to automatic output.
+        onChange={(event) => editDraft(event.currentTarget.value,
+          draft.output === "rules" && event.currentTarget.value !== ruleSuggestionQuestion ? "auto" : draft.output)}
         onKeyDown={(event) => {
           if (event.key !== "Enter" || event.nativeEvent.isComposing || event.altKey || event.shiftKey) return;
           event.preventDefault();

@@ -97,6 +97,8 @@ class RuleSnapshot(StrictModel):
     instructions: str
     globs: list[str]
     files: list[str]
+    # Identifies the target among identical rules; answers saved before it was added have none.
+    rule_id: str | None = None
 
 
 class ProposedRuleChange(StrictModel):

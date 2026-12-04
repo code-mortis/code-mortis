@@ -398,6 +398,7 @@ def test_rule_evidence_holds_only_saved_repository_rules(seed):
     assert next(r for r in empty.values() if r["label"] == "Repository custom review rules")["rules"] == []
     rules = [{key: r[key] for key in ("name", "instructions", "globs", "files", "active")}
              for r in items.values() if r["label"].startswith("Custom review rule")]
+    assert all(r["rule_id"] and "redacted" not in r for r in items.values() if r["label"].startswith("Custom review rule"))
     assert rules == [{"name": "Routes", "instructions": "Check input.", "globs": ["api/*.py"], "files": [], "active": True},
                      {"name": "Paused", "instructions": "Check.", "globs": [], "files": ["app.py"], "active": False}]
     assert not any(r["label"].startswith("Custom review rule") for r in default.values())

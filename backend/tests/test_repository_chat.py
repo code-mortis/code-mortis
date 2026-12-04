@@ -371,6 +371,19 @@ def test_the_router_turns_an_unmatched_rules_request_into_a_rules_turn(chat_api,
     assert {"code", "rules"} <= state["lookups"][-1][1]["kinds"]
 
 
+def test_a_router_rules_followup_replays_the_saved_rules(chat_api, client):
+    path, body, state, calls = chat_api
+    state["first_artifact"] = {"kind": "rules", "title": "Proposed rules", "rules": [RULE], "changes": []}
+    jobs.execute_job(submit(client, path, {**body, "output": "rules", "question": "Propose review rules for this repository."}))
+    question = "I like the first one, keep that"
+    assert planning.requested_output("auto", question) == "auto"
+    state.update(rules_request=True, route="plan")
+    jobs.execute_job(submit(client, path, {**body, "output": "auto", "request_id": str(uuid4()), "question": question}))
+    data = provider_context(calls)
+    assert data["output"] == "rules" and not data["planning"]
+    assert data["recent_history"][0]["saved_artifact"]["rules"][0]["name"] == RULE["name"]
+
+
 def test_a_question_about_rules_loads_the_saved_rules_with_the_default_evidence(chat_api, client):
     path, body, state, _ = chat_api
     jobs.execute_job(submit(client, path, {**body, "output": "auto", "question": "Show all custom rules."}))

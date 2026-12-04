@@ -378,7 +378,7 @@ export function ReviewRulesEditor({ scope, rules: savedRules, endpoint, reposito
           return <li key={index} className="settings-record settings-rule-row cursor-pointer px-4 py-4 text-sm transition-colors hover:bg-muted/50 md:px-5 md:py-3"
             onClick={(event) => {
               // The switch and the menu keep their own action; a click anywhere else in the row edits the rule.
-              if (save.isPending || (event.target as Element).closest("button, a, input, [role=menuitem]")) return;
+              if (save.isPending || (event.target as Element).closest("button, a, input, [role=menu]")) return;
               returnFocus.current = event.currentTarget.querySelector("h2 button");
               openEditor(index);
             }}>

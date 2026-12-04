@@ -57,12 +57,21 @@ _RULE_VERBS = (r"propose|suggest|recommend|give me|create|generate|write|draft|m
 _EDIT_VERBS = (r"review|evaluate|consolidate|merge|clean up|dedupe|improve|fix|edit|delete|remove|apply|"
                r"revisa|eval[uú]a|consolida|fusiona|limpia|mejora|corrige|edita|elimina|borra|aplica")
 _SAVED_RULES = (r"(?:custom|review|saved|existing|duplicated|duplicate|overlapping)\s+rules?|(?:the|all)\s+rules\b|"
-                r"(?:my|our|these|those)\s+(?:\w+\s+)?rules?|rules?\s+\d+|"
+                r"(?:my|our|these|those)\s+(?:(?:\d+|two|three|four|five|old|current|existing|custom|review|saved)\s+){0,2}rules?|rules?\s+\d+|"
                 r"reglas?\s+(?:personalizadas?|de\s+revisi[oó]n|guardadas?|duplicadas?|\d+)|(?:mis|estas|esas)\s+reglas")
+# Only quantity and quality words may sit between the verb and "rules": "create validation rules" is about code.
+_RULE_FILLER = (r"me|us|a|an|the|some|few|couple|set|of|several|more|new|good|useful|better|additional|extra|specific|"
+                r"custom|review|security|my|our|these|those|\d+|two|three|four|five|"
+                r"nos|las|unas|algunas|nuevas|buenas|mejores|m[aá]s")
+# "the rules engine" or "the rules file" names code, not saved rules.
+_NOT_CODE = r"(?!\W+(?:engine|file|module|parser|config|class|table|schema|loader|service)s?\b)"
+# A file name or a code tool near "rules" means rules in the code; the router still decides those messages.
+CODE_RULES = re.compile(r"(?<![\w/])[\w-]*\.[A-Za-z]\w*\b|\b(?:eslint|lint(?:er|ing)?|firewall|nginx|iptables|"
+                        r"apache|validation|css|regex|routing|cors|waf|prettier|ruff|stylelint)\b", re.I)
 RULES_REQUEST = re.compile(
-    rf"\b(?:{_RULE_VERBS})\b(?:\W+\w+){{0,5}}?\W+{_RULES}\b|"
+    rf"\b(?:{_RULE_VERBS})\b(?:\W+(?:{_RULE_FILLER})){{0,4}}\W+{_RULES}\b{_NOT_CODE}|"
     rf"\b{_RULES}\b(?:\W+\w+){{0,4}}?\W+(?:you\s+)?(?:recommend|suggest|propose|recomiendas|sugieres|propones)\b|"
-    rf"\b(?:{_EDIT_VERBS})\b(?:\W+\w+){{0,4}}?\W+(?:{_SAVED_RULES})\b", re.I,
+    rf"\b(?:{_EDIT_VERBS})\b(?:\W+\w+){{0,4}}?\W+(?:{_SAVED_RULES})\b{_NOT_CODE}", re.I,
 )
 # Saved custom rules live in the database, not in the code, so a message about rules loads them as evidence.
 RULES_TOPIC = re.compile(r"\b(?:rules?|reglas?)\b", re.I)
@@ -81,7 +90,7 @@ def requested_output(output, question, history=()):
         return output
     # An explicit plan request wins, even when the plan is about rules.
     if not EXPLICIT_PLAN.search(question) and (
-            RULES_REQUEST.search(question) or (RULES_FOLLOWUP.search(question) and latest_rules(history))):
+            (RULES_REQUEST.search(question) and not CODE_RULES.search(question)) or (RULES_FOLLOWUP.search(question) and latest_rules(history))):
         return "rules"
     if re.match(r"^\s*(?:please\s+)?chart\s+(?:the|our|my|current|recent)\b", question, re.I):
         return "chart"

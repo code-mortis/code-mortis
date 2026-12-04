@@ -141,13 +141,29 @@ type Planned = { key: string; label: string; change: Schema["ReviewRulesBatch"][
 const ruleGlobList = (rule: { glob?: string; globs?: string[] }) => [...(rule.glob ? [rule.glob] : []), ...(rule.globs ?? [])];
 const sameList = (left: string[], right: string[]) => left.length === right.length && left.every((value, i) => value === right[i]);
 
-// A change applies only to the one saved rule that still equals the server's copy from the chat turn.
+type RuleText = { name: string; instructions: string; glob?: string; globs?: string[]; files?: string[] };
+const sameRule = (left: RuleText, right: RuleText) => left.name === right.name && left.instructions === right.instructions
+  && sameList(ruleGlobList(left), ruleGlobList(right)) && sameList(left.files ?? [], right.files ?? []);
+
+// A change applies only to its target rule while that rule still equals the server's copy from the chat turn.
 function savedIndex(saved: SavedRule[], change: RuleChange) {
   const copy = change.saved;
   if (!copy) return -1;
-  const matches = saved.flatMap((rule, index) => rule.name === copy.name && rule.instructions === copy.instructions
-    && sameList(ruleGlobList(rule), copy.globs) && sameList(rule.files ?? [], copy.files) ? [index] : []);
+  if (copy.rule_id) {
+    const at = saved.findIndex((rule) => rule.rule_id === copy.rule_id);
+    return at >= 0 && sameRule(saved[at], copy) ? at : -1;
+  }
+  // Answers saved before rule IDs match by content, and only when that content is unique.
+  const matches = saved.flatMap((rule, index) => sameRule(rule, copy) ? [index] : []);
   return matches.length === 1 ? matches[0] : -1;
+}
+
+// A reopened answer: the target is gone after a delete, or equals the new rule after an edit.
+function appliedEarlier(saved: SavedRule[], change: RuleChange) {
+  const id = change.saved?.rule_id;
+  if (!id) return false;
+  const rule = saved.find((item) => item.rule_id === id);
+  return change.operation === "delete" ? !rule : !!rule && !!change.rule && sameRule(rule, ruleInput(change.rule));
 }
 
 // The model often repeats its first pattern in the legacy glob field; save every pattern once, in globs.
@@ -188,11 +204,14 @@ function RuleSetPreview({ artifact, repositoryId, canAdd }: { artifact: Schema["
     },
   });
   const names = new Set((saved ?? []).map((rule) => rule.name.trim().toLowerCase()));
+  const added = artifact.rules.map((rule, index) => done.has("add:" + index)
+    || (saved ?? []).some((item) => sameRule(item, ruleInput(rule))));
   const addPlan = (rule: ProposedRule, index: number): Planned | null =>
-    done.has("add:" + index) || names.has(rule.name.trim().toLowerCase()) ? null
+    added[index] || names.has(rule.name.trim().toLowerCase()) ? null
       : { key: "add:" + index, label: "Add " + rule.name, change: { operation: "add", rule: ruleInput(rule) } };
+  const applied = changes.map((change, index) => done.has("change:" + index) || (!!saved && appliedEarlier(saved, change)));
   const changePlan = (change: RuleChange, index: number): Planned | null => {
-    const at = saved && !done.has("change:" + index) ? savedIndex(saved, change) : -1;
+    const at = saved && !applied[index] ? savedIndex(saved, change) : -1;
     if (at < 0 || !saved) return null;
     return change.operation === "delete"
       ? { key: "change:" + index, label: "Delete " + saved[at].name, change: { operation: "delete", index: at } }
@@ -200,7 +219,7 @@ function RuleSetPreview({ artifact, repositoryId, canAdd }: { artifact: Schema["
   };
   const adds = artifact.rules.map(addPlan);
   const edits = changes.map(changePlan);
-  const stale = changes.some((change, index) => !done.has("change:" + index) && !edits[index]);
+  const stale = changes.some((_, index) => !applied[index] && !edits[index]);
   // Edits keep every index; deletes from the end keep the lower indexes valid; new rules go last.
   const all = [
     ...edits.filter((item): item is Planned => item?.change.operation === "edit"),
@@ -226,7 +245,7 @@ function RuleSetPreview({ artifact, repositoryId, canAdd }: { artifact: Schema["
       <ol className="space-y-3">
         {changes.map((change, index) => {
           const plan = edits[index];
-          const applied = done.has("change:" + index);
+          const isApplied = applied[index];
           const current = change.saved;
           const verb = change.operation === "delete" ? "Delete" : "Edit";
           return <li key={index} className="space-y-2 rounded-lg border p-4">
@@ -235,13 +254,13 @@ function RuleSetPreview({ artifact, repositoryId, canAdd }: { artifact: Schema["
                 <span className={change.operation === "delete" ? "text-destructive" : "text-primary"}>{verb}</span> · {current?.name}
               </h5>
               {actions && <Button type="button" size="sm" variant={change.operation === "delete" ? "destructive" : "outline"}
-                className="pointer-coarse:min-h-11" aria-label={(applied ? "Applied " : verb + " rule ") + (current?.name ?? "")}
-                disabled={applied || !plan || apply.isPending}
+                className="pointer-coarse:min-h-11" aria-label={(isApplied ? "Applied " : verb + " rule ") + (current?.name ?? "")}
+                disabled={isApplied || !plan || apply.isPending}
                 onClick={() => plan && setConfirming({ planned: [plan], expected: saved ?? [] })}>
-                {applied ? <><Check aria-hidden="true" />Applied</> : verb}
+                {isApplied ? <><Check aria-hidden="true" />Applied</> : verb}
               </Button>}
             </div>
-            {actions && !applied && !plan && <p className="text-xs text-muted-foreground">This saved rule changed after the answer. Ask the chat again.</p>}
+            {actions && !isApplied && !plan && <p className="text-xs text-muted-foreground">This saved rule changed after the answer. Ask the chat again.</p>}
             {change.operation === "edit" && change.rule ? <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1 rounded-md bg-muted/40 p-3">
                 <p className="text-xs font-medium text-muted-foreground">Current</p>
@@ -262,14 +281,16 @@ function RuleSetPreview({ artifact, repositoryId, canAdd }: { artifact: Schema["
       {changes.length > 0 && <h4 className="text-xs font-semibold text-muted-foreground">New rules</h4>}
       <ol className="space-y-3">
         {artifact.rules.map((rule, index) => {
-          const exists = !adds[index];
+          const exists = added[index];
+          // Another saved rule already uses this name; the rule was not added.
+          const taken = !exists && !adds[index];
           return <li key={index} className="space-y-2 rounded-lg border p-4">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <RuleHeading className="min-w-0 wrap-anywhere text-sm font-semibold">{rule.name}</RuleHeading>
               {actions && <Button type="button" size="sm" variant="outline" className="pointer-coarse:min-h-11"
-                aria-label={(exists ? "Added " : "Add rule ") + rule.name}
-                disabled={exists || apply.isPending || saved.length >= 50} onClick={() => apply.mutate({ planned: [adds[index]!], expected: saved ?? [] })}>
-                {exists ? <><Check aria-hidden="true" />Added</> : <><Plus aria-hidden="true" />Add rule</>}
+                aria-label={(exists ? "Added " : taken ? "Name in use: " : "Add rule ") + rule.name}
+                disabled={exists || taken || apply.isPending || saved.length >= 50} onClick={() => apply.mutate({ planned: [adds[index]!], expected: saved ?? [] })}>
+                {exists ? <><Check aria-hidden="true" />Added</> : taken ? "Name in use" : <><Plus aria-hidden="true" />Add rule</>}
               </Button>}
             </div>
             <Targets rule={rule} />

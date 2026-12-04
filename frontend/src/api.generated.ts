@@ -5420,6 +5420,8 @@ export interface components {
             globs: string[];
             /** Files */
             files: string[];
+            /** Rule Id */
+            rule_id?: string | null;
         };
         /** RunDetail */
         RunDetail: {

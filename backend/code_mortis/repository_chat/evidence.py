@@ -527,12 +527,18 @@ def add_rules(evidence, db, repo):
     if not saved:
         evidence.add("rule", "Repository custom review rules", {"scope": scope, "rules": []})
     for position, rule in enumerate(saved, 1):
+        globs = [*filter(None, [rule.glob]), *rule.globs]
+        # Byte limits fit the longest valid values, so a rule change can match the saved rule exactly.
+        record = {"name": clean(evidence.redact, rule.name, 600),
+                  "instructions": clean(evidence.redact, rule.instructions, 16000),
+                  "globs": [clean(evidence.redact, value, 2000) for value in globs],
+                  "files": [clean(evidence.redact, value, 4096) for value in rule.files]}
+        raw = {"name": rule.name, "instructions": rule.instructions, "globs": globs, "files": rule.files}
         evidence.add("rule", f"Custom review rule {position}: {rule.name}", {
-            # Byte limits fit the longest valid values, so a rule change can match the saved rule exactly.
-            "scope": scope, "position": position, "name": clean(evidence.redact, rule.name, 600),
-            "instructions": clean(evidence.redact, rule.instructions, 16000), "active": rule.active,
-            "globs": [clean(evidence.redact, value, 2000) for value in [*filter(None, [rule.glob]), *rule.globs]],
-            "files": [clean(evidence.redact, value, 4096) for value in rule.files],
+            "scope": scope, "position": position, "rule_id": str(rule.rule_id) if rule.rule_id else None,
+            **record, "active": rule.active,
+            # A masked rule cannot match its stored text, and an edit would save the mask.
+            **({"redacted": True} if record != raw else {}),
         })
 
 
