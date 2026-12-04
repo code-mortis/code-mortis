@@ -62,8 +62,8 @@ export default function RepositoryCodeGraph({ admin }: { admin: boolean }) {
     : revision ? `${base}/view?${new URLSearchParams({ commit_sha: revision })}` : `${base}/view`);
   const [attempt, setAttempt] = useState(0);
   const snapshot = !overview.error && (!revision || overview.data?.commit_sha === revision) ? overview.data : undefined;
-  const settings = admin && repositoryId ? <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
-    <Link to={`/repositories/${repositoryId}/settings?tab=code-graph`} aria-label="Code graph settings" title="Code graph settings"><Settings2 aria-hidden="true" /></Link>
+  const settings = admin && repositoryId ? <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11" tooltip="Code graph settings">
+    <Link to={`/repositories/${repositoryId}/settings?tab=code-graph`} aria-label="Code graph settings"><Settings2 aria-hidden="true" /></Link>
   </Button> : null;
   function refresh() {
     setAttempt((previous) => previous + 1);
@@ -268,7 +268,7 @@ function GraphWorkspace({ base, scope, snapshot, commit, refresh, settings }: {
     graph?.truncated && "This view is limited. Narrow the graph or search for a file.",
   ].filter(Boolean).join(" ");
   const focusBar = (focusPath || filters.folder) ? <div data-replaces-breadcrumb className="mr-1 flex min-w-0 items-center gap-1 border-r pr-1 sm:pr-2">
-    <Button type="button" variant="ghost" size="icon" aria-label="Repository graph" title="Repository graph" className="pointer-coarse:size-11" onClick={leaveFocus}>
+    <Button type="button" variant="ghost" size="icon" aria-label="Repository graph" tooltip="Repository graph" className="pointer-coarse:size-11" onClick={leaveFocus}>
       <ArrowLeft aria-hidden="true" />
     </Button>
     {focus ? <Link relative="path" to={"../code/file?" + new URLSearchParams({ path: focus.path, commit_sha: commit })}
@@ -360,7 +360,7 @@ type GraphFilterProps = {
 
 function GraphFilters(props: GraphFilterProps) {
   return <Popover>
-    <PopoverTrigger asChild><Button type="button" variant="ghost" size="icon" aria-label="Filters" title="Filters" className="pointer-coarse:size-11"><SlidersHorizontal aria-hidden="true" /></Button></PopoverTrigger>
+    <PopoverTrigger asChild><Button type="button" variant="ghost" size="icon" aria-label="Filters" tooltip="Filters" className="pointer-coarse:size-11"><SlidersHorizontal aria-hidden="true" /></Button></PopoverTrigger>
     <PopoverContent aria-label="Filters" align="end" collisionPadding={16} className="grid w-80 max-w-[calc(100vw-2rem)] gap-3">
       <h2 className="text-sm font-semibold">Filters</h2>
       <GraphFilterForm key={JSON.stringify(props.filters)} {...props} />

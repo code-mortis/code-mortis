@@ -1,4 +1,11 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
+
+// Icon buttons label themselves with a tooltip; focus opens it without a pointer.
+async function tooltip(target: Locator) {
+  await target.blur();
+  await target.focus();
+  return target.page().getByRole("tooltip");
+}
 
 const at = "2026-10-05T13:20:00Z";
 
@@ -386,7 +393,7 @@ test("the setup prompt starts one Codex login with server-discovered permissions
   await expect(dialog.getByLabel("MCP endpoint", { exact: true })).toHaveCSS("border-width", "0px");
   await dialog.getByRole("button", { name: "Copy MCP endpoint", exact: true }).click();
   await expect(page.locator("body")).toHaveAttribute("data-copied-mcp", endpoint);
-  await expect(dialog.getByRole("button", { name: "Copy MCP endpoint", exact: true })).toHaveAttribute("title", "Copied");
+  await expect(await tooltip(dialog.getByRole("button", { name: "Copy MCP endpoint", exact: true }))).toHaveText("Copied");
   const text = page.getByRole("textbox", { name: "MCP installation prompt text", exact: true });
   const prompt = await text.inputValue();
   expect(prompt).toContain(`Server URL: ${endpoint}`);

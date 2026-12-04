@@ -42,6 +42,7 @@ import { RepositoryDirectory, LegacyAnalytics } from "./components/repository-di
 import { WorkspaceNavigationProvider, useWorkspaceNavigation } from "./hooks/use-workspace-navigation";
 import { SidebarProvider } from "./components/ui/sidebar";
 import { Toaster } from "./components/ui/sonner";
+import { TooltipProvider } from "./components/ui/tooltip";
 import { SettingsPage } from "./settings";
 import { McpAuthorizePage, McpApprovalPage } from "./mcp";
 import { applyAppearance, readAppearance, type ColorMode, type ThemeId } from "./lib/appearance";
@@ -437,7 +438,9 @@ createRoot(document.getElementById("root")!, {
     <ErrorBoundary>
       <QueryClientProvider client={cache}>
         <WorkspaceProgressProvider>
-          <RouterProvider router={router} />
+          <TooltipProvider>
+            <RouterProvider router={router} />
+          </TooltipProvider>
         </WorkspaceProgressProvider>
       </QueryClientProvider>
     </ErrorBoundary>

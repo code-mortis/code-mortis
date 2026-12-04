@@ -80,7 +80,7 @@ export function PullRequestActions({ id, number, title, repositoryId, admin, ign
     setOpen(value);
   }}>
     <DropdownMenuTrigger asChild>
-      <Button ref={trigger} data-pull-actions variant="ghost" size="icon" className="size-11 text-muted-foreground sm:size-8" disabled={action.isPending} aria-label={`Actions for #${number}: ${title}`}>
+      <Button ref={trigger} data-pull-actions variant="ghost" size="icon" className="size-11 text-muted-foreground sm:size-8" disabled={action.isPending} aria-label={`Actions for #${number}: ${title}`} tooltip="Actions">
         <MoreHorizontal aria-hidden="true" className="size-4" />
       </Button>
     </DropdownMenuTrigger>

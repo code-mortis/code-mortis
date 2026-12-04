@@ -81,7 +81,7 @@ export function FilterBar<Key extends string>({ query = "", searchResetKey = 0, 
       {onSearch && <div className="relative w-full sm:w-56">
         <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" aria-hidden="true" />
         <Input ref={searchInput} aria-label={searchLabel} placeholder={searchPlaceholder} className="h-9 border-border pl-9 pr-9 dark:border-input" value={draft.value} maxLength={INBOX_QUERY_MAX_LENGTH} onChange={(event) => setDraft({ query, searchResetKey, value: event.target.value })} />
-        {draft.value && <Button variant="ghost" size="icon" className="absolute right-0 top-0" aria-label="Clear search" onClick={() => { setDraft({ query, searchResetKey, value: "" }); onSearch(""); searchInput.current?.focus(); }}><X className="size-3.5" /></Button>}
+        {draft.value && <Button variant="ghost" size="icon" className="absolute right-0 top-0" aria-label="Clear search" tooltip="Clear search" onClick={() => { setDraft({ query, searchResetKey, value: "" }); onSearch(""); searchInput.current?.focus(); }}><X className="size-3.5" /></Button>}
       </div>}
       {filters.length > 0 && <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild><Button ref={filtersButton} variant="outline"><ListFilter className="text-muted-foreground" />Filters</Button></DropdownMenuTrigger>
@@ -117,7 +117,7 @@ export function FilterBar<Key extends string>({ query = "", searchResetKey = 0, 
               <p className="px-2 py-2 text-sm font-medium">{filter.label}</p>{options(filter)}
             </PopoverContent>
           </Popover>
-          {active && <Button variant="ghost" size="icon" className="h-[34px] w-8 rounded-l-none" aria-label={`Remove ${filter.label} filter`} onClick={() => clear(filter)}><X className="size-3.5 text-muted-foreground" /></Button>}
+          {active && <Button variant="ghost" size="icon" className="h-[34px] w-8 rounded-l-none" aria-label={`Remove ${filter.label} filter`} tooltip="Remove filter" onClick={() => clear(filter)}><X className="size-3.5 text-muted-foreground" /></Button>}
         </div>;
       })}
       {children}

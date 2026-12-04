@@ -30,6 +30,6 @@ export function Ordering({ value, options, defaultValue, onChange, hint }: Order
         {hint && <p className="mt-1 border-t px-2 pt-2 pb-1.5 text-xs leading-relaxed text-muted-foreground">{hint}</p>}
       </DropdownMenuContent>
     </DropdownMenu>
-    <Button variant="outline" size="icon" title={direction} aria-label={descending ? "Sort ascending" : "Sort descending"} onClick={() => onChange(descending ? field : `-${field}`)}>{descending ? <ArrowDown /> : <ArrowUp />}</Button>
+    <Button variant="outline" size="icon" tooltip={direction} aria-label={descending ? "Sort ascending" : "Sort descending"} onClick={() => onChange(descending ? field : `-${field}`)}>{descending ? <ArrowDown /> : <ArrowUp />}</Button>
   </div>;
 }

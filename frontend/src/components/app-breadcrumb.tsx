@@ -135,7 +135,7 @@ export function AppBreadcrumb({ admin }: { admin: boolean }) {
           <BreadcrumbItem className="sm:hidden">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" aria-label="Show breadcrumb ancestors"><BreadcrumbEllipsis /></Button>
+                <Button variant="ghost" size="icon" aria-label="Show breadcrumb ancestors" tooltip="Show more"><BreadcrumbEllipsis /></Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start" className="max-w-[calc(100vw-2rem)]">
                 {ancestors.slice(1).map((crumb) => <DropdownMenuItem asChild key={crumb.to}>

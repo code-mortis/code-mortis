@@ -309,7 +309,7 @@ const actionStyle = "size-6 text-muted-foreground pointer-coarse:size-9";
 function CopyAction({ text, label, icon: Icon = Copy }: { text: () => string; label: string; icon?: typeof Copy }) {
   const [copied, setCopied] = useState(false);
   return <Button type="button" variant="ghost" size="icon-xs" className={actionStyle}
-    aria-label={copied ? "Copied" : "Copy " + label} title={"Copy " + label} onClick={async () => {
+    aria-label={copied ? "Copied" : "Copy " + label} tooltip={copied ? "Copied" : "Copy " + label} onClick={async () => {
       try {
         await navigator.clipboard.writeText(text());
         setCopied(true);
@@ -321,7 +321,7 @@ function CopyAction({ text, label, icon: Icon = Copy }: { text: () => string; la
 }
 
 function Action({ label, icon: Icon, disabled, onClick }: { label: string; icon: typeof Copy; disabled?: boolean; onClick: () => void }) {
-  return <Button type="button" variant="ghost" size="icon-xs" className={actionStyle} aria-label={label} title={label}
+  return <Button type="button" variant="ghost" size="icon-xs" className={actionStyle} aria-label={label} tooltip={label}
     disabled={disabled} onClick={onClick}><Icon aria-hidden="true" className="size-3.5" /></Button>;
 }
 
@@ -344,7 +344,7 @@ function RunDetails({ turn }: { turn: ChatTurn }) {
   ];
   return <Popover>
     <PopoverTrigger asChild>
-      <Button type="button" variant="ghost" size="icon-xs" className={actionStyle} aria-label="Run details" title="Run details">
+      <Button type="button" variant="ghost" size="icon-xs" className={actionStyle} aria-label="Run details" tooltip="Run details">
         <Info aria-hidden="true" className="size-3.5" />
       </Button>
     </PopoverTrigger>
@@ -402,7 +402,7 @@ function FindingContext({ finding, path, revision, branch, remove, open }: {
       className="finding-open flex min-w-0 cursor-pointer items-start gap-2 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       onClick={() => open({ ...finding, revision, branch })}>{body}</button> : body}
     {remove && <Button type="button" variant="ghost" size="icon-xs" className="-mt-0.5 pointer-coarse:size-9"
-      aria-label="Remove finding context" onClick={remove}><X aria-hidden="true" /></Button>}
+      aria-label="Remove finding context" tooltip="Remove finding context" onClick={remove}><X aria-hidden="true" /></Button>}
   </div>;
 }
 
@@ -794,12 +794,12 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
 
   const empty = !invalidChat && !invalidFinding && !detail.error && !selectedUnavailable && !chat?.turns.length;
   const toolbar = <>
-    {admin && <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
-      <Link to={`/repositories/${repositoryId}/settings?tab=chat`} aria-label="Chat settings" title="Chat settings"><Settings2 aria-hidden="true" /></Link>
+    {admin && <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11" tooltip="Chat settings">
+      <Link to={`/repositories/${repositoryId}/settings?tab=chat`} aria-label="Chat settings"><Settings2 aria-hidden="true" /></Link>
     </Button>}
     <Popover open={artifactsOpen} onOpenChange={setArtifactsOpen}>
       <PopoverTrigger asChild>
-        <Button ref={artifactsButton} type="button" size="icon" variant="ghost" aria-label={entries.length ? "Artifacts (" + entries.length + ")" : "Artifacts"} title="Saved artifacts"
+        <Button ref={artifactsButton} type="button" size="icon" variant="ghost" aria-label={entries.length ? "Artifacts (" + entries.length + ")" : "Artifacts"} tooltip="Saved artifacts"
           className="pointer-coarse:size-11"><Files aria-hidden="true" /></Button>
       </PopoverTrigger>
       <PopoverContent aria-label="Saved artifacts" align="end" className="max-w-[calc(100vw-2rem)] p-2"
@@ -810,12 +810,12 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
         <Link to={`/repositories/${repositoryId}/chat/artifacts`} className="mt-1 block rounded-md px-2 py-1.5 text-xs font-medium text-primary hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring">View all artifacts</Link>
       </PopoverContent>
     </Popover>
-    <Button type="button" size="icon" variant="ghost" aria-label="New chat" title="New chat" className="pointer-coarse:size-11"
+    <Button type="button" size="icon" variant="ghost" aria-label="New chat" tooltip="New chat" className="pointer-coarse:size-11"
       disabled={send.isPending} onClick={() => {
         selectChat(null);
         requestAnimationFrame(() => messageInput.current?.focus());
       }}><SquarePen aria-hidden="true" /></Button>
-    <Button type="button" size="icon" variant="ghost" aria-label="Previous chats" title="Previous chats" aria-expanded={historyOpen}
+    <Button type="button" size="icon" variant="ghost" aria-label="Previous chats" tooltip="Previous chats" aria-expanded={historyOpen}
       className="pointer-coarse:size-11" onClick={() => setHistoryOpen(true)}><PanelRightOpen aria-hidden="true" /></Button>
   </>;
 
@@ -866,10 +866,10 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
             {draft.question.length.toLocaleString()} / {questionLimit.toLocaleString()}
           </span>}
           {activeTurn ? <Button type="button" size="icon" className="rounded-full pointer-coarse:size-11"
-            aria-label="Cancel answer" title="Cancel answer" disabled={cancel.isPending} onClick={cancelTurn}>
+            aria-label="Cancel answer" tooltip="Cancel answer" disabled={cancel.isPending} onClick={cancelTurn}>
             {cancel.isPending ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : <Square aria-hidden="true" className="size-3 fill-current" />}
           </Button>
-            : <Button type="submit" size="icon" aria-label="Send" title="Send (Enter) · New line (Shift+Enter)" className="rounded-full pointer-coarse:size-11"
+            : <Button type="submit" size="icon" aria-label="Send" tooltip="Send (Enter) · New line (Shift+Enter)" className="rounded-full pointer-coarse:size-11"
               disabled={cannotEdit || !draft.question.trim()}>
               <ArrowUp aria-hidden="true" />
             </Button>}
@@ -999,7 +999,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
               </Link>}
               {renaming?.id !== saved.id && <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button type="button" variant="ghost" size="icon-xs" aria-label={"Actions for " + saved.title}
+                  <Button type="button" variant="ghost" size="icon-xs" aria-label={"Actions for " + saved.title} tooltip="Actions"
                     className="shrink-0 pointer-coarse:size-11" disabled={send.isPending || manage.isPending}>
                     <MoreHorizontal aria-hidden="true" />
                   </Button>

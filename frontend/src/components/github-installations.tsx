@@ -121,7 +121,7 @@ export function GitHubInstallations() {
                   <div className="settings-actions flex items-center justify-end gap-1">
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
-                        <Button variant="ghost" size="icon" className="size-8" aria-label={`Actions for ${item.account}`}
+                        <Button variant="ghost" size="icon" className="size-8" aria-label={`Actions for ${item.account}`} tooltip="Actions"
                           onPointerDown={(event) => { returnFocus.current = event.currentTarget; }}
                           onFocus={(event) => { returnFocus.current = event.currentTarget; }}>
                           <MoreHorizontal className="size-4" />
@@ -170,7 +170,7 @@ export function GitHubInstallations() {
               icon={installationStatus(item) === "active" ? <Check aria-hidden="true" className="size-3" /> : undefined} /></div>
             <div className="settings-actions flex justify-end">
               <DropdownMenu>
-                <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="size-8" aria-label={`Actions for ${item.account}`}><MoreHorizontal className="size-4" /></Button></DropdownMenuTrigger>
+                <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="size-8" aria-label={`Actions for ${item.account}`} tooltip="Actions"><MoreHorizontal className="size-4" /></Button></DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem disabled={mutationPending || !item.can_connect} onSelect={() => connect(item)}>Connect</DropdownMenuItem>
                 </DropdownMenuContent>

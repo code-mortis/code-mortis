@@ -113,14 +113,14 @@ Verify the connection by listing the available tools.`;
           <p className="text-sm font-medium">Server URL</p>
           <div className="flex items-start gap-2">
             <code aria-label="MCP endpoint" className="min-w-0 flex-1 select-text break-all font-mono text-xs leading-relaxed">{endpoint}</code>
-            <Button type="button" variant="ghost" size="icon" className="-my-1.5 size-8 shrink-0 text-muted-foreground" aria-label="Copy MCP endpoint" title={copied === "endpoint" ? "Copied" : "Copy endpoint"} onClick={() => void copy(endpoint, "endpoint")}>
+            <Button type="button" variant="ghost" size="icon" className="-my-1.5 size-8 shrink-0 text-muted-foreground" aria-label="Copy MCP endpoint" tooltip={copied === "endpoint" ? "Copied" : "Copy endpoint"} onClick={() => void copy(endpoint, "endpoint")}>
               {copied === "endpoint" ? <Check aria-hidden="true" className="size-3.5" /> : <Copy aria-hidden="true" className="size-3.5" />}
             </Button>
           </div>
         </div>
         <div className="group/installation relative min-w-0">
           <Textarea aria-label="MCP installation prompt text" readOnly value={prompt} className="h-64 resize-y pr-14 font-mono text-xs leading-relaxed sm:pr-12 md:text-xs" />
-          <Button type="button" variant="ghost" size="icon" aria-label="Copy MCP installation prompt" title={copied === "prompt" ? "Copied" : "Copy prompt"} className="absolute right-1 top-1 size-11 text-muted-foreground opacity-0 transition-opacity group-hover/installation:opacity-100 group-focus-within/installation:opacity-100 sm:size-8 [@media(hover:none)]:opacity-100" onClick={() => void copy(prompt, "prompt")}>
+          <Button type="button" variant="ghost" size="icon" aria-label="Copy MCP installation prompt" tooltip={copied === "prompt" ? "Copied" : "Copy prompt"} className="absolute right-1 top-1 size-11 text-muted-foreground opacity-0 transition-opacity group-hover/installation:opacity-100 group-focus-within/installation:opacity-100 sm:size-8 [@media(hover:none)]:opacity-100" onClick={() => void copy(prompt, "prompt")}>
             {copied === "prompt" ? <Check aria-hidden="true" className="size-3.5" /> : <Copy aria-hidden="true" className="size-3.5" />}
           </Button>
         </div>

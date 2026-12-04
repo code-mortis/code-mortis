@@ -1211,7 +1211,7 @@ export function SettingsPage({ user, mode, theme, dark, onModeChange, onThemeCha
                     <div className="settings-actions flex items-center justify-end gap-1">
                       {canManage && <DropdownMenu>
                           <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="icon" className="size-8" disabled={action.isPending} aria-label={`Actions for ${connection.name}`}
+                            <Button variant="ghost" size="icon" className="size-8" disabled={action.isPending} aria-label={`Actions for ${connection.name}`} tooltip="Actions"
                               onPointerDown={(event) => { returnFocus.current = event.currentTarget; }}
                               onFocus={(event) => { returnFocus.current = event.currentTarget; }}>
                               <MoreHorizontal className="size-4" />
@@ -1255,9 +1255,9 @@ export function SettingsPage({ user, mode, theme, dark, onModeChange, onThemeCha
                 <dd className="min-w-0">
                   <p className="flex items-center gap-2 font-medium">
                     <Github aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 break-words">{instance.github_app.slug}</span>
-                    {instance.github_app.slug && <Button asChild variant="ghost" size="icon" className="-my-1 size-8 shrink-0 text-muted-foreground">
+                    {instance.github_app.slug && <Button asChild variant="ghost" size="icon" className="-my-1 size-8 shrink-0 text-muted-foreground" tooltip="Open GitHub App on GitHub">
                       <a href={`https://github.com/apps/${encodeURIComponent(instance.github_app.slug)}`} target="_blank" rel="noreferrer"
-                        aria-label="Open GitHub App on GitHub" title="Open GitHub App on GitHub"><ArrowUpRight aria-hidden="true" className="size-3.5" /></a>
+                        aria-label="Open GitHub App on GitHub"><ArrowUpRight aria-hidden="true" className="size-3.5" /></a>
                     </Button>}
                   </p>
                   <p className="mt-1 text-xs text-muted-foreground">Comments are published as this GitHub App.</p>
@@ -1269,7 +1269,7 @@ export function SettingsPage({ user, mode, theme, dark, onModeChange, onThemeCha
                   <div className="flex items-start gap-2">
                     <span className="min-w-0 break-all font-mono text-xs leading-relaxed">{webhookEndpoint}</span>
                     <Button variant="ghost" size="icon" className="-my-1.5 size-8 shrink-0 text-muted-foreground" aria-label="Copy webhook endpoint"
-                      title={webhookCopy === "copied" ? "Copied" : "Copy webhook endpoint"} onClick={async () => {
+                      tooltip={webhookCopy === "copied" ? "Copied" : "Copy webhook endpoint"} onClick={async () => {
                         setWebhookCopy(null);
                         try {
                           await navigator.clipboard.writeText(webhookEndpoint);
@@ -1313,7 +1313,7 @@ export function SettingsPage({ user, mode, theme, dark, onModeChange, onThemeCha
               <div className="settings-member-role"><Badge variant="outline" className="font-normal">{memberRoleLabel(item.role)}</Badge></div>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon" className="settings-member-actions size-8" disabled={memberAction.isPending} aria-label={`Actions for @${item.login}`}
+                  <Button variant="ghost" size="icon" className="settings-member-actions size-8" disabled={memberAction.isPending} aria-label={`Actions for @${item.login}`} tooltip="Actions"
                     onPointerDown={(event) => { returnFocus.current = event.currentTarget; }}
                     onFocus={(event) => { returnFocus.current = event.currentTarget; }}><MoreHorizontal className="size-4" /></Button>
                 </DropdownMenuTrigger>
