@@ -87,6 +87,18 @@ const efforts: { value: Effort; label: string }[] = [
   { value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" },
 ];
 
+const effortKey = "repository-chat-effort";
+
+function savedEffort(): Effort {
+  try {
+    return efforts.find((item) => item.value === localStorage.getItem(effortKey))?.value ?? "medium";
+  } catch { return "medium"; }
+}
+
+function saveEffort(value: Effort) {
+  try { localStorage.setItem(effortKey, value); } catch { /* The choice still applies to this page. */ }
+}
+
 function EffortPicker({ value, disabled, onChange }: { value: Effort; disabled: boolean; onChange: (value: Effort) => void }) {
   const selected = efforts.find((effort) => effort.value === value) ?? efforts[1];
   return <Combobox items={efforts} value={selected} itemToStringLabel={(item: (typeof efforts)[number]) => item.label}
@@ -627,7 +639,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   })));
   const artifact = entries.find(({ id }) => id === openedArtifact)?.artifact;
   const [model, setModel] = useState<ModelChoice | null>(null);
-  const [effort, setEffort] = useState<Effort>("medium");
+  const [effort, setEffort] = useState<Effort>(savedEffort);
   const modelKey = (model ? model.connection_id + "\u0000" + model.model : "") + "\u0000" + effort;
   const scopeKey = requestedScope.pr ? "pr:" + requestedScope.pr : requestedScope.branch ? "branch:" + requestedScope.branch : "";
   const draftKey = selected ?? "new:" + findingKey(linkedFinding) + ":" + scopeKey;
@@ -859,7 +871,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
         {!selected && !linkedFinding && <ScopePicker repositoryId={repositoryId} value={requestedScope} label={scopeLabel ?? "Default branch"}
           disabled={cannotEdit} onChange={(next) => setParams(scopeParams(next), { state: location.state })} />}
         <ModelPicker repositoryId={repositoryId} value={model} disabled={cannotEdit} onChange={setModel} />
-        <EffortPicker value={effort} disabled={cannotEdit} onChange={setEffort} />
+        <EffortPicker value={effort} disabled={cannotEdit} onChange={(value) => { setEffort(value); saveEffort(value); }} />
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {nearLimit && <span id={scope + "-count"} className={"text-xs tabular-nums " + (draft.question.length >= questionLimit ? "text-destructive" : "text-muted-foreground")}>
