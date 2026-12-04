@@ -29,7 +29,7 @@ def list_pulls(db: Session, repositories: list[Repository], filters: InboxFilter
             partition_by=ReviewRun.pr_id,
             order_by=(
                 case((current, 0), else_=1),
-                case((ReviewRun.status.in_(["running", "queued", "blocked"]), 0), else_=1),
+                case((or_(ReviewRun.status.in_(["running", "queued", "blocked"]), review_publishing()), 0), else_=1),
                 ReviewRun.created_at.desc(), ReviewRun.id.desc(),
             ),
         ).label("rank"),

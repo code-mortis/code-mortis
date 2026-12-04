@@ -84,6 +84,17 @@ def test_finished_review_stays_running_while_its_comments_are_published(seed, cl
     assert not next(repo for repo in client.get("/api/v1/repositories").json() if repo["id"] == 22)["has_running_review"]
 
 
+def test_publishing_run_outranks_an_older_queued_run_in_the_inbox(seed, client, github_stub, monkeypatch):
+    visible_repos(monkeypatch)
+    with transaction() as db:
+        waiting = review("waiting", status="queued")
+        waiting.created_at = now() - timedelta(minutes=5)
+        db.add_all([waiting, review("publishing", finished_at=now()),
+                    Job(id="publish", kind="publish", status="running", payload={"run_id": "publishing"})])
+    pull = next(row for group in client.get("/api/v1/pulls").json()["groups"] for row in group["items"] if row["id"] == "pr")
+    assert pull["run_id"] == "publishing" and pull["review_status"] == "running"
+
+
 def test_activity_receipts_respect_visible_repos_session_user_and_snapshot(seed, client, github_stub, monkeypatch):
     visible_repos(monkeypatch)
     with transaction() as db:
