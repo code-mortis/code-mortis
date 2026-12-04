@@ -246,8 +246,18 @@ class DeleteReviewRule(StrictModel):
     index: int = Field(ge=0, strict=True)
 
 
+ReviewRuleChange = Annotated[AddReviewRule | EditReviewRule | DeleteReviewRule, Field(discriminator="operation")]
+
+
 class ReviewRulesUpdate(StrictModel):
-    change: Annotated[AddReviewRule | EditReviewRule | DeleteReviewRule, Field(discriminator="operation")]
+    change: ReviewRuleChange
+    expected_rules: ReviewRules
+
+
+class ReviewRulesBatch(StrictModel):
+    """Changes saved together in order; each index refers to the rules after the previous changes."""
+    # One chat rule set holds up to 10 new rules and 20 changes, and "Apply all" saves them in one batch.
+    changes: list[ReviewRuleChange] = Field(min_length=1, max_length=30)
     expected_rules: ReviewRules
 
 

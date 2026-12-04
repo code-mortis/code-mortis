@@ -3237,6 +3237,8 @@ export interface components {
             title: string;
             /** Rules */
             rules: components["schemas"]["ProposedRule"][];
+            /** Changes */
+            changes?: components["schemas"]["ProposedRuleChange"][];
         };
         /** ChatSettings */
         ChatSettings: {
@@ -3311,7 +3313,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "code" | "graph" | "scan" | "review" | "context" | "diff";
+            kind: "code" | "graph" | "scan" | "review" | "context" | "diff" | "rule";
             /** Path */
             path?: string | null;
             /** Revision */
@@ -4928,6 +4930,22 @@ export interface components {
             /** Citations */
             citations: string[];
         };
+        /** ProposedRuleChange */
+        ProposedRuleChange: {
+            /**
+             * Operation
+             * @enum {string}
+             */
+            operation: "edit" | "delete";
+            /** Target */
+            target: string;
+            rule: components["schemas"]["ReviewRule"] | null;
+            /** Rationale */
+            rationale: string;
+            /** Citations */
+            citations: string[];
+            saved?: components["schemas"]["RuleSnapshot"] | null;
+        };
         /** PullOverview */
         PullOverview: {
             /** Base Sha */
@@ -5347,6 +5365,16 @@ export interface components {
              */
             active: boolean;
         };
+        /**
+         * ReviewRulesBatch
+         * @description Changes saved together in order; each index refers to the rules after the previous changes.
+         */
+        ReviewRulesBatch: {
+            /** Changes */
+            changes: (components["schemas"]["AddReviewRule"] | components["schemas"]["EditReviewRule"] | components["schemas"]["DeleteReviewRule"])[];
+            /** Expected Rules */
+            expected_rules: components["schemas"]["StoredReviewRule"][];
+        };
         /** ReviewRulesPreview */
         ReviewRulesPreview: {
             /** Branch */
@@ -5378,6 +5406,20 @@ export interface components {
             change: components["schemas"]["AddReviewRule"] | components["schemas"]["EditReviewRule"] | components["schemas"]["DeleteReviewRule"];
             /** Expected Rules */
             expected_rules: components["schemas"]["StoredReviewRule"][];
+        };
+        /**
+         * RuleSnapshot
+         * @description The saved rule a change targets, copied by the server from the turn's evidence.
+         */
+        RuleSnapshot: {
+            /** Name */
+            name: string;
+            /** Instructions */
+            instructions: string;
+            /** Globs */
+            globs: string[];
+            /** Files */
+            files: string[];
         };
         /** RunDetail */
         RunDetail: {
@@ -6923,7 +6965,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ReviewRulesUpdate"];
+                "application/json": components["schemas"]["ReviewRulesUpdate"] | components["schemas"]["ReviewRulesBatch"];
             };
         };
         responses: {

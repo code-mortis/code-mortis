@@ -525,13 +525,14 @@ def add_rules(evidence, db, repo):
              "or to all files when no targets are set. Organization and workspace rules are not included.")
     saved = review_rules.by_repository(db, [repo.id])[repo.id]
     if not saved:
-        evidence.add("context", "Repository custom review rules", {"scope": scope, "rules": []})
+        evidence.add("rule", "Repository custom review rules", {"scope": scope, "rules": []})
     for position, rule in enumerate(saved, 1):
-        evidence.add("context", f"Custom review rule {position}: {rule.name}", {
-            "scope": scope, "position": position, "name": clean(evidence.redact, rule.name, 150),
-            "instructions": clean(evidence.redact, rule.instructions, 4000), "active": rule.active,
-            "globs": [clean(evidence.redact, value, 300) for value in [*filter(None, [rule.glob]), *rule.globs]],
-            "files": [clean(evidence.redact, value, 300) for value in rule.files],
+        evidence.add("rule", f"Custom review rule {position}: {rule.name}", {
+            # Byte limits fit the longest valid values, so a rule change can match the saved rule exactly.
+            "scope": scope, "position": position, "name": clean(evidence.redact, rule.name, 600),
+            "instructions": clean(evidence.redact, rule.instructions, 16000), "active": rule.active,
+            "globs": [clean(evidence.redact, value, 2000) for value in [*filter(None, [rule.glob]), *rule.globs]],
+            "files": [clean(evidence.redact, value, 4096) for value in rule.files],
         })
 
 

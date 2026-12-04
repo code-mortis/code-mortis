@@ -91,10 +91,40 @@ class ProposedRule(ReviewRule):
     citations: list[str] = Field(min_length=1, max_length=8)
 
 
+class RuleSnapshot(StrictModel):
+    """The saved rule a change targets, copied by the server from the turn's evidence."""
+    name: str
+    instructions: str
+    globs: list[str]
+    files: list[str]
+
+
+class ProposedRuleChange(StrictModel):
+    operation: Literal["edit", "delete"]
+    target: Annotated[str, StringConstraints(pattern=r"^source-[1-9][0-9]{0,9}$")]
+    rule: ReviewRule | None
+    rationale: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    citations: list[str] = Field(min_length=1, max_length=8)
+    saved: RuleSnapshot | None = None
+
+    @model_validator(mode="after")
+    def matching_rule(self):
+        if (self.operation == "edit") != (self.rule is not None):
+            raise ValueError("An edit needs the complete new rule, and a delete has no rule.")
+        return self
+
+
 class ChatRuleSet(StrictModel):
     kind: Literal["rules"]
     title: Label
-    rules: list[ProposedRule] = Field(min_length=1, max_length=10)
+    rules: list[ProposedRule] = Field(max_length=10)
+    changes: list[ProposedRuleChange] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def not_empty(self):
+        if not self.rules and not self.changes:
+            raise ValueError("A rule set needs at least one new rule or change.")
+        return self
 
 
 class ChatChoice(StrictModel):
@@ -126,7 +156,7 @@ class ChatAnswer(StrictModel):
 class ChatSource(StrictModel):
     id: str
     label: str
-    kind: Literal["code", "graph", "scan", "review", "context", "diff"]
+    kind: Literal["code", "graph", "scan", "review", "context", "diff", "rule"]
     path: str | None = None
     revision: str | None = None
     record_id: str | None = None

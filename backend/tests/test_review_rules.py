@@ -304,6 +304,30 @@ def test_rule_timestamps_change_only_when_targeted_rule_changes(seed, client, gi
     assert client.get("/api/v1/repositories").json()[0]["review_rules"] == [updated_old]
 
 
+def test_rule_batch_saves_every_change_in_order_or_none(seed, client, github_stub, monkeypatch):
+    monkeypatch.setattr(github, "visible_repositories", lambda db, user: [db.get(Repository, 22)])
+    first = update_rules(client, [], "add", rule=rule("One", "Check one."))
+    saved = update_rules(client, first.json(), "add", rule=rule("Two", "Check two.")).json()
+    batch = [{"operation": "edit", "index": 1, "rule": rule("Two", "Check two and three.")},
+             {"operation": "delete", "index": 0}, {"operation": "add", "rule": rule("Four", "Check four.")}]
+    # A failing change rolls back the earlier ones in the same request.
+    failed = client.put(RULES, json={"expected_rules": saved, "changes": [*batch, {"operation": "delete", "index": 9}]})
+    assert failed.status_code == 422 and client.get("/api/v1/repositories").json()[0]["review_rules"] == saved
+    assert client.put(RULES, json={"expected_rules": saved[:1], "changes": batch}).status_code == 409
+    applied = client.put(RULES, json={"expected_rules": saved, "changes": batch})
+    assert applied.status_code == 200, applied.text
+    assert [(item["name"], item["instructions"]) for item in applied.json()] == [("Two", "Check two and three."), ("Four", "Check four.")]
+    assert client.get("/api/v1/repositories").json()[0]["review_rules"] == applied.json()
+    # Deleting the last rule and adding one in the same batch does not reuse its position.
+    replaced = client.put(RULES, json={"expected_rules": applied.json(), "changes": [
+        {"operation": "delete", "index": 1}, {"operation": "add", "rule": rule("Five", "Check five.")}]})
+    assert replaced.status_code == 200 and [item["name"] for item in replaced.json()] == ["Two", "Five"], replaced.text
+    # A rule added earlier in the batch can be deleted later in it.
+    undone = client.put(RULES, json={"expected_rules": replaced.json(), "changes": [
+        {"operation": "add", "rule": rule("Six", "Check six.")}, {"operation": "delete", "index": 2}]})
+    assert undone.status_code == 200 and [item["name"] for item in undone.json()] == ["Two", "Five"], undone.text
+
+
 @pytest.mark.parametrize("case", ["member", "no_write", "wrong_repo"])
 def test_review_rules_require_editor_permission(seed, client, github_stub, monkeypatch, case):
     from code_mortis.models import Membership
@@ -319,6 +343,8 @@ def test_review_rules_require_editor_permission(seed, client, github_stub, monke
         monkeypatch.setattr(github, "authorize_repo", lambda *a, **k: {"id": 23})
     monkeypatch.setattr(github, "repository_read_token", lambda *a, **k: pytest.fail("Unauthorized read"))
     assert update_rules(client, [], "add", rule=rule("Denied", "Review permissions.")).status_code == 403
+    assert client.put(RULES, json={"expected_rules": [], "changes": [
+        {"operation": "add", "rule": rule("Denied", "Review permissions.")}]}).status_code == 403
     assert client.post(f"{RULES}/preview", json={"path": "main.py", "rules": []}).status_code == 403
     assert client.get(f"{RULES}/files", params={"q": "main"}).status_code == 403
 

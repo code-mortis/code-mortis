@@ -54,6 +54,7 @@ from code_mortis.schemas.common import (
     RepositoryInput,
     RepositoryOut,
     RepositoryPullFilters,
+    ReviewRulesBatch,
     ReviewRulesPreview,
     ReviewRulesPreviewInput,
     ReviewRulesUpdate,
@@ -229,37 +230,43 @@ def update_repository(repository_id: int, body: RepositoryInput, db: DB, user: A
 
 
 @router.put("/repositories/{repository_id}/review-rules", response_model=list[StoredReviewRule])
-def update_review_rules(repository_id: int, body: ReviewRulesUpdate, db: DB, user: SESSION_ADMIN):
+def update_review_rules(repository_id: int, body: ReviewRulesUpdate | ReviewRulesBatch, db: DB, user: SESSION_ADMIN):
     db.scalar(select(Repository).where(Repository.id == repository_id).with_for_update()
               .execution_options(populate_existing=True))
     repo, remote = repo_access(db, user, repository_id, write=True)
     if type(remote.get("id")) is not int or remote["id"] != repo.id:
         raise HTTPException(403, "GitHub repository identity changed.")
-    rows = rules.repository_rows(db, [repo.id])
+    rows = list(rules.repository_rows(db, [repo.id]))
     records = [rules.record(row) for row in rows]
     if records != body.expected_rules:
         raise HTTPException(409, "Review rules changed while you were editing. Reload settings and try again.")
-    change = body.change
-    if change.operation == "add":
-        if len(records) >= REVIEW_RULE_LIMIT:
-            raise HTTPException(422, f"A repository can have at most {REVIEW_RULE_LIMIT} custom rules.")
-        timestamp = now()
-        row = CustomReviewRule(rule_id=uid(), scope="repository", repository_id=repo.id,
-                               position=rows[-1].position + 1 if rows else 0, definition=change.rule.model_dump(),
-                               created_at=timestamp, updated_at=timestamp)
-        db.add(row)
-        records.append(rules.record(row))
-    elif change.index >= len(records):
-        raise HTTPException(422, "Review rule index is out of range.")
-    elif change.operation == "delete":
-        db.delete(rows[change.index])
-        del records[change.index]
-    else:
-        row = rows[change.index]
-        updated = change.rule.model_dump()
-        if updated != records[change.index].for_execution():
-            row.definition, row.updated_at = updated, now()
-            records[change.index] = rules.record(row)
+    # New rows go after every original position: the session inserts before it deletes, so a freed position is still taken.
+    position = rows[-1].position + 1 if rows else 0
+    # Any error rolls back the whole request, so a batch is saved completely or not at all.
+    for change in body.changes if isinstance(body, ReviewRulesBatch) else [body.change]:
+        if change.operation == "add":
+            if len(records) >= REVIEW_RULE_LIMIT:
+                raise HTTPException(422, f"A repository can have at most {REVIEW_RULE_LIMIT} custom rules.")
+            timestamp = now()
+            row = CustomReviewRule(rule_id=uid(), scope="repository", repository_id=repo.id, position=position,
+                                   definition=change.rule.model_dump(), created_at=timestamp, updated_at=timestamp)
+            position += 1
+            db.add(row)
+            # A later change in the batch can delete this rule, and only a stored row can be deleted.
+            db.flush()
+            rows.append(row)
+            records.append(rules.record(row))
+        elif change.index >= len(records):
+            raise HTTPException(422, "Review rule index is out of range.")
+        elif change.operation == "delete":
+            db.delete(rows.pop(change.index))
+            del records[change.index]
+        else:
+            row = rows[change.index]
+            updated = change.rule.model_dump()
+            if updated != records[change.index].for_execution():
+                row.definition, row.updated_at = updated, now()
+                records[change.index] = rules.record(row)
     return records
 
 

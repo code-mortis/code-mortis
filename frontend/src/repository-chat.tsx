@@ -236,6 +236,7 @@ function chatUuid(value: string | null) {
 
 function sourcePath(repositoryId: string, repositoryName: string | undefined, source: ChatSource) {
   const repository = "/repositories/" + repositoryId;
+  if (source.kind === "rule") return repository + "/custom-rules";
   if ((source.kind === "code" || source.kind === "graph") && source.revision && source.path) {
     if (source.origin === "github") return githubFindingBlob(repositoryName, source.revision, source.path, source.line);
     const params = new URLSearchParams({ path: source.path, commit_sha: source.revision });
@@ -265,7 +266,7 @@ function AnswerText({ repositoryId, repositoryName, turn }: { repositoryId: stri
     return ["[" + id + "]: " + marker];
   });
   const content = [turn.answer.message, references.join("\n")].join("\n\n");
-  const sourceTypes = { code: "Code", graph: "Code graph", scan: "Security scan", review: "Review", context: "Repository context", diff: "Change" };
+  const sourceTypes = { code: "Code", graph: "Code graph", scan: "Security scan", review: "Review", context: "Repository context", diff: "Change", rule: "Custom rule" };
   return <>
     <Markdown gfm links={false} citations={links} className="wrap-anywhere text-[0.9375rem] leading-[1.7] [&_p]:max-w-[72ch] [&_h1]:text-xl [&_h2]:text-lg [&_h3]:text-base">{content}</Markdown>
     {sources.length > 0 && <details className="group">

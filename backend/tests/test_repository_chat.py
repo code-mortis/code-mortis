@@ -98,6 +98,7 @@ def chat_api(seed, github_stub, client, monkeypatch):
                       "finding_intent": state.get("finding_intent", "none"), "finding_followup": state.get("finding_followup", False),
                       "trace_code": state.get("trace_code", False), "evidence_kinds": state.get("evidence_kinds", []),
                       "recent_runs_first": state.get("recent_runs_first", False),
+                      "rules_request": state.get("rules_request", False),
                       "title": state.get("title", ""),
                       "message": state.get("conversation_answer", "A queue is a way to hold work until it can run.")
                       if mode == "conversation" else ""}
@@ -306,7 +307,7 @@ def test_chat_repairs_a_bad_citation_once(chat_api, client):
     {"kind": "file", "filename": "report.txt", "content": "Results"},
     {"kind": "chart", "title": "Totals", "unit": "files", "points": [{"label": "Python", "value": 1}]},
     {"kind": "diagram", "title": "Flow", "nodes": ["Start"], "edges": []},
-    {"kind": "rules", "title": "Proposed rules", "rules": [RULE]},
+    {"kind": "rules", "title": "Proposed rules", "rules": [RULE], "changes": []},
 ])
 def test_empty_artifact_reply_requires_repair(chat_api, client, artifact):
     path, body, state, calls = chat_api
@@ -322,7 +323,7 @@ def test_empty_artifact_reply_requires_repair(chat_api, client, artifact):
 @pytest.mark.parametrize("change", [{"citations": ["source-9"]}, {"files": ["missing.py"]}, {"files": ["./app.py"]}])
 def test_rule_proposals_must_use_turn_evidence(chat_api, client, change):
     path, body, state, calls = chat_api
-    repaired = {"kind": "rules", "title": "Proposed rules", "rules": [{**RULE, "files": ["app.py"]}]}
+    repaired = {"kind": "rules", "title": "Proposed rules", "rules": [{**RULE, "files": ["app.py"]}], "changes": []}
     state.update(first_artifact={**repaired, "rules": [{**RULE, **change}]}, repair_artifact=repaired)
     jobs.execute_job(submit(client, path, {**body, "output": "rules", "question": "Propose review rules."}))
     turn = client.get(path).json()["turns"][0]
@@ -335,7 +336,7 @@ def test_rule_proposals_must_use_turn_evidence(chat_api, client, change):
 def test_rules_followup_returns_the_saved_rules_instead_of_a_plan(chat_api, client):
     path, body, state, calls = chat_api
     second = {**RULE, "name": "Check tests", "globs": ["tests/*.py"]}
-    state.update(first_artifact={"kind": "rules", "title": "Proposed rules", "rules": [RULE, second]})
+    state.update(first_artifact={"kind": "rules", "title": "Proposed rules", "rules": [RULE, second], "changes": []})
     jobs.execute_job(submit(client, path, {**body, "output": "rules", "question": "Propose review rules for this repository."}))
     # The rule request words do not drive retrieval; the lookup terms do.
     assert state["questions"][-1] == "app.py" and {"context", "finding_observations", "code"} <= state["lookups"][-1][1]["kinds"]
@@ -345,7 +346,7 @@ def test_rules_followup_returns_the_saved_rules_instead_of_a_plan(chat_api, clie
                                            "question": "Of those, which do you recommend most?"}))
     data = provider_context(calls)
     assert data["output"] == "auto" and not data["planning"]
-    state["first_artifact"] = {"kind": "rules", "title": "Top rule", "rules": [second]}
+    state["first_artifact"] = {"kind": "rules", "title": "Top rule", "rules": [second], "changes": []}
     jobs.execute_job(submit(client, path, {**body, "output": "auto", "request_id": str(uuid4()),
                                            "question": "Give me the second one with the add button."}))
     _, recommend, selected = client.get(path).json()["turns"]
@@ -354,6 +355,20 @@ def test_rules_followup_returns_the_saved_rules_instead_of_a_plan(chat_api, clie
     assert data["output"] == "rules" and not data["planning"]
     assert [rule["name"] for rule in data["recent_history"][0]["saved_artifact"]["rules"]] == [RULE["name"], "Check tests"]
     assert selected["answer"]["artifacts"][0]["rules"][0]["name"] == "Check tests"
+
+
+def test_the_router_turns_an_unmatched_rules_request_into_a_rules_turn(chat_api, client):
+    path, body, state, calls = chat_api
+    # "this repo rules" matches no word pattern; the router recognizes the request.
+    assert planning.requested_output("auto", "evaluate this repo rules") == "auto"
+    state.update(rules_request=True, route="conversation", first_artifact={
+        "kind": "rules", "title": "Rule fixes", "rules": [RULE], "changes": []})
+    jobs.execute_job(submit(client, path, {**body, "output": "auto", "question": "evaluate this repo rules"}))
+    turn = client.get(path).json()["turns"][0]
+    data = provider_context(calls)
+    assert turn["status"] == "done" and turn["answer"]["artifacts"][0]["kind"] == "rules"
+    assert data["output"] == "rules" and "Return one rules artifact" in calls[-1]["messages"][0]["content"]
+    assert {"code", "rules"} <= state["lookups"][-1][1]["kinds"]
 
 
 def test_a_question_about_rules_loads_the_saved_rules_with_the_default_evidence(chat_api, client):

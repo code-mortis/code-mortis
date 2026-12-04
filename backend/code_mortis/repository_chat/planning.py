@@ -53,9 +53,16 @@ PAST_ARTIFACT = re.compile(
 _RULES = r"(?:review\s+|custom\s+)?(?:rules|reglas)"
 _RULE_VERBS = (r"propose|suggest|recommend|give me|create|generate|write|draft|make|prop[oó]n|proponer|sugiere|sugerir|"
                r"recomienda|recomendar|dame|crea|crear|genera|generar|escribe|redacta")
+# Cleanup verbs also fit code ("fix the firewall rule"), so they count only for clearly saved review rules.
+_EDIT_VERBS = (r"review|evaluate|consolidate|merge|clean up|dedupe|improve|fix|edit|delete|remove|apply|"
+               r"revisa|eval[uú]a|consolida|fusiona|limpia|mejora|corrige|edita|elimina|borra|aplica")
+_SAVED_RULES = (r"(?:custom|review|saved|existing|duplicated|duplicate|overlapping)\s+rules?|(?:the|all)\s+rules\b|"
+                r"(?:my|our|these|those)\s+(?:\w+\s+)?rules?|rules?\s+\d+|"
+                r"reglas?\s+(?:personalizadas?|de\s+revisi[oó]n|guardadas?|duplicadas?|\d+)|(?:mis|estas|esas)\s+reglas")
 RULES_REQUEST = re.compile(
     rf"\b(?:{_RULE_VERBS})\b(?:\W+\w+){{0,5}}?\W+{_RULES}\b|"
-    rf"\b{_RULES}\b(?:\W+\w+){{0,4}}?\W+(?:you\s+)?(?:recommend|suggest|propose|recomiendas|sugieres|propones)\b", re.I,
+    rf"\b{_RULES}\b(?:\W+\w+){{0,4}}?\W+(?:you\s+)?(?:recommend|suggest|propose|recomiendas|sugieres|propones)\b|"
+    rf"\b(?:{_EDIT_VERBS})\b(?:\W+\w+){{0,4}}?\W+(?:{_SAVED_RULES})\b", re.I,
 )
 # Saved custom rules live in the database, not in the code, so a message about rules loads them as evidence.
 RULES_TOPIC = re.compile(r"\b(?:rules?|reglas?)\b", re.I)
@@ -200,6 +207,8 @@ class Interaction(StrictModel):
     evidence_kinds: list[EvidenceKind] = Field(default_factory=list, max_length=9)
     trace_code: bool = False
     recent_runs_first: bool = False
+    # Word patterns miss many phrasings, so the router also decides whether the message is about the saved rules.
+    rules_request: bool = False
     # A short name for the conversation; it replaces the truncated first question until the user renames the chat.
     title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] = ""
 
