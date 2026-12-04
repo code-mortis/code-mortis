@@ -38,6 +38,7 @@ from code_mortis.models import (
     Repository,
     ReviewRun,
     SecurityScan,
+    review_publishing,
 )
 from code_mortis.schemas.activity import ActivityFeed, ActivityItem, ActivityReadOne
 
@@ -171,11 +172,11 @@ def candidates(db, user, as_of, target=None, snapshot=None):
 
     # All four branches project status metadata only; reports, prompts and credentials stay in their source tables.
     review = select(*columns(
-        literal("review"), ReviewRun.id, ReviewRun.status, ReviewRun.created_at,
+        literal("review"), ReviewRun.id, case((review_publishing(), "running"), else_=ReviewRun.status), ReviewRun.created_at,
         func.coalesce(ReviewRun.activity_finished_at, ReviewRun.finished_at), ReviewRun.activity_xid,
         PullRequest.title, PullRequest.number,
         case((ReviewRun.status == "running", ReviewRun.stages), else_=cast(literal(None), JSON)),
-        case((ReviewRun.status == "running", ReviewRun.progress["phase"].as_string())),
+        case((ReviewRun.status == "running", ReviewRun.progress["phase"].as_string()), (review_publishing(), "publishing")),
     )).select_from(ReviewRun).join(PullRequest).join(Repository).where(Repository.id.in_(repo_ids))
     scan = select(*columns(
         literal("scan"), SecurityScan.id, SecurityScan.status, SecurityScan.created_at,
@@ -251,7 +252,7 @@ def stage_labels(row):
                if isinstance(stages.get(stage), dict) and stages[stage].get("status") == "running"]
     if current:
         return list(dict.fromkeys(current))
-    fallback = {"fix verification": "Fix verification", "summary": "PR summary",
+    fallback = {"fix verification": "Fix verification", "summary": "PR summary", "publishing": "Publishing to GitHub",
                 "assessment": "Assessment", "analysis": "Analysis"}
     return [fallback.get(row.phase) or ("Preparing review" if row.kind == "review" else "Preparing scan")]
 

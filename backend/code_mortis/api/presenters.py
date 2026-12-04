@@ -1,6 +1,6 @@
 import json
 
-from sqlalchemy import BigInteger, String, any_, func, literal, select
+from sqlalchemy import BigInteger, String, any_, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
 
@@ -14,6 +14,7 @@ from code_mortis.models import (
     PullRequest,
     Repository,
     ReviewRun,
+    review_publishing,
 )
 from code_mortis.reviews import rules
 from code_mortis.schemas.common import (
@@ -60,7 +61,8 @@ def repos_out(db: Session, repos: list[Repository]) -> list[RepositoryOut]:
         PullRequest.repository_id == selected, PullRequest.ignored.is_(False), PullRequest.state == "open",
     ).group_by(PullRequest.repository_id).subquery()
     running = select(PullRequest.repository_id).join(ReviewRun, ReviewRun.pr_id == PullRequest.id).where(
-        PullRequest.repository_id == selected, PullRequest.ignored.is_(False), ReviewRun.status == "running",
+        PullRequest.repository_id == selected, PullRequest.ignored.is_(False),
+        or_(ReviewRun.status == "running", review_publishing()),
     ).distinct().subquery()
     organization_rules = select(CustomReviewRule.account_id, func.count().label("total")).where(
         CustomReviewRule.scope == "organization",

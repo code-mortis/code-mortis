@@ -1,7 +1,7 @@
 from sqlalchemy import String, and_, case, cast, func, or_, select, true
 from sqlalchemy.orm import Session
 
-from code_mortis.models import Finding, PullRequest, Repository, ReviewRun
+from code_mortis.models import Finding, PullRequest, Repository, ReviewRun, review_publishing
 from code_mortis.schemas.common import (
     LIST_PAGE_SIZE,
     InboxFilters,
@@ -19,9 +19,10 @@ def list_pulls(db: Session, repositories: list[Repository], filters: InboxFilter
     visibility = [] if filters.visibility == "all" else [PullRequest.ignored.is_(filters.visibility == "ignored")]
     current = and_(ReviewRun.head_sha == PullRequest.head_sha, ReviewRun.base_sha == PullRequest.base_sha)
     runs = select(
-        ReviewRun.pr_id, ReviewRun.id.label("run_id"), ReviewRun.status,
+        ReviewRun.pr_id, ReviewRun.id.label("run_id"),
+        case((review_publishing(), "running"), else_=ReviewRun.status).label("status"),
         ReviewRun.publication, ReviewRun.publication_error, current.label("current"),
-        func.bool_or(ReviewRun.status == "running").over(
+        func.bool_or(or_(ReviewRun.status == "running", review_publishing())).over(
             partition_by=ReviewRun.pr_id,
         ).label("has_running_review"),
         func.row_number().over(

@@ -1,5 +1,6 @@
 from datetime import timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 
 from code_mortis.core.db import now, transaction
@@ -60,6 +61,27 @@ def test_workspace_activity_groups_stages_and_keeps_five_read_updates(seed, clie
     assert running["waiting"]["stages"] == []
     assert running["active-context"]["href"] == "/repositories/22/settings?tab=context&generation=active-context"
     assert running["summary-retry"]["href"] == "/runs/old-0?summaryJob=summary-retry"
+
+
+@pytest.mark.parametrize("job_status", ["queued", "running"])
+def test_finished_review_stays_running_while_its_comments_are_published(seed, client, github_stub, monkeypatch, job_status):
+    visible_repos(monkeypatch)
+    with transaction() as db:
+        db.add_all([review("publishing", finished_at=now()),
+                    Job(id="publish", kind="publish", status=job_status, payload={"run_id": "publishing"})])
+    feed = client.get("/api/v1/activity").json()
+    running = {row["id"]: row for row in feed["running"]}
+    assert set(running) == {"publishing"} and feed["running_count"] == 1
+    assert running["publishing"]["stages"] == ["Publishing to GitHub"] and running["publishing"]["finished_at"] is None
+    assert next(repo for repo in client.get("/api/v1/repositories").json() if repo["id"] == 22)["has_running_review"]
+    pull = next(row for group in client.get("/api/v1/pulls").json()["groups"] for row in group["items"] if row["id"] == "pr")
+    assert pull["has_running_review"] and pull["review_status"] == "running"
+
+    with transaction() as db:
+        db.get(Job, "publish").status = "done"
+    feed = client.get("/api/v1/activity").json()
+    assert feed["running"] == [] and "publishing" in {row["id"] for row in feed["updates"]}
+    assert not next(repo for repo in client.get("/api/v1/repositories").json() if repo["id"] == 22)["has_running_review"]
 
 
 def test_activity_receipts_respect_visible_repos_session_user_and_snapshot(seed, client, github_stub, monkeypatch):
