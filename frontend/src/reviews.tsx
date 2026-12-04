@@ -37,7 +37,7 @@ import {
   GitBranch,
   GitCommitHorizontal,
   GitPullRequest,
-  MessageSquare,
+  Sparkles,
 } from "lucide-react";
 import {
   ApiError,
@@ -436,7 +436,7 @@ export function PullDetail({ admin }: { admin: boolean }) {
         <PageActions>
           {repository.chat_settings?.enabled !== false && !pr.ignored && <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
             <Link to={{ pathname: `/repositories/${repository.id}/chat`, search: "?" + new URLSearchParams({ pr: pr.id }) }}
-              state={{ inbox: inboxReturn, repository: repositoryReturn }}><MessageSquare aria-hidden="true" />Ask about this PR</Link>
+              state={{ inbox: inboxReturn, repository: repositoryReturn }}><Sparkles aria-hidden="true" />Ask about this PR</Link>
           </Button>}
           <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
             <a href={pr.url} target="_blank" rel="noreferrer"><ExternalLinkIcon aria-hidden="true" />View on GitHub</a>

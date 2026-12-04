@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Reac
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { ArrowLeft, ArrowUpRight, FileCode2, Folder, GitBranch, MessageSquare, Network, Search, Settings2, SlidersHorizontal, Unplug } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, FileCode2, Folder, GitBranch, Network, Search, Settings2, SlidersHorizontal, Sparkles, Unplug } from "lucide-react";
 import { api, type ApiError, type Schema } from "./api";
 import { Code, Empty, ErrorNotice, FeatureOff, Loading, PageTitle } from "./components/common";
 import { RepositoryGraphCanvas, type GraphDirection, type GraphNode, type GraphView } from "./components/repository-graph-canvas";
@@ -39,7 +39,7 @@ const filename = (path: string) => path.split("/").at(-1) || path;
 const graphFeatures = [
   { label: "Map imports across the repository", icon: Network },
   { label: "Trace the dependencies of a file", icon: FileCode2 },
-  { label: "Give chat code structure for answers", icon: MessageSquare },
+  { label: "Give chat code structure for answers", icon: Sparkles },
 ];
 
 function CodeGraphHeader({ actions }: { actions: ReactNode }) {
