@@ -2,6 +2,7 @@
 
 import json
 from datetime import timedelta
+from typing import get_args
 from uuid import uuid4
 
 import httpx
@@ -20,15 +21,14 @@ from code_mortis.models import (
     AnalysisPlan,
     AnalysisTask,
     CodeGraphRepository,
-    CustomReviewRule,
     InferenceAdmission,
-    Installation,
     Job,
     Repository,
     RepositoryChat,
     RepositoryChatTurn,
     User,
 )
+from code_mortis.repository_chat import planning
 from code_mortis.schemas.repository_chat import ChatDiagram, ChatSource
 
 ROOT = "/api/v1/repositories/22/chats"
@@ -322,17 +322,6 @@ def test_empty_artifact_reply_requires_repair(chat_api, client, artifact):
 @pytest.mark.parametrize("change", [{"citations": ["source-9"]}, {"files": ["missing.py"]}, {"files": ["./app.py"]}])
 def test_rule_proposals_must_use_turn_evidence(chat_api, client, change):
     path, body, state, calls = chat_api
-    with transaction() as db:
-        db.get(Installation, 10).account_id = 77
-        # Members cannot read organization or workspace rules, and inactive rules do not apply.
-        db.add_all([
-            CustomReviewRule(scope="repository", repository_id=22, position=0,
-                             definition={"name": "Existing", "instructions": "Check app.py.", "globs": ["app.py"]}),
-            CustomReviewRule(scope="repository", repository_id=22, position=1,
-                             definition={"name": "Paused", "instructions": "Check.", "active": False}),
-            CustomReviewRule(scope="organization", account_id=77, position=0, definition={"name": "Org", "instructions": "Check."}),
-            CustomReviewRule(scope="workspace", position=0, definition={"name": "Workspace", "instructions": "Check."}),
-        ])
     repaired = {"kind": "rules", "title": "Proposed rules", "rules": [{**RULE, "files": ["app.py"]}]}
     state.update(first_artifact={**repaired, "rules": [{**RULE, **change}]}, repair_artifact=repaired)
     jobs.execute_job(submit(client, path, {**body, "output": "rules", "question": "Propose review rules."}))
@@ -340,7 +329,7 @@ def test_rule_proposals_must_use_turn_evidence(chat_api, client, change):
     assert turn["status"] == "done" and turn["answer"]["artifacts"] == [repaired]
     data = provider_context(calls)
     assert "validation_feedback" in data and "Return one rules artifact" in calls[-1]["messages"][0]["content"]
-    assert data["existing_rules"] == [{"name": "Existing", "globs": ["app.py"], "files": []}]
+    assert "rules" in state["lookups"][-1][1]["kinds"]
 
 
 def test_rules_followup_returns_the_saved_rules_instead_of_a_plan(chat_api, client):
@@ -365,6 +354,12 @@ def test_rules_followup_returns_the_saved_rules_instead_of_a_plan(chat_api, clie
     assert data["output"] == "rules" and not data["planning"]
     assert [rule["name"] for rule in data["recent_history"][0]["saved_artifact"]["rules"]] == [RULE["name"], "Check tests"]
     assert selected["answer"]["artifacts"][0]["rules"][0]["name"] == "Check tests"
+
+
+def test_a_question_about_rules_loads_the_saved_rules_with_the_default_evidence(chat_api, client):
+    path, body, state, _ = chat_api
+    jobs.execute_job(submit(client, path, {**body, "output": "auto", "question": "Show all custom rules."}))
+    assert state["lookups"][-1][1]["kinds"] == set(get_args(planning.EvidenceKind)) - {"analytics"}
 
 
 def test_explicit_markdown_quickstart_overrides_incorrect_plan_route(chat_api, client):

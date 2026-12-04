@@ -57,6 +57,8 @@ RULES_REQUEST = re.compile(
     rf"\b(?:{_RULE_VERBS})\b(?:\W+\w+){{0,5}}?\W+{_RULES}\b|"
     rf"\b{_RULES}\b(?:\W+\w+){{0,4}}?\W+(?:you\s+)?(?:recommend|suggest|propose|recomiendas|sugieres|propones)\b", re.I,
 )
+# Saved custom rules live in the database, not in the code, so a message about rules loads them as evidence.
+RULES_TOPIC = re.compile(r"\b(?:rules?|reglas?)\b", re.I)
 # A follow-up in a chat whose latest artifact is a rule set refers to those rules.
 RULES_FOLLOWUP = re.compile(r"\b(?:rules|reglas|artifact|artefacto|buttons?|bot[oó]n(?:es)?)\b", re.I)
 
@@ -183,7 +185,8 @@ class Lookups(StrictModel):
     terms: LookupTerms = Field(max_length=4)
 
 
-EvidenceKind = Literal["code", "review_runs", "scan_runs", "finding_counts", "finding_observations", "analytics", "context", "diff"]
+EvidenceKind = Literal["code", "review_runs", "scan_runs", "finding_counts", "finding_observations", "analytics", "context", "diff",
+                       "rules"]
 
 
 class Interaction(StrictModel):
@@ -194,7 +197,7 @@ class Interaction(StrictModel):
     message: str = Field(max_length=1800)
     questions: list[ChatQuestion] = Field(max_length=3)
     terms: LookupTerms = Field(max_length=4)
-    evidence_kinds: list[EvidenceKind] = Field(default_factory=list, max_length=7)
+    evidence_kinds: list[EvidenceKind] = Field(default_factory=list, max_length=9)
     trace_code: bool = False
     recent_runs_first: bool = False
     # A short name for the conversation; it replaces the truncated first question until the user renames the chat.

@@ -29,6 +29,7 @@ from code_mortis.models import (
 )
 from code_mortis.repository_chat.planning import EvidenceKind
 from code_mortis.reviews import analytics
+from code_mortis.reviews import rules as review_rules
 from code_mortis.schemas.analytics import AnalyticsFilters
 from code_mortis.schemas.code_graph import CodeGraphLimits
 from code_mortis.schemas.common import ChatSettings
@@ -518,6 +519,22 @@ def scan_progress(stages):
             if isinstance(value := (stages or {}).get(stage), dict)}
 
 
+def add_rules(evidence, db, repo):
+    # Repository rules only: every chat member can read them, unlike organization and workspace rules.
+    scope = ("saved repository custom review rule; reviews of future pull requests apply active rules to matching files, "
+             "or to all files when no targets are set. Organization and workspace rules are not included.")
+    saved = review_rules.by_repository(db, [repo.id])[repo.id]
+    if not saved:
+        evidence.add("context", "Repository custom review rules", {"scope": scope, "rules": []})
+    for position, rule in enumerate(saved, 1):
+        evidence.add("context", f"Custom review rule {position}: {rule.name}", {
+            "scope": scope, "position": position, "name": clean(evidence.redact, rule.name, 150),
+            "instructions": clean(evidence.redact, rule.instructions, 4000), "active": rule.active,
+            "globs": [clean(evidence.redact, value, 300) for value in [*filter(None, [rule.glob]), *rule.globs]],
+            "files": [clean(evidence.redact, value, 300) for value in rule.files],
+        })
+
+
 def add_runs(evidence, chat, reviews, scans, scope):
     for run in reviews:
         data = {"pull_request": run.number, "title": clean(evidence.redact, run.title, 200),
@@ -744,8 +761,8 @@ def collect(db, chat, actor, terms, question, *, stopped=lambda: False, settings
             "scope": "saved repository settings; this description can predate the pinned code revision",
             **settings_context,
         })
-    # Analytics loads only on request so default turns keep their evidence budget for code and findings.
-    kinds = set(get_args(EvidenceKind)) - {"analytics"} if kinds is None else set(kinds)
+    # Analytics and saved rules load only on request so default turns keep their evidence budget for code and findings.
+    kinds = set(get_args(EvidenceKind)) - {"analytics", "rules"} if kinds is None else set(kinds)
     if "context" in kinds and not settings_context:
         # Without a saved summary, an overview question still needs the README and manifests.
         kinds.add("code")
@@ -757,6 +774,8 @@ def collect(db, chat, actor, terms, question, *, stopped=lambda: False, settings
             "open_review_findings": current_findings(db, Finding, repo.id, allowed, settings.max_findings),
             "open_or_accepted_risk_scan_findings": current_findings(db, SecurityFinding, repo.id, scan_allowed, settings.max_findings),
         })
+    if "rules" in kinds:
+        add_rules(evidence, db, repo)
     if "analytics" in kinds:
         evidence.add("context", "Repository analytics", repository_analytics(db, actor, repo))
     engine_stopped(stopped)

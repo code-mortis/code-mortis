@@ -9,7 +9,9 @@ from test_code_graph_workflow import graph as graph
 from code_mortis.code_graph import service as graphs
 from code_mortis.core.db import now, transaction
 from code_mortis.models import (
+    CustomReviewRule,
     Finding,
+    Installation,
     Occurrence,
     Repository,
     ReviewRun,
@@ -373,3 +375,29 @@ def test_unavailable_changes_are_reported_without_failing_the_answer(seed, monke
     assert not [source for source in sources if source.kind == "diff"]
     assert "could not provide these changes" in next(
         item for item in items.values() if item["label"] == "Changes in branch fix/retries")["scope"]
+
+
+def test_rule_evidence_holds_only_saved_repository_rules(seed):
+    chat = SimpleNamespace(base_sha=None, pr_id=None, repository_id=22, graph_enabled=False, commit_sha="a" * 40)
+    with transaction() as db:
+        user = db.get(User, 7)
+        empty, _ = evidence.collect(db, chat, user, [], "Show the rules", kinds={"rules"})
+        db.get(Installation, 10).account_id = 77
+        # Organization and workspace rules are visible only to admins, so chat evidence leaves them out.
+        db.add_all([
+            CustomReviewRule(scope="repository", repository_id=22, position=0,
+                             definition={"name": "Routes", "instructions": "Check input.", "globs": ["api/*.py"]}),
+            CustomReviewRule(scope="repository", repository_id=22, position=1,
+                             definition={"name": "Paused", "instructions": "Check.", "files": ["app.py"], "active": False}),
+            CustomReviewRule(scope="organization", account_id=77, position=0, definition={"name": "Org", "instructions": "Check."}),
+            CustomReviewRule(scope="workspace", position=0, definition={"name": "Workspace", "instructions": "Check."}),
+        ])
+        db.flush()
+        items, _ = evidence.collect(db, chat, user, [], "Show the rules", kinds={"rules"})
+        default, _ = evidence.collect(db, chat, user, [], "What changed?")
+    assert next(r for r in empty.values() if r["label"] == "Repository custom review rules")["rules"] == []
+    rules = [{key: r[key] for key in ("name", "instructions", "globs", "files", "active")}
+             for r in items.values() if r["label"].startswith("Custom review rule")]
+    assert rules == [{"name": "Routes", "instructions": "Check input.", "globs": ["api/*.py"], "files": [], "active": True},
+                     {"name": "Paused", "instructions": "Check.", "globs": [], "files": ["app.py"], "active": False}]
+    assert not any(r["label"].startswith("Custom review rule") for r in default.values())
