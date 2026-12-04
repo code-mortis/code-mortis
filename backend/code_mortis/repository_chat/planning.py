@@ -66,7 +66,7 @@ _RULE_FILLER = (r"me|us|a|an|the|some|few|couple|set|of|several|more|new|good|us
 # "the rules engine" or "the rules file" names code, not saved rules.
 _NOT_CODE = r"(?!\W+(?:engine|file|module|parser|config|class|table|schema|loader|service)s?\b)"
 # A file name or a code tool near "rules" means rules in the code; the router still decides those messages.
-CODE_RULES = re.compile(r"(?<![\w/])[\w-]*\.[A-Za-z]\w*\b|\b(?:eslint|lint(?:er|ing)?|firewall|nginx|iptables|"
+CODE_RULES = re.compile(r"(?<![\w/])(?!(?:e\.g|i\.e)\b)[\w-]*\.[A-Za-z]\w*\b|\b(?:eslint|lint(?:er|ing)?|firewall|nginx|iptables|"
                         r"apache|validation|css|regex|routing|cors|waf|prettier|ruff|stylelint)\b", re.I)
 RULES_REQUEST = re.compile(
     rf"\b(?:{_RULE_VERBS})\b(?:\W+(?:{_RULE_FILLER})){{0,4}}\W+{_RULES}\b{_NOT_CODE}|"
