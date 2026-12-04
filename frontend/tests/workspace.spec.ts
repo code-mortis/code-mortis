@@ -1892,6 +1892,7 @@ test("review stage animation follows execution, visibility and reduced motion", 
   await expect(card).toHaveAttribute("data-status", "waiting");
   expect((await animation()).name).toBe("none");
   state.status = "completed";
+  state.publication = "published";
   state.stages = { ocr: { status: "completed", tokens: 100 } };
   await page.reload();
   await expect(card).toHaveAttribute("data-status", "completed");
@@ -1955,6 +1956,7 @@ test("review stage title follows parallel work and summary publication without c
   await check("Assessment · Summary sync failed");
   overview.summary_error = null;
   state.status = "partial";
+  state.publication = "published";
   await page.reload();
   await check("Assessment");
   state.stages!.assessment!.status = "completed";
@@ -2030,6 +2032,7 @@ test("review stage card keeps a fixed layout through every stage and terminal st
   ];
   for (const [status, stage, title, count] of steps) {
     state.status = status;
+    state.publication = ["completed", "partial", "skipped"].includes(status) ? "published" : "pending";
     state.progress = status === "queued" ? {} : { selected: 8, completed: 3, verification: { selected: 3, completed: 1 } };
     state.stages = Object.fromEntries(["ocr", "assessment", "verification", "summary"].map((key) => [key,
       { status: key === stage ? "running" : stage === "waiting" && key === "summary" ? "waiting" : "completed", tokens: 0 }]));
@@ -2049,6 +2052,14 @@ test("review stage card keeps a fixed layout through every stage and terminal st
       await page.screenshot({ path: `/private/tmp/review-stage-card-${status}-${info.project.name}.png` });
     }
   }
+  // Finished stages still read as running while the comments are sent to GitHub.
+  state.status = "completed";
+  state.publication = "publishing";
+  await page.goto("/runs/run");
+  const publishing = page.getByRole("region", { name: "Review stages", exact: true });
+  await expect(publishing.getByRole("button", { name: "Review stage details", exact: true })).toContainText("Publishing to GitHub");
+  await expect(publishing).toHaveAttribute("data-status", "running");
+  await expect(publishing.getByLabel("Review progress count", { exact: true })).toHaveText("3 / 8 files");
   state.status = "running";
   state.stages = {};
   state.report = null;
