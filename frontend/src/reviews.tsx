@@ -449,13 +449,12 @@ export function PullDetail({ admin }: { admin: boolean }) {
             }}><Play aria-hidden="true" className="size-3.5 fill-current" />Run review</Button>}
         </PageActions>
       </div>
-      <section aria-label="Latest review" className="mt-4 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-muted-foreground">
-        <span className="inline-flex items-center gap-1.5">
-          <History aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
-          <h2 className="font-medium text-foreground/80">{latest ? "Latest review" : "No reviews yet"}</h2>
-        </span>
-        {latest ? <>
-          <Status value={latest.status} />
+      {/* The same stage card as a review run, so both headers read alike. */}
+      {latest ? <RunStages run={latest} assessmentStatus={latest.stages?.assessment?.status ?? "pending"}
+        summaryStage={latest.summary?.status === "not_applicable" ? undefined
+          : latest.config.pipeline_version === 2 ? latest.stages?.summary ?? latest.summary : latest.summary ?? latest.stages?.summary}
+        statistics={<section aria-label="Latest review" className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+          <span className="inline-flex items-center gap-1.5 font-medium text-foreground/80"><History aria-hidden="true" className="size-3.5 shrink-0 text-primary" />Latest review</span>
           <time dateTime={latest.created_at}>{date(latest.created_at)}</time>
           <span aria-hidden="true">·</span>
           <span className="inline-flex items-center gap-1.5">
@@ -464,8 +463,14 @@ export function PullDetail({ admin }: { admin: boolean }) {
           </span>
           <Link className={inlineLink}
             to={`/runs/${latest.id}`} state={{ inbox: inboxReturn, repository: repositoryReturn }}>Inspect review<ChevronRight aria-hidden="true" className="size-3.5" /></Link>
-        </> : <span>A review records findings and coverage for this commit.</span>}
-      </section>
+        </section>}>{null}</RunStages>
+        : <section aria-label="Latest review" className="mt-4 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5">
+            <History aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
+            <h2 className="font-medium text-foreground/80">No reviews yet</h2>
+          </span>
+          <span>A review records findings and coverage for this commit.</span>
+        </section>}
       {reviewUnavailable && <p id="review-unavailable" className="mt-2 text-xs text-muted-foreground">{reviewUnavailable}</p>}
     </header>
     <ErrorNotice error={action.error || query.error} />
