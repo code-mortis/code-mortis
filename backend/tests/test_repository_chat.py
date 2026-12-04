@@ -78,6 +78,7 @@ def chat_api(seed, github_stub, client, monkeypatch):
 
     def collect(db, chat, actor, terms, question, **kwargs):
         state.setdefault("lookups", []).append((terms, kwargs))
+        state.setdefault("questions", []).append(question)
         ref = second if terms == ["tests/test_app.py"] else source
         return {"source-1": {**ref.model_dump(), "source": {"text": "app starts here"}}}, [ref]
 
@@ -340,6 +341,30 @@ def test_rule_proposals_must_use_turn_evidence(chat_api, client, change):
     data = provider_context(calls)
     assert "validation_feedback" in data and "Return one rules artifact" in calls[-1]["messages"][0]["content"]
     assert data["existing_rules"] == [{"name": "Existing", "globs": ["app.py"], "files": []}]
+
+
+def test_rules_followup_returns_the_saved_rules_instead_of_a_plan(chat_api, client):
+    path, body, state, calls = chat_api
+    second = {**RULE, "name": "Check tests", "globs": ["tests/*.py"]}
+    state.update(first_artifact={"kind": "rules", "title": "Proposed rules", "rules": [RULE, second]})
+    jobs.execute_job(submit(client, path, {**body, "output": "rules", "question": "Propose review rules for this repository."}))
+    # The rule request words do not drive retrieval; the lookup terms do.
+    assert state["questions"][-1] == "app.py" and {"context", "finding_observations", "code"} <= state["lookups"][-1][1]["kinds"]
+    del state["first_artifact"]
+    state["route"] = "plan"
+    jobs.execute_job(submit(client, path, {**body, "output": "auto", "request_id": str(uuid4()),
+                                           "question": "Of those, which do you recommend most?"}))
+    data = provider_context(calls)
+    assert data["output"] == "auto" and not data["planning"]
+    state["first_artifact"] = {"kind": "rules", "title": "Top rule", "rules": [second]}
+    jobs.execute_job(submit(client, path, {**body, "output": "auto", "request_id": str(uuid4()),
+                                           "question": "Give me the second one with the add button."}))
+    _, recommend, selected = client.get(path).json()["turns"]
+    data = provider_context(calls)
+    assert recommend["status"] == "done" and not recommend["answer"]["artifacts"]
+    assert data["output"] == "rules" and not data["planning"]
+    assert [rule["name"] for rule in data["recent_history"][0]["saved_artifact"]["rules"]] == [RULE["name"], "Check tests"]
+    assert selected["answer"]["artifacts"][0]["rules"][0]["name"] == "Check tests"
 
 
 def test_explicit_markdown_quickstart_overrides_incorrect_plan_route(chat_api, client):

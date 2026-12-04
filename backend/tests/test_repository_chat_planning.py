@@ -115,3 +115,37 @@ def test_clarification_uses_original_search_intent():
 def test_requested_artifact_format_is_distinct_from_its_subject(question, expected):
     assert planning.requested_output("auto", question) == expected
     assert planning.requested_output("file", question) == "file"
+
+
+RULES_CHAT = [{"artifacts": [{"kind": "file", "filename": "a.md"}]}, {"artifacts": []}, {"artifacts": [{"kind": "rules", "title": "R"}]}]
+
+
+@pytest.mark.parametrize(("question", "history", "expected"), [
+    ("Propose review rules for this repository.", [], "rules"),
+    ("dame las reglas", [], "rules"),
+    ("Which rules do you recommend?", [], "rules"),
+    ("How are review rules applied?", [], "auto"),
+    ("List the rules", [], "auto"),
+    ("damelo actualizado en el artefacto para agregarlos", RULES_CHAT, "rules"),
+    ("the rules with the buttons, give me these 3", RULES_CHAT, "rules"),
+    ("Explain rule 3", RULES_CHAT, "auto"),
+    ("Create a plan to implement these rules", RULES_CHAT, "plan"),
+    ("Plan how to implement these rules", RULES_CHAT, "plan"),
+    ("haz un plan para estas reglas", RULES_CHAT, "plan"),
+    # Only the newest saved artifacts count: an older rule set does not capture a later artifact.
+    ("Update the artifact", [*RULES_CHAT, {"artifacts": [{"kind": "diagram", "title": "D"}]}], "auto"),
+])
+def test_rules_requests_and_followups_select_rules_output(question, history, expected):
+    output = planning.requested_output("auto", question, history)
+    assert ("plan" if planning.wants_plan(output, question, history) else output) == expected
+
+
+def test_replayed_rule_files_stay_valid_without_new_evidence():
+    rule = {"name": "Check", "instructions": "Check it.", "glob": "", "files": ["old.py"], "globs": [], "active": True,
+            "rationale": "It matters.", "citations": ["source-1"]}
+    reply = {"message": "Here.", "citations": [], "artifacts": [{"kind": "rules", "title": "Rules", "rules": [rule]}]}
+    context = {"evidence": {"source-1": {"path": "app.py"}}}
+    with pytest.raises(ResultValidationError):
+        validate_answer(reply, context)
+    context["recent_history"] = [{"saved_artifact": {"kind": "rules", "title": "Rules", "rules": [rule]}}]
+    assert validate_answer(reply, context)["citations"] == ["source-1"]

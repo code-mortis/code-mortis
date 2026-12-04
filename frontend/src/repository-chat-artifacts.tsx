@@ -1,12 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, ChartNoAxesColumn, FileText, ListChecks, Workflow } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, type ApiError, type Schema } from "./api";
 import { Empty, ErrorNotice, ListDate } from "./components/common";
 import { Pagination } from "./components/pagination";
 import { usePagedList } from "./hooks/use-paged-list";
-import { ChatArtifact } from "./components/repository-chat-artifact";
+import { ChatArtifact, chatArtifactIcon } from "./components/repository-chat-artifact";
 import { Button } from "./components/ui/button";
 import { Combobox, ComboboxCollection, ComboboxContent, ComboboxGroup, ComboboxItem, ComboboxList, ComboboxTrigger } from "./components/ui/combobox";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./components/ui/sheet";
@@ -22,7 +22,6 @@ const kinds: { value: Kind | ""; label: string }[] = [
   { value: "chart", label: "Charts" }, { value: "diagram", label: "Diagrams" }, { value: "rules", label: "Rules" },
 ];
 const kindLabel = { plan: "Plan", file: "File", chart: "Chart", diagram: "Diagram", rules: "Rules" } as const;
-const kindIcon = { plan: FileText, file: FileText, chart: ChartNoAxesColumn, diagram: Workflow, rules: ListChecks } as const;
 
 export default function RepositoryChatArtifacts({ admin }: { admin: boolean }) {
   const { repositoryId } = useParams();
@@ -64,7 +63,7 @@ function ArtifactList({ repositoryId, admin }: { repositoryId: string; admin: bo
       Ask the chat for a plan, file, chart, or diagram. <Link className="underline" to={base + "/chat"}>Open repository chat</Link>
     </Empty> : <ul aria-label="Artifacts" className="divide-y rounded-lg border">
       {items.map((item) => {
-        const Icon = kindIcon[item.kind];
+        const Icon = chatArtifactIcon[item.kind];
         return <li key={item.turn_id + "-" + item.index} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5">
           <Icon aria-hidden="true" className="size-4 shrink-0 text-primary" />
           <div className="min-w-0 flex-1">

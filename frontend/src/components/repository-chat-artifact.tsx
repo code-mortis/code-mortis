@@ -123,6 +123,8 @@ function DiagramPreview({ diagram }: { diagram: Schema["ChatDiagram"] }) {
   </>;
 }
 
+export const chatArtifactIcon = { plan: FileText, file: FileText, chart: ChartNoAxesColumn, diagram: Workflow, rules: ListChecks } as const;
+
 export function chatArtifactName(artifact: Artifact) {
   return "filename" in artifact ? artifact.filename : artifact.title;
 }
@@ -181,8 +183,7 @@ export function ChatArtifact({ artifact, revise, repositoryId, canAddRules = fal
 }) {
   const title = chatArtifactName(artifact);
   const kindLabel = { chart: "Chart", diagram: "Flow diagram", plan: "Plan", file: "File", rules: "Proposed review rules" }[artifact.kind];
-  const Icon = artifact.kind === "chart" ? ChartNoAxesColumn : artifact.kind === "diagram" ? Workflow
-    : artifact.kind === "rules" ? ListChecks : FileText;
+  const Icon = chatArtifactIcon[artifact.kind];
   const downloadLabel = artifact.kind === "chart" ? "CSV" : artifact.kind === "diagram" ? "Mermaid"
     : artifact.kind === "rules" ? "JSON" : documentFilename(artifact.filename);
   const heading = useId();

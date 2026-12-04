@@ -17,7 +17,8 @@ from code_mortis.schemas.repository_chat import ChatAnswer, ChatDocument, ChatQu
 
 EXPLICIT_PLAN = re.compile(
     r"(?:^\W*(?:plan|roadmap)\b|"
-    r"\b(?:write|create|draft|design|make|prepare|build|give me|need|want|revise|update|refine)\b.{0,35}"
+    r"\b(?:write|create|draft|design|make|prepare|build|give me|need|want|revise|update|refine|"
+    r"haz|hazme|crea|dame|escribe|prepara|necesito|quiero)\b.{0,35}"
     r"\b(?:plan|roadmap)\b|"
     r"\b(?:implementation plan|feature plan|planifica(?:r)?|planificaci[oó]n|hoja de ruta|diseña un plan)\b)",
     re.IGNORECASE,
@@ -49,10 +50,30 @@ PAST_ARTIFACT = re.compile(
     r"(?:you (?:just )?(?:created|saved|generated)|from (?:earlier|this chat)|que (?:creaste|guardaste|generaste))\b", re.I,
 )
 
+_RULES = r"(?:review\s+|custom\s+)?(?:rules|reglas)"
+_RULE_VERBS = (r"propose|suggest|recommend|give me|create|generate|write|draft|make|prop[oó]n|proponer|sugiere|sugerir|"
+               r"recomienda|recomendar|dame|crea|crear|genera|generar|escribe|redacta")
+RULES_REQUEST = re.compile(
+    rf"\b(?:{_RULE_VERBS})\b(?:\W+\w+){{0,5}}?\W+{_RULES}\b|"
+    rf"\b{_RULES}\b(?:\W+\w+){{0,4}}?\W+(?:you\s+)?(?:recommend|suggest|propose|recomiendas|sugieres|propones)\b", re.I,
+)
+# A follow-up in a chat whose latest artifact is a rule set refers to those rules.
+RULES_FOLLOWUP = re.compile(r"\b(?:rules|reglas|artifact|artefacto|buttons?|bot[oó]n(?:es)?)\b", re.I)
 
-def requested_output(output, question):
+
+def latest_rules(history):
+    """The rule set of the newest history turn that saved artifacts, if that turn saved one."""
+    latest = next((item["artifacts"] for item in reversed(history) if item.get("artifacts")), [])
+    return any(artifact.get("kind") == "rules" for artifact in latest)
+
+
+def requested_output(output, question, history=()):
     if output != "auto":
         return output
+    # An explicit plan request wins, even when the plan is about rules.
+    if not EXPLICIT_PLAN.search(question) and (
+            RULES_REQUEST.search(question) or (RULES_FOLLOWUP.search(question) and latest_rules(history))):
+        return "rules"
     if re.match(r"^\s*(?:please\s+)?chart\s+(?:the|our|my|current|recent)\b", question, re.I):
         return "chart"
     match = DELIVERABLE.search(question)

@@ -1049,7 +1049,9 @@ async function asAdmin(page: Page) {
 async function openRules(page: Page) {
   await page.goto(chatPage + "?chat=" + savedId);
   await page.getByRole("button", { name: "Artifacts (1)" }).click();
-  await page.getByRole("dialog", { name: "Saved artifacts" }).getByRole("button", { name: /Proposed rules/ }).click();
+  const entry = page.getByRole("dialog", { name: "Saved artifacts" }).getByRole("button", { name: /Proposed rules/ });
+  await expect(entry.locator("svg.lucide-list-checks")).toHaveCount(1);
+  await entry.click();
   return page.getByRole("dialog").filter({ has: page.getByRole("heading", { name: "Proposed rules" }) });
 }
 

@@ -7,7 +7,7 @@ import { api, type ApiError, type Schema } from "./api";
 import { toast } from "sonner";
 import { active, date, Empty, ErrorNotice, FeatureOff, ListDate, Markdown } from "./components/common";
 import { breadcrumbActionsId } from "./components/app-breadcrumb";
-import { ChatArtifact, chatArtifactName } from "./components/repository-chat-artifact";
+import { ChatArtifact, chatArtifactIcon, chatArtifactName } from "./components/repository-chat-artifact";
 import { ChatQuestions } from "./components/repository-chat-questions";
 import { Button } from "./components/ui/button";
 import { Combobox, ComboboxCollection, ComboboxContent, ComboboxEmpty, ComboboxGroup, ComboboxInput, ComboboxItem, ComboboxLabel, ComboboxList, ComboboxTrigger } from "./components/ui/combobox";
@@ -359,15 +359,18 @@ function RunDetails({ turn }: { turn: ChatTurn }) {
 
 function ChatArtifactList({ entries, open }: { entries: ArtifactEntry[]; open: (id: string) => void }) {
   return <ul className="divide-y">
-    {entries.map(({ id, artifact }) => <li key={id}>
+    {entries.map(({ id, artifact }) => {
+      const Icon = chatArtifactIcon[artifact.kind];
+      return <li key={id}>
       <Button type="button" variant="ghost" className="h-auto min-h-10 w-full justify-start gap-2 whitespace-normal px-2 text-left pointer-coarse:min-h-11"
         onClick={() => open(id)}>
-        <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         <span className="min-w-0 grow wrap-anywhere">{chatArtifactName(artifact)}</span>
         <span className="shrink-0 text-xs text-muted-foreground">{artifactType[artifact.kind]}</span>
         <ArrowRight className="size-3.5 text-muted-foreground" aria-hidden="true" />
       </Button>
-    </li>)}
+    </li>;
+    })}
   </ul>;
 }
 
