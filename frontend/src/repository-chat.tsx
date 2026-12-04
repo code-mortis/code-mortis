@@ -99,6 +99,26 @@ function saveEffort(value: Effort) {
   try { localStorage.setItem(effortKey, value); } catch { /* The choice still applies to this page. */ }
 }
 
+const modelStorageKey = "repository-chat-model";
+
+function savedModel(): ModelChoice | null {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(modelStorageKey) ?? "null");
+    if (value && typeof value === "object" && "connection_id" in value && "model" in value
+      && typeof value.connection_id === "string" && typeof value.model === "string" && value.model) {
+      return { connection_id: value.connection_id, model: value.model };
+    }
+  } catch { /* Unreadable storage falls back to the default model. */ }
+  return null;
+}
+
+function saveModel(value: ModelChoice | null) {
+  try {
+    if (value) localStorage.setItem(modelStorageKey, JSON.stringify(value));
+    else localStorage.removeItem(modelStorageKey);
+  } catch { /* The choice still applies to this page. */ }
+}
+
 function EffortPicker({ value, disabled, onChange }: { value: Effort; disabled: boolean; onChange: (value: Effort) => void }) {
   const selected = efforts.find((effort) => effort.value === value) ?? efforts[1];
   return <Combobox items={efforts} value={selected} itemToStringLabel={(item: (typeof efforts)[number]) => item.label}
@@ -183,14 +203,18 @@ function ScopePicker({ repositoryId, value, label, disabled, onChange }: {
 
 type ModelItem = { key: string; choice: ModelChoice | null; label: string };
 
-function ModelPicker({ repositoryId, value, disabled, onChange }: {
+function ModelPicker({ repositoryId, value, disabled, onChange, onUnavailable }: {
   repositoryId: string; value: ModelChoice | null; disabled: boolean; onChange: (value: ModelChoice | null) => void;
+  onUnavailable: () => void;
 }) {
   const { repository } = useWorkspaceNavigation();
   const [opened, setOpened] = useState(false);
   const connectionsPath = "/connections?repository_id=" + repositoryId;
   const connections = useQuery({ queryKey: [connectionsPath], queryFn: () => api<Schema["ConnectionOut"][]>(connectionsPath), retry: false });
   const shared = connections.data?.filter((connection) => connection.kind === "api") ?? [];
+  // A remembered model whose connection this repository does not offer falls back to the default here only.
+  const unavailable = !!value && !!connections.data && !shared.some((connection) => connection.id === value.connection_id);
+  useEffect(() => { if (unavailable) onUnavailable(); }, [unavailable, onUnavailable]);
   // Catalogs call each provider, so load them only after the person opens the picker.
   const catalogs = useQueries({ queries: shared.map((connection) => {
     const path = "/connections/" + connection.id + "/models?repository_id=" + repositoryId;
@@ -679,7 +703,8 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
     id: artifactId(id, index), artifact,
   })));
   const artifact = entries.find(({ id }) => id === openedArtifact)?.artifact;
-  const [model, setModel] = useState<ModelChoice | null>(null);
+  const [model, setModel] = useState<ModelChoice | null>(savedModel);
+  const clearModel = useCallback(() => setModel(null), []);
   const [effort, setEffort] = useState<Effort>(savedEffort);
   const modelKey = (model ? model.connection_id + "\u0000" + model.model : "") + "\u0000" + effort;
   const scopeKey = requestedScope.pr ? "pr:" + requestedScope.pr : requestedScope.branch ? "branch:" + requestedScope.branch : "";
@@ -911,7 +936,8 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
         {!selected && !linkedFinding && <ScopePicker repositoryId={repositoryId} value={requestedScope} label={scopeLabel ?? "Default branch"}
           disabled={cannotEdit} onChange={(next) => setParams(scopeParams(next), { state: location.state })} />}
-        <ModelPicker repositoryId={repositoryId} value={model} disabled={cannotEdit} onChange={setModel} />
+        <ModelPicker repositoryId={repositoryId} value={model} disabled={cannotEdit} onUnavailable={clearModel}
+          onChange={(value) => { setModel(value); saveModel(value); }} />
         <EffortPicker value={effort} disabled={cannotEdit} onChange={(value) => { setEffort(value); saveEffort(value); }} />
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-2">

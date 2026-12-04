@@ -398,6 +398,16 @@ test("choose a model from any shared connection for the next message", async ({ 
   await send(page).click();
   await expect.poll(() => server.submissions.length).toBe(1);
   expect(server.submissions[0]).toMatchObject({ connection_id: "second", model: "deep-model", effort: "high" });
+
+  // The model and effort are personal preferences that survive a reload.
+  await page.goto(chatPage);
+  await expect(page.getByRole("combobox", { name: "Model: deep-model" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Effort: High" })).toBeVisible();
+  // A remembered connection that this repository does not offer falls back to the default without forgetting it.
+  await page.evaluate(() => localStorage.setItem("repository-chat-model", JSON.stringify({ connection_id: "retired", model: "old-model" })));
+  await page.reload();
+  await expect(page.getByRole("combobox", { name: "Model: base-model" })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("repository-chat-model"))).toContain("retired");
 });
 
 test("switch saved chats and clear a displayed answer when repository access is revoked", async ({ page }) => {
