@@ -974,6 +974,17 @@ def test_full_overview_is_bounded_with_links_and_safe_markdown(seed):
         assert len(body) < 60000 and body.endswith("<!-- code-mortis:pr-summary:pr -->")
         assert "<script>" not in body and "limited diff excerpts" in body
         assert f"http://testserver/runs/{identity}" in body and "Some details were omitted" in body
+        # The bounded overview always keeps its footer before the identity marker.
+        assert body.endswith(pr_summary.FOOTER + "\n\n<!-- code-mortis:pr-summary:pr -->")
+
+
+def test_review_summary_without_an_overview_has_the_footer(seed):
+    identity = new_run()
+    with transaction() as db:
+        run = db.get(ReviewRun, identity)
+        run.status = "completed"
+        plan = reviews.publication_plan(db, run)
+        assert plan and all(pr_summary.FOOTER in batch["body"] for batch in plan)
 
 
 def test_personal_summary_uses_selected_model_and_preserves_serialization(seed, generation, monkeypatch):

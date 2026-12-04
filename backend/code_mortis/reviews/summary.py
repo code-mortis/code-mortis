@@ -59,6 +59,7 @@ KEEP_INSTRUCTIONS = (
     "complete supplied change, set unchanged to true and repeat it. Set unchanged to false and write a new summary "
     "only when the change makes it inaccurate or incomplete."
 )
+FOOTER = "<sub>Reviewed by [Code Mortis](https://codemortis.dev), a self-hosted pull request reviewer.</sub>"
 RUN_FIELDS = {"status", "publication", "summary"}
 FINDING_FIELDS = {"status", "desired_status", "last_seen_run_id", "github_url", "published_review_id", "sync_error"}
 
@@ -776,13 +777,13 @@ def render(db, pr, run):
     # Keep whole Markdown sections and always retain the destination and identity marker.
     body, omitted = [], False
     for part in parts[:-1]:
-        if sum(map(len, body)) + len(part) + len(parts[-1]) + len(suffix) + 1000 > 59000:
+        if sum(map(len, body)) + len(part) + len(parts[-1]) + len(FOOTER) + len(suffix) + 1000 > 59000:
             omitted = True
             continue
         body.append(part)
     if omitted:
         body.append("Some details were omitted to fit this comment. Open Code Mortis for the complete saved results.")
-    return "\n\n".join([*body, parts[-1]]) + suffix
+    return "\n\n".join([*body, parts[-1], FOOTER]) + suffix
 
 
 def sync(pr_id):
