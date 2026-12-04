@@ -428,11 +428,10 @@ export function PullDetail({ admin }: { admin: boolean }) {
         </span>
         {pr.draft && <><span aria-hidden="true">·</span><span>Draft</span></>}
       </p>
-      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-3">
-        <div className="flex min-w-0 flex-1 basis-64 flex-wrap items-center gap-x-3 gap-y-1.5">
-          <h1 ref={heading} tabIndex={-1} className="min-w-0 text-2xl font-semibold tracking-tight text-balance wrap-anywhere outline-none sm:text-3xl"><span className="sr-only">#{pr.number} </span>{pr.title}</h1>
-          <Status value={pr.state} />
-        </div>
+      <h1 ref={heading} tabIndex={-1} className="mt-2 min-w-0 text-2xl font-semibold tracking-tight text-balance wrap-anywhere outline-none sm:text-3xl"><span className="sr-only">#{pr.number} </span>{pr.title}</h1>
+      {/* The state badge and the actions share one row, so the actions line up with the badge. */}
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+        <Status value={pr.state} />
         <PageActions>
           {repository.chat_settings?.enabled !== false && !pr.ignored && <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
             <Link to={{ pathname: `/repositories/${repository.id}/chat`, search: "?" + new URLSearchParams({ pr: pr.id }) }}
