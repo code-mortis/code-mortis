@@ -57,7 +57,8 @@ function Button({
       data-slot="button"
       data-variant={variant}
       data-size={size}
-      className={cn(buttonVariants({ variant, size, className }))}
+      // A disabled button keeps pointer events when it has a tooltip, so its label still opens; the browser still blocks clicks.
+      className={cn(buttonVariants({ variant, size, className }), tooltip && "disabled:pointer-events-auto disabled:cursor-not-allowed")}
       {...props}
     />
   );

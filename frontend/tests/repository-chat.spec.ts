@@ -381,6 +381,11 @@ test("choose a model from any shared connection for the next message", async ({ 
     ] });
   });
   await page.goto(chatPage);
+  // A disabled icon button still shows its tooltip label.
+  await expect(send(page)).toBeDisabled();
+  await send(page).hover();
+  await expect(page.getByRole("tooltip")).toHaveText("Send (Enter) · New line (Shift+Enter)");
+  await page.mouse.move(0, 0);
   const trigger = page.getByRole("combobox", { name: /^Model:/ });
   await expect(trigger).toHaveAccessibleName("Model: base-model");
   expect(catalogs).toHaveLength(0);
