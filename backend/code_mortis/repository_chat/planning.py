@@ -70,7 +70,7 @@ CODE_RULES = re.compile(r"(?<![\w/])[\w-]*\.[A-Za-z]\w*\b|\b(?:eslint|lint(?:er|
                         r"apache|validation|css|regex|routing|cors|waf|prettier|ruff|stylelint)\b", re.I)
 RULES_REQUEST = re.compile(
     rf"\b(?:{_RULE_VERBS})\b(?:\W+(?:{_RULE_FILLER})){{0,4}}\W+{_RULES}\b{_NOT_CODE}|"
-    rf"\b{_RULES}\b(?:\W+\w+){{0,4}}?\W+(?:you\s+)?(?:recommend|suggest|propose|recomiendas|sugieres|propones)\b|"
+    rf"\b{_RULES}\b{_NOT_CODE}(?:\W+\w+){{0,4}}?\W+(?:you\s+)?(?:recommend|suggest|propose|recomiendas|sugieres|propones)\b|"
     rf"\b(?:{_EDIT_VERBS})\b(?:\W+\w+){{0,4}}?\W+(?:{_SAVED_RULES})\b{_NOT_CODE}", re.I,
 )
 # Saved custom rules live in the database, not in the code, so a message about rules loads them as evidence.

@@ -149,6 +149,7 @@ RULES_CHAT = [{"artifacts": [{"kind": "file", "filename": "a.md"}]}, {"artifacts
     ("Fix the rules in nginx.conf", [], "auto"),
     ("Remove all rules from the firewall config", [], "auto"),
     ("Generate the rules for eslint", [], "auto"),
+    ("What rules engine do you recommend?", [], "auto"),
     ("damelo actualizado en el artefacto para agregarlos", RULES_CHAT, "rules"),
     ("the rules with the buttons, give me these 3", RULES_CHAT, "rules"),
     ("Explain rule 3", RULES_CHAT, "auto"),
