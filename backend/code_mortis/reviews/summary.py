@@ -273,7 +273,9 @@ def diagram_section(diagram):
 
 
 def previous_summary(db, run, config, flags):
-    """The latest completed summary of an earlier revision when it used the same language and diagram setting."""
+    """The latest completed summary of an earlier revision when it used the same language and diagram setting.
+
+    Returns the summary and the paths its run selected, or (None, set())."""
     earlier = db.scalars(select(ReviewRun).where(ReviewRun.pr_id == run.pr_id, ReviewRun.id != run.id,
                                                  ReviewRun.created_at < run.created_at)
                          .order_by(ReviewRun.created_at.desc()).limit(20))
@@ -284,8 +286,12 @@ def previous_summary(db, run, config, flags):
         settings_used = summary.get("settings", row.config["settings"])
         same = (settings_used.get("summary_diagram_enabled", False) == flags["summary_diagram_enabled"]
                 and row.config["settings"].get("language") == config["settings"].get("language"))
-        return copy.deepcopy(summary["result"]) if same else None
-    return None
+        if not same:
+            break
+        coverage = ((row.report or {}).get("manifest") or {}).get("coverage") or {}
+        selected = {item.get("path") for item in coverage.get("selected") or [] if isinstance(item, dict)}
+        return copy.deepcopy(summary["result"]), selected
+    return None, set()
 
 
 def build_context(repo, env, run, stopped, reserve=0):
@@ -502,7 +508,7 @@ def generate(run_id, repo_path, env, connection, credentials, claim, *, retry_jo
                    "summary_timeout_seconds": 180, **config["settings"]}
         flags = {name: options.get(name, False) for name in ("summary_diagram_enabled", "ai_fix_prompts_enabled")}
         run.summary = {"status": "running", "tokens": 0, "settings": flags}
-        previous = previous_summary(db, run, config, flags)
+        previous, previous_paths = previous_summary(db, run, config, flags)
         if retry_job_id and pipeline.enabled(run):
             pipeline.update(run, "summary", "running", execution=claim, started_at=now().isoformat())
     deadline = time.monotonic() + options["summary_timeout_seconds"] if options["summary_timeout_seconds"] else None
@@ -539,6 +545,9 @@ def generate(run_id, repo_path, env, connection, credentials, claim, *, retry_jo
                                 base_sha=run.base_sha, head_sha=run.head_sha), stopped,
                                 reserve=len(json.dumps(previous).encode()) if previous else 0)
         context["diagram_enabled"] = flags["summary_diagram_enabled"]
+        # A file outside the earlier run's scope is a change the earlier summary never described.
+        if previous and not set(context["paths"]) <= previous_paths:
+            previous = None
         if previous:
             # Offer only a summary that is still valid for this scope, so keeping it never drops a group or diagram.
             check = dict(context)

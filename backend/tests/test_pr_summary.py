@@ -666,6 +666,18 @@ def test_later_push_keeps_an_accurate_summary_verbatim(seed, generation, monkeyp
         assert summary["result"]["narrative"] == (RESULT["narrative"] if unchanged else "Rewritten narrative.")
 
 
+def test_previous_summary_of_a_smaller_scope_is_not_offered(seed, generation):
+    earlier = completed_run()
+    with transaction() as db:
+        run = db.get(ReviewRun, earlier)
+        # The earlier run never selected src/retry.py, so its summary cannot describe the new file.
+        run.report = {**run.report, "manifest": {"coverage": {**run.report["manifest"]["coverage"],
+                                                              "selected": [{"path": "src/other.py", "item_id": "1"}]}}}
+    generate(ready_run())
+    (args, options), = generation
+    assert "previous_summary" not in args[2] and "unchanged" not in options["schema"]["properties"]
+
+
 def test_previous_summary_outside_the_current_scope_is_not_offered(seed, generation):
     earlier = completed_run()
     with transaction() as db:
