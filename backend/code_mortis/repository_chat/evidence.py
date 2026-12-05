@@ -597,7 +597,7 @@ def summary_details(run, scope, redact):
                                  for group in groups]}
     # The narrative can describe any summarized file, and groups need not list them all. Keep it only when
     # every path the review selected (the summary input) is visible.
-    selected = validated_coverage(((run.report or {}).get("manifest") or {}).get("coverage"))
+    selected = validated_coverage(run.coverage)
     if selected is not None and len(groups) == len(result.groups) and all(scope(path) for path in selected["selected"].values()):
         details["narrative"] = clean(redact, result.narrative, 1500)
     return details
@@ -605,7 +605,11 @@ def summary_details(run, scope, redact):
 
 def add_run_details(db, evidence, reviews, scans, scope):
     reviews = reviews[:DETAILED_RUNS]
-    runs = {run.id: run for run in db.scalars(select(ReviewRun).where(ReviewRun.id.in_([run.id for run in reviews])))}
+    # Saved reports can be very large; read only the coverage the summary check needs.
+    runs = {run.id: run for run in db.execute(select(
+        ReviewRun.id, ReviewRun.head_sha, ReviewRun.summary, ReviewRun.progress,
+        ReviewRun.report["manifest"]["coverage"].label("coverage"),
+    ).where(ReviewRun.id.in_([run.id for run in reviews])))}
     candidates = defaultdict(list)
     # Read only the shown columns of a bounded sample; candidate context can be very large.
     verdict = ReviewCandidate.result["verdict"].as_string()
@@ -660,6 +664,9 @@ def review_observations(db, chat, reviews, terms, limit=None, byte_limit=MAX_REQ
         .join(PullRequest, PullRequest.id == ReviewRun.pr_id)
         .where(PullRequest.repository_id == chat.repository_id, or_(latest, match))
         .order_by(case((match, 0), (latest, 1), else_=2), ReviewRun.created_at.desc(), Occurrence.id))
+    if chat.pr_id:
+        # A pull request chat stays on its own pull request, even when a search term matches another one.
+        query = query.where(PullRequest.id == chat.pr_id)
     return sampled_rows(db, query, limit, byte_limit)
 
 
@@ -767,7 +774,7 @@ def add_observations(db, evidence, chat, reviews, scan_runs, review_rows, scan_r
         description = clean(evidence.redact, snapshot.get("content"), 1100)
         original = clean(evidence.redact, row.content, 550) if row.content != snapshot.get("content") else None
         evidence.add("review", f"Finding in PR #{row.number} · {path}", {
-            "run_revision": row.head_sha, "current_status": row.status,
+            "run_revision": row.head_sha, "pull_request": row.number, "current_status": row.status,
             "observation_status": "observed",
             "reference_review_id": reference.id if reference else None,
             "reference_review_status": reference.status if reference else None,
@@ -920,9 +927,9 @@ def collect(db, chat, actor, terms, question, *, stopped=lambda: False, settings
     if kinds.intersection({"review_runs", "finding_observations", "run_details"}):
         add_pull_requests(evidence, db, chat, question)
     reviews = (recent_reviews(db, chat, search, question, settings.max_runs, capacity, recent_first=recent_first)
-               if kinds.intersection({"review_runs", "finding_observations", "run_details"}) else [])
+               if kinds.intersection({"review_runs", "finding_observations", "finding_activity", "run_details"}) else [])
     scans = (recent_scans(db, chat, search, settings.max_runs, capacity, recent_first=recent_first)
-             if kinds.intersection({"scan_runs", "finding_observations", "run_details"}) else [])
+             if kinds.intersection({"scan_runs", "finding_observations", "finding_activity", "run_details"}) else [])
     add_runs(evidence, chat, reviews, scans, scope)
     if "run_details" in kinds:
         add_run_details(db, evidence, reviews, scans, scope)

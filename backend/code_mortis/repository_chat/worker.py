@@ -399,6 +399,10 @@ def action_target(action, available, chat_pull_request):
         raise ResultValidationError("Unknown finding target.", {
             "reason": "Set target to the evidence ID of a review or scan finding, or drop the action.",
         })
+    if kind == "review" and chat_pull_request and record.get("pull_request") != chat_pull_request["number"]:
+        raise ResultValidationError("Finding outside this pull request.", {
+            "reason": "A pull request chat changes only findings of its own pull request. Drop the action.",
+        })
     if action.status not in FINDING_STATUSES[kind]:
         raise ResultValidationError("Invalid finding status.", {
             "reason": f"A {kind} finding status is one of {sorted(FINDING_STATUSES[kind])}.",

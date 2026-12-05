@@ -1315,6 +1315,12 @@ def test_action_targets_come_only_from_matching_evidence():
     assert (triage.label, triage.path, triage.severity) == ("Open redirect", "api.py", "high")
     assert action_target(action(action="start_review", target="source-2"), evidence, None).pull_request_id == "pr"
     assert action_target(action(action="start_scan"), evidence, None).model_dump(exclude_none=True) == {}
+    # A pull request chat changes only its own pull request's review findings.
+    evidence["source-4"] = {"kind": "review", "finding_id": "r", "record_id": "run", "pull_request": 9}
+    with pytest.raises(ResultValidationError):
+        action_target(action(action="set_finding_status", target="source-4", status="dismissed"), evidence, {"id": "pr", "number": 3})
+    assert action_target(action(action="set_finding_status", target="source-4", status="dismissed"), evidence,
+                         {"id": "pr-9", "number": 9}).finding_id == "r"
     for invalid in (action(action="set_finding_status", target="source-1", status="dismissed"),
                     action(action="set_finding_status", target="source-3", status="open"),
                     action(action="start_review", target="source-3"), action(action="start_review")):

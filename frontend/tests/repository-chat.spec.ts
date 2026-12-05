@@ -950,10 +950,10 @@ test("mention files and pull requests in the composer without sending", async ({
   // A new chat searches the current indexed revision once typing pauses.
   expect(server.fileSearches).toEqual([currentRevision + ":ma"]);
 
-  await composer(page).pressSequentially("and @12");
+  await composer(page).pressSequentially("and @#12");
   await expect(suggestions.getByRole("option")).toHaveText(["#12 Retry failed reviews"]);
   // Pull requests past the first page are found by a server search.
-  await expect.poll(() => server.pullSearches).toContain("12");
+  await expect.poll(() => server.pullSearches).toContain("#12");
   await composer(page).press("Tab");
   await expect(composer(page)).toHaveValue("Check `backend/app/main.py` and PR #12 ");
   await composer(page).pressSequentially("@ma");
@@ -1003,6 +1003,10 @@ test("choose a branch scope before the first message", async ({ page }) => {
   await page.getByRole("option", { name: "fix/retries" }).click();
   await expect(page).toHaveURL(/\?branch=fix%2Fretries$/);
   await expect(page.getByRole("heading", { name: "Ask about branch fix/retries" })).toBeVisible();
+  // The branch head is not known yet, so the composer does not suggest default branch files.
+  await composer(page).pressSequentially("@ma");
+  await expect.poll(() => server.pullSearches).toContain("ma");
+  expect(server.fileSearches).toEqual([]);
   await composer(page).fill("What changed?");
   await page.getByRole("button", { name: "Send" }).click();
   await expect.poll(() => server.submissions.length).toBe(1);
@@ -1349,21 +1353,25 @@ test("triage a security finding from a proposed action with its current version"
   server.saved.set(savedId, { ...summary(savedId, "Triage"), turns: [{ ...turn(prompt, "done"), answer: { ...answer, artifacts: [action] } }] });
   const patches: unknown[] = [];
   await page.route("**/api/v1/security/findings/scan-finding", (route) => {
-    if (route.request().method() === "GET") return route.fulfill({ json: { id: "scan-finding", version: 4, state: "accepted_risk" } });
+    if (route.request().method() === "GET") return route.fulfill({ json: { finding: { id: "scan-finding", version: 4, state: "accepted_risk" } } });
     patches.push(route.request().postDataJSON());
     return route.fulfill({ json: { id: "scan-finding", version: 5 } });
   });
   await page.goto(chatPage + "?chat=" + savedId);
   await page.getByRole("region", { name: action.title }).getByRole("button", { name: "Mark false positive" }).click();
   const dialog = page.getByRole("dialog", { name: action.title });
-  await expect(dialog.getByRole("textbox", { name: "Reason" })).toHaveValue("Redirects are allow-listed.");
+  // The model's rationale is only a hint; the person writes the reason saved under their name.
+  const reason = dialog.getByRole("textbox", { name: "Reason" });
+  await expect(reason).toHaveValue("");
+  await expect(reason).toHaveAttribute("placeholder", "Redirects are allow-listed.");
+  await reason.fill("Allow-listed in redirect.ts.");
   // The dialog names the record the server resolved and its live state, not only the model's title.
   const facts = dialog.getByRole("definition");
   await expect(facts).toHaveText(["Open redirect", "src/redirect.ts", "high", "accepted risk"]);
   await expect(dialog.getByRole("link", { name: "Open finding" })).toHaveAttribute("href", "/security/scans/" + otherId + "?finding=scan-finding");
   await dialog.getByRole("button", { name: "Mark false positive" }).dblclick();
   await expect(dialog).toBeHidden();
-  expect(patches).toEqual([{ state: "false_positive", reason: "Redirects are allow-listed.", version: 4 }]);
+  expect(patches).toEqual([{ state: "false_positive", reason: "Allow-listed in redirect.ts.", version: 4 }]);
   await expect(page.getByText("Finding status change requested")).toBeVisible();
 });
 

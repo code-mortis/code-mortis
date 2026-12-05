@@ -506,7 +506,9 @@ function Turn({ repositoryId, repositoryName, locationState, turn, chatBranch, p
   const questions = turn.answer?.questions ?? [];
   const entries = savedArtifacts(turn.id, turn.answer);
   const actions = (turn.answer?.artifacts ?? []).filter((artifact): artifact is ChatAction => artifact.kind === "action");
-  const suggestions = interactive ? turn.answer?.suggestions ?? [] : [];
+  // A suggestion past the question limit would fail on send.
+  const suggestions = (interactive ? turn.answer?.suggestions ?? [] : [])
+    .filter((suggestion) => questionLimit === undefined || suggestion.length <= questionLimit);
   const savedFinding = turn.finding;
   const findingSource = savedFinding && turn.sources.find((source) => source.finding_id === savedFinding.finding_id
     && source.kind === savedFinding.kind);
@@ -561,7 +563,7 @@ function Turn({ repositoryId, repositoryName, locationState, turn, chatBranch, p
         </div>}
         {actions.map((action, index) => <ChatActionCard key={index} action={action} repositoryId={repositoryId} enabled={!busy} chatBranch={chatBranch} />)}
         {suggestions.length > 0 && !busy && <div role="group" aria-label="Suggested follow-up questions" className="flex flex-wrap gap-2">
-          {suggestions.map((suggestion) => <Button key={suggestion} type="button" size="sm" variant="outline"
+          {suggestions.map((suggestion, index) => <Button key={index} type="button" size="sm" variant="outline"
             className="h-auto min-h-8 whitespace-normal rounded-full text-left font-normal pointer-coarse:min-h-11"
             onClick={() => reply(suggestion, "auto")}>{suggestion}</Button>)}
         </div>}
@@ -922,7 +924,8 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
 
   // Show the count only near the limit, so it does not distract during normal use.
   const nearLimit = questionLimit !== undefined && draft.question.length >= questionLimit * 0.8;
-  const mentions = useChatMentions({ repositoryId, commitSha: selected ? chat?.commit_sha ?? null : undefined,
+  // shortcut: a new branch chat suggests no files, because the branch list has no head SHA; add one to show branch files.
+  const mentions = useChatMentions({ repositoryId, commitSha: selected ? chat?.commit_sha ?? null : requestedScope.branch ? null : undefined,
     headSha: requestedScope.pr ? requestedPull.data?.pull_request.head_sha : undefined, value: draft.question,
     limit: questionLimit, input: messageInput });
   const composerForm = <form className="grid w-full gap-2" onSubmit={submit}>

@@ -15,7 +15,7 @@ function findMentionToken(value: string, caret: number): Token | null {
   return match ? { start: caret - match[1].length - 1, end: caret, query: match[1] } : null;
 }
 
-/** Suggests files (commitSha undefined: new chat on the graph default revision) and open pull requests after an @ in the chat composer. */
+/** Suggests files (commitSha undefined: new chat on the graph default revision; null: revision unknown, no files) and open pull requests after an @ in the chat composer. */
 export function useChatMentions({ repositoryId, commitSha, headSha, value, limit, input }: {
   repositoryId: string; commitSha?: string | null; headSha?: string; value: string; limit?: number;
   input: RefObject<HTMLTextAreaElement | null>;
@@ -61,15 +61,17 @@ export function useChatMentions({ repositoryId, commitSha, headSha, value, limit
   });
 
   const lower = query.toLowerCase();
+  // "@#12" names pull request 12, as the server search already accepts.
+  const number = query.replace(/^#/, "");
   // Errors leave a source empty; mentions are optional help, not a required step.
   const fileItems: Mention[] = (search !== query ? [] : useHead ? head.data?.files ?? [] : files.error ? [] : files.data?.files ?? [])
     .filter((file) => file.kind === "file")
     .map((file) => ({ key: "file:" + file.path, kind: "file", label: file.path, text: "`" + file.path + "`" }));
   const pullItems: Mention[] = (pulls.error ? [] : pulls.data?.groups.flatMap((group) => group.items) ?? [])
-    .filter((pull) => String(pull.number).startsWith(query) || pull.title.toLowerCase().includes(lower))
+    .filter((pull) => String(pull.number).startsWith(number) || pull.title.toLowerCase().includes(lower))
     .map((pull) => ({ key: "pull:" + pull.id, kind: "pull", label: "#" + pull.number + " " + pull.title, text: "PR #" + pull.number }));
   const fits = (item: Mention) => !current || limit === undefined || value.length - query.length - 1 + item.text.length + 1 <= limit;
-  const items = (/^\d+$/.test(query) ? [...pullItems, ...fileItems] : [...fileItems, ...pullItems]).filter(fits).slice(0, maxItems);
+  const items = (/^\d+$/.test(number) ? [...pullItems, ...fileItems] : [...fileItems, ...pullItems]).filter(fits).slice(0, maxItems);
   const open = Boolean(current) && items.length > 0;
   const highlighted = Math.min(active, items.length - 1);
 
@@ -111,6 +113,7 @@ export function useChatMentions({ repositoryId, commitSha, headSha, value, limit
     "aria-activedescendant": open ? optionId(highlighted) : undefined,
     onSelect: track, onBlur: () => setToken(null),
   };
+  // The ui Combobox owns its own input; mentions live inside the composer textarea, so this list keeps the caret there.
   const list = open && <ul id={listId} role="listbox" aria-label="Mention suggestions"
     className="absolute inset-x-0 bottom-full z-50 mb-2 max-h-80 overflow-y-auto rounded-md bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10">
     {items.map((item, index) => {

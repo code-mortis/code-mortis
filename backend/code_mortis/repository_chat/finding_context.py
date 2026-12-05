@@ -66,9 +66,9 @@ def bounded(column, size):
     return case((func.octet_length(cast(column, Text)) <= size, column), else_=None)
 
 
-def review_query(repository_id):
+def review_query(repository_id, pr_id=None):
     snapshot = Occurrence.snapshot
-    return (select(
+    query = (select(
         Finding.id.label("finding_id"), ReviewRun.id.label("record_id"),
         Finding.status.label("current_status"), Finding.path.label("original_path"),
         func.coalesce(snapshot["path"].as_string(), Finding.path).label("path"),
@@ -83,6 +83,8 @@ def review_query(repository_id):
     ).select_from(Occurrence).join(Finding, Finding.id == Occurrence.finding_id)
         .join(ReviewRun, (ReviewRun.id == Occurrence.run_id) & (Finding.pr_id == ReviewRun.pr_id))
         .join(PullRequest, PullRequest.id == ReviewRun.pr_id).where(PullRequest.repository_id == repository_id))
+    # A pull request chat stays on its own pull request, even when the question names another one.
+    return query.where(PullRequest.id == pr_id) if pr_id else query
 
 
 def scan_query(repository_id):
@@ -170,7 +172,7 @@ def candidates(db, chat, actor, terms, question, prior_sources=(), *, any_findin
     severities = {level for level, pattern in SEVERITIES.items() if re.search(rf"\b(?:{pattern})\b", question, re.I)}
     generic_request = any_finding or (mentions_findings and bool(open_only or severities or SHOW.search(question)))
     results = []
-    for kind, query in (("review", review_query(repo.id)), ("scan", scan_query(repo.id))):
+    for kind, query in (("review", review_query(repo.id, chat.pr_id)), ("scan", scan_query(repo.id))):
         rows = query.subquery()
         kind_prior = [(finding, record, path) for source_kind, finding, record, path in prior if source_kind == kind]
         previous = [and_(rows.c.finding_id == finding, rows.c.record_id == record) if finding and record
@@ -228,11 +230,11 @@ def candidates(db, chat, actor, terms, question, prior_sources=(), *, any_findin
     return ordered
 
 
-def find_row(db, repository_id, ref):
+def find_row(db, repository_id, ref, pr_id=None):
     kind, finding_id, record_id = ref.get("kind"), ref.get("finding_id"), ref.get("record_id")
     if kind not in {"review", "scan"} or not valid_id(finding_id) or (record_id is not None and not valid_id(record_id)):
         raise LookupError(MISSING)
-    query = (review_query(repository_id) if kind == "review" else scan_query(repository_id)).subquery()
+    query = (review_query(repository_id, pr_id) if kind == "review" else scan_query(repository_id)).subquery()
     selected = select(query).where(query.c.finding_id == finding_id)
     if record_id is not None:
         selected = selected.where(query.c.record_id == record_id)
@@ -251,7 +253,7 @@ def valid_id(value):
 def resolve(db, chat, actor, ref):
     repo, actor, _ = service.local_access(db, chat.repository_id, actor.id, enabled=False, initiator=False)
     redact = source_redactor(db, actor, repo)
-    kind, row = find_row(db, repo.id, ref)
+    kind, row = find_row(db, repo.id, ref, chat.pr_id)
     if not in_scope(repo, row, redact, kind=kind):
         raise LookupError(MISSING)
     return repo, actor, row, redact, metadata(kind, row, redact)

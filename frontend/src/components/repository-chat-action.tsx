@@ -51,12 +51,13 @@ function ConfirmAction({ action, label, onClose }: { action: ChatAction; label: 
   const scan = target.finding_kind === "scan";
   const finding = action.action === "set_finding_status";
   const needsReason = finding && (scan || action.status === "dismissed");
-  const [reason, setReason] = useState(finding ? action.rationale : "");
+  // The rationale is the model's text, so it is a hint; the saved reason must be the person's own.
+  const [reason, setReason] = useState("");
   const submitting = useRef(false);
   const path = finding ? (scan ? "/security/findings/" : "/findings/") + target.finding_id : "";
   // Show the live state, and send the version the person saw, so a newer decision is never overwritten silently.
-  const current = useApi<{ version?: number; state?: string; status?: string }>(path, false, finding);
-  const state = current.data?.state ?? current.data?.status;
+  const current = useApi<{ finding?: { version?: number; state?: string; status?: string } }>(path, false, finding);
+  const state = current.data?.finding?.state ?? current.data?.finding?.status;
   const findingLink = target.record_id && (scan ? "/security/scans/" : "/runs/") + encodeURIComponent(target.record_id)
     + "?" + new URLSearchParams({ finding: target.finding_id ?? "" });
   const description = finding
@@ -82,7 +83,7 @@ function ConfirmAction({ action, label, onClose }: { action: ChatAction; label: 
       toast.success("Review started", { action: { label: "View run", onClick: () => navigate(`/runs/${started.id}`) } });
       return;
     }
-    const body = scan ? { state: action.status, reason: reason.trim(), version: current.data?.version }
+    const body = scan ? { state: action.status, reason: reason.trim(), version: current.data?.finding?.version }
       : { status: action.status, reason: reason.trim() };
     if (await mutation.mutateAsync({ path, method: "PATCH", body }).catch(() => null) === null) return;
     onClose();
@@ -106,6 +107,7 @@ function ConfirmAction({ action, label, onClose }: { action: ChatAction; label: 
         {finding && <div className="space-y-1.5">
           <label htmlFor="chat-action-reason" className="text-sm font-medium">Reason{needsReason ? "" : " (optional)"}</label>
           <Textarea id="chat-action-reason" value={reason} maxLength={scan ? 4000 : 2000} required={needsReason}
+            placeholder={action.rationale}
             onChange={(event) => setReason(event.target.value)} />
         </div>}
         <ErrorNotice error={current.error ?? mutation.error} />

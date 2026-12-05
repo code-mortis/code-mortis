@@ -14,6 +14,7 @@ from code_mortis.models import (
     Finding,
     Installation,
     Occurrence,
+    PullRequest,
     Repository,
     ReviewCandidate,
     ReviewRun,
@@ -451,7 +452,10 @@ def test_run_details_and_activity_withhold_excluded_files(seed):
         chat = SimpleNamespace(base_sha=None, pr_id=None, repository_id=22, graph_enabled=False, commit_sha="a" * 40)
         items, _ = evidence.collect(db, chat, db.get(User, 7), [], "Why was the finding in PR #3 dismissed?",
                                     kinds={"run_details", "finding_activity"})
+        # Triage history alone still reads the findings of recent runs, not only those a search term matches.
+        history, _ = evidence.collect(db, chat, db.get(User, 7), [], "Who changed these and why?", kinds={"finding_activity"})
 
+    assert {item.get("finding_id") for item in history.values()} >= {"finding", "scan-finding"}
     pull = next(item for item in items.values() if item["label"] == "Pull request #3")
     assert pull["pr_id"] == "pr" and pull["pull_request"] == 3
     details = next(item for item in items.values() if item["label"] == "Review details of PR #3")
@@ -470,6 +474,29 @@ def test_run_details_and_activity_withhold_excluded_files(seed):
     serialized = json.dumps(items)
     for hidden in ("excluded-narrative", "hidden-group-text", "hidden-candidate", "Confirmed issue"):
         assert hidden not in serialized
+
+
+def test_pull_request_chat_observations_stay_on_its_pull_request(seed):
+    with transaction() as db:
+        db.add(PullRequest(id="other", repository_id=22, number=9, title="Other", author="owner",
+                           url="https://github.com/team/project/pull/9", head_sha="c" * 40, base_sha="b" * 40, head_ref="other"))
+        db.flush()
+        db.add(ReviewRun(id="other-run", pr_id="other", trigger="manual", dedup_key="other-run", base_sha="b" * 40,
+                         head_sha="c" * 40, config={}, status="completed"))
+        db.flush()
+        db.add(Finding(id="other-finding", pr_id="other", fingerprint="other", status="open", path="auth.py",
+                       content="Weak auth check", severity="high", start_line=1, end_line=1, last_seen_run_id="other-run"))
+        db.flush()
+        db.add(Occurrence(run_id="other-run", finding_id="other-finding", snapshot={"path": "auth.py", "content": "Weak auth check"}))
+        db.flush()
+        found = {}
+        for pr_id in (None, "pr"):
+            chat = SimpleNamespace(base_sha=None, pr_id=pr_id, repository_id=22, graph_enabled=False, commit_sha="a" * 40)
+            items, _ = evidence.collect(db, chat, db.get(User, 7), [], "Explain the auth check", kinds={"finding_observations"})
+            found[pr_id] = {item.get("finding_id") for item in items.values()}
+    # The term matches the other pull request's finding, but a pull request chat leaves it out.
+    assert "other-finding" in found[None]
+    assert "other-finding" not in found["pr"]
 
 
 def test_summary_narrative_needs_every_summarized_path_visible(seed):
