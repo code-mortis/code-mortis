@@ -17,7 +17,9 @@ const statusLabels: Record<string, string> = {
 };
 
 // The chat proposes; the person confirms here, and the existing endpoint checks their permission again.
-export function ChatActionCard({ action, repositoryId, enabled }: { action: ChatAction; repositoryId: string; enabled: boolean }) {
+export function ChatActionCard({ action, repositoryId, enabled, chatBranch }: {
+  action: ChatAction; repositoryId: string; enabled: boolean; chatBranch?: string | null;
+}) {
   const [open, setOpen] = useState(false);
   const target = action.resolved;
   const Icon = action.action === "start_review" ? GitPullRequest : action.action === "start_scan" ? ShieldCheck : CircleDot;
@@ -30,6 +32,9 @@ export function ChatActionCard({ action, repositoryId, enabled }: { action: Chat
     <div className="min-w-0 flex-1 space-y-0.5">
       <h4 className="wrap-anywhere text-sm font-medium">{action.title}</h4>
       <p className="wrap-anywhere text-xs leading-relaxed text-muted-foreground">{action.rationale}</p>
+      {/* Scans always cover the default branch, so a branch chat says which branch it is not. */}
+      {action.action === "start_scan" && chatBranch && <p className="wrap-anywhere text-xs font-medium text-muted-foreground">
+        Scans the default branch, not <code>{chatBranch}</code>.</p>}
     </div>
     <Button type="button" size="sm" variant="outline" className="shrink-0 pointer-coarse:min-h-11" disabled={!enabled || !ready}
       onClick={() => setOpen(true)}><Play aria-hidden="true" className="size-3.5" />{label}</Button>

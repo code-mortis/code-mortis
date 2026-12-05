@@ -485,11 +485,12 @@ function answerWithSources(repositoryId: string, repositoryName: string | undefi
   return (turn.answer?.message ?? "") + (lines.length ? "\n\n## Sources\n\n" + lines.join("\n") : "") + "\n";
 }
 
-function Turn({ repositoryId, repositoryName, locationState, turn, progress, interactive, busy, questionLimit, openArtifact, openFinding, openFile, reply, retry, resend, retryable }: {
+function Turn({ repositoryId, repositoryName, locationState, turn, chatBranch, progress, interactive, busy, questionLimit, openArtifact, openFinding, openFile, reply, retry, resend, retryable }: {
   repositoryId: string;
   repositoryName?: string;
   locationState: unknown;
   turn: ChatTurn;
+  chatBranch?: string | null;
   progress?: { phase: keyof typeof chatPhases; text: string };
   interactive: boolean;
   busy: boolean;
@@ -558,7 +559,7 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
         {entries.some(({ artifact }) => artifact.kind !== "diagram" && artifact.kind !== "chart") && <div className="overflow-hidden rounded-lg border [&_button]:rounded-none [&_button]:px-3">
           <ChatArtifactList entries={entries.filter(({ artifact }) => artifact.kind !== "diagram" && artifact.kind !== "chart")} open={openArtifact} />
         </div>}
-        {actions.map((action, index) => <ChatActionCard key={index} action={action} repositoryId={repositoryId} enabled={!busy} />)}
+        {actions.map((action, index) => <ChatActionCard key={index} action={action} repositoryId={repositoryId} enabled={!busy} chatBranch={chatBranch} />)}
         {suggestions.length > 0 && !busy && <div role="group" aria-label="Suggested follow-up questions" className="flex flex-wrap gap-2">
           {suggestions.map((suggestion) => <Button key={suggestion} type="button" size="sm" variant="outline"
             className="h-auto min-h-8 whitespace-normal rounded-full text-left font-normal pointer-coarse:min-h-11"
@@ -1014,7 +1015,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
                 onClick={startOnLatest}>New chat on latest revision</Button>
             </div>}
           {chat.turns.map((turn) => <Turn key={turn.id} repositoryId={repositoryId} repositoryName={repository?.full_name}
-            locationState={repository ? location.state : undefined} turn={turn}
+            locationState={repository ? location.state : undefined} turn={turn} chatBranch={chat.branch}
             progress={turn.id === streamingId ? live?.progress : undefined}
             interactive={turn.id === lastTurn?.id && !activeTurn} retryable={!activeTurn} busy={cannotEdit} questionLimit={questionLimit}
             openArtifact={openArtifact} openFinding={setOpenedFinding} openFile={setOpenedFile} reply={(message, output) => sendMessage(message, output, null, true)}

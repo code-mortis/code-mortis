@@ -1382,3 +1382,16 @@ test("show context citations as plain pills and code-formatted citations as cita
   await expect(reply.getByText("[source-5]")).toHaveCount(0);
   await expect(reply.locator("code", { hasText: "source-3" })).toHaveCount(0);
 });
+
+
+test("a scan proposed in a branch chat says it scans the default branch", async ({ page }) => {
+  const server = await mockRepository(page);
+  const action: Schema["ChatAction"] = { kind: "action", action: "start_scan", title: "Run a security scan", target: null, status: null,
+    rationale: "No completed scan covers the current code.", resolved: {} };
+  server.saved.set(savedId, { ...summary(savedId, "Branch"), branch: "fix/retries",
+    turns: [{ ...turn(prompt, "done"), answer: { ...answer, artifacts: [action] } }] });
+  await page.goto(chatPage + "?chat=" + savedId);
+  const card = page.getByRole("region", { name: "Run a security scan" });
+  await expect(card).toContainText("Scans the default branch, not fix/retries.");
+  await expect(card.getByRole("button", { name: "Run scan" })).toBeEnabled();
+});
