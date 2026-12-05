@@ -4691,7 +4691,7 @@ export interface components {
             /** Current Status */
             current_status?: string | null;
             /** Resolution State */
-            resolution_state?: ("resolved" | "resolving" | "not_resolved") | null;
+            resolution_state?: ("resolved" | "resolving" | "awaiting_review" | "not_resolved") | null;
             /** Resolution Error */
             resolution_error?: string | null;
         };

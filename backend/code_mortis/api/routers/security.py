@@ -171,7 +171,9 @@ def scan_detail(scan_id: str, db: DB, user: USER):
     outcomes = dict(db.execute(select(SecurityOccurrence.outcome, func.count()).join(SecurityFinding).where(
         SecurityOccurrence.scan_id == scan.id, SecurityFinding.repository_id == repo.id)
         .group_by(SecurityOccurrence.outcome)).all())
-    finding_counts = dict(Counter(row["state"] for row in scan_finding_snapshots(db, scan, live=True)))
+    snapshots = scan_finding_snapshots(db, scan, live=True)
+    finding_counts = dict(Counter(row["state"] for row in snapshots))
+    outcomes["fixing"] = sum(row.get("outcome") == "fixing" for row in snapshots)
     events = db.scalars(scan_events(scan.id).order_by(
         SecurityActivity.created_at.desc(), SecurityActivity.id.desc())).all()
     return SecurityScanDetail(repository=repo_out(db, repo), scan=public,
@@ -292,14 +294,21 @@ def scan_finding_snapshots(db, scan, *, live=False):
         for row in db.scalars(select(SecurityOccurrence).join(SecurityFinding).where(
             SecurityOccurrence.scan_id == scan.id, SecurityFinding.repository_id == scan.repository_id))]
     if live and not scan.report and scan.status in {"queued", "running", "blocked"} and not scan.cancel_requested:
-        fixed = [key.removeprefix("verification:") for key, task in scan.progress.get("tasks", {}).items()
+        recorded = {row["finding_id"] for row in snapshots}
+        fixed = [identity for key, task in scan.progress.get("tasks", {}).items()
                  if key.startswith("verification:") and task.get("status") == "completed"
-                 and (task.get("result") or {}).get("verdict") == "fixed"]
-        # Checkpointed model verdicts only; the closing transaction can still record them as not observed.
+                 and (task.get("result") or {}).get("verdict") == "fixed"
+                 and (identity := key.removeprefix("verification:")) not in recorded]
+        # Checkpointed model verdicts keep the recorded state: closing can still record them as not observed.
+        # shortcut: checkpoints carry no finding_version, so a rotation acknowledged mid-scan still shows as fixing
+        # until closing rejects it; store the version in the checkpoint if that matters.
         for finding in db.scalars(select(SecurityFinding).where(
-                SecurityFinding.repository_id == scan.repository_id, SecurityFinding.id.in_(fixed))):
-            snapshots.append({**repository_security.finding_snapshot(finding), "finding_id": finding.id, "outcome": "fixing",
-                              "state": "resolved" if finding.state in {"open", "accepted_risk"} else finding.state})
+                SecurityFinding.repository_id == scan.repository_id, SecurityFinding.id.in_(fixed),
+                SecurityFinding.state.in_(["open", "accepted_risk", "resolved"]))):
+            # Closing verifies unresolved findings and resolved ones whose issue close is still pending.
+            if finding.state == "resolved" and finding.issue.get("desired_state") != "closed":
+                continue
+            snapshots.append({**repository_security.finding_snapshot(finding), "finding_id": finding.id, "outcome": "fixing"})
     return [{**row, "state": row.get("state") if row.get("state") in {"open", "resolved", "false_positive", "accepted_risk"} else "unknown"}
             for row in snapshots]
 

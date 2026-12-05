@@ -3324,8 +3324,8 @@ test("a running review lists found candidates and verified fixes with their GitH
       status: "found", result: null, finding_id: null, is_new: false, error: null, assessment_only: false, retryable: false }],
     assessment: { candidates: 1, pending: 0, incomplete: 0, withheld_candidates: 0, rejected_candidates: 0,
       new_findings: 0, repeated_observations: 0, failed: 0, skipped: 0, published_comments: 0 },
-    resolved: [fixed("done", "Resolved on GitHub."), fixed("waiting", "Waiting for GitHub."), fixed("skipped", "Seen again.")],
-    resolvedStates: { done: { resolution_state: "resolved" }, waiting: { resolution_state: "resolving" },
+    resolved: [fixed("done", "Resolved on GitHub."), fixed("waiting", "Waiting for GitHub."), fixed("awaiting", "Waiting for the review."), fixed("skipped", "Seen again.")],
+    resolvedStates: { done: { resolution_state: "resolved" }, waiting: { resolution_state: "resolving" }, awaiting: { resolution_state: "awaiting_review" },
       skipped: { resolution_state: "not_resolved", resolution_error: "Assessment observed it again." } },
   });
   await page.goto("/runs/run?tab=assessment");
@@ -3335,10 +3335,11 @@ test("a running review lists found candidates and verified fixes with their GitH
   await expect(card).toContainText("Found while the review runs.");
   await expect(card).toContainText("Found · awaiting assessment");
   await expect(candidates.getByRole("button", { name: /Found while the review runs/ })).toHaveCount(0);
-  await page.getByRole("tab", { name: "Resolved 3", exact: true }).click();
+  await page.getByRole("tab", { name: "Resolved 4", exact: true }).click();
   const fixes = page.getByRole("region", { name: "Findings resolved by this run", exact: true });
   await expect(fixes.getByRole("button", { name: /Resolved on GitHub\..*Resolved/ })).toBeVisible();
   await expect(fixes.getByRole("button", { name: /Waiting for GitHub\..*Fixed · resolving on GitHub/ })).toBeVisible();
+  await expect(fixes.getByRole("button", { name: /Waiting for the review\..*Fixed · awaiting review end/ })).toBeVisible();
   await expect(fixes.getByRole("button", { name: /Seen again\..*Fixed · not resolved on GitHub.*Assessment observed it again\./ })).toBeVisible();
   await noOverflow(page);
   expect(requests).toEqual([]);

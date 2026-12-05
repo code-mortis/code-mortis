@@ -738,6 +738,7 @@ function RunFindings({ runId, state, running, revision, tick, searchInput, onOpe
 const resolutionStates = {
   resolved: { value: "resolved", label: "Resolved" },
   resolving: { value: "queued", label: "Fixed · resolving on GitHub" },
+  awaiting_review: { value: "queued", label: "Fixed · awaiting review end" },
   not_resolved: { value: "partial", label: "Fixed · not resolved on GitHub" },
 };
 
@@ -1132,7 +1133,7 @@ function RunWorkspace({ detail, user, error, tick }: { detail: Schema["RunDetail
         <RunFindings runId={run.id} state="open" running={active(run.status)} revision={findings_revision} tick={tick} searchInput={searchInput} onOpen={(item, trigger) => { findingTrigger.current = trigger; setFindingSeed({ item, tab }); showSheet("finding", item.finding_id); }} />
       </TabsContent>
       <TabsContent value="resolved" className="min-w-0">
-        <p className="mb-4 text-xs leading-relaxed text-muted-foreground">Findings this run verified as fixed. Each one shows whether GitHub resolution is done, in progress, or did not happen. Later status changes do not change this list.</p>
+        <p className="mb-4 text-xs leading-relaxed text-muted-foreground">Findings this run verified as fixed. Each one shows whether GitHub resolution is done, in progress, waiting for the review to end, or did not happen. Later status changes do not change this list.</p>
         <RunFindings runId={run.id} state="resolved" running={active(run.status)} revision={findings_revision} tick={tick} searchInput={searchInput} onOpen={(item, trigger) => { findingTrigger.current = trigger; setFindingSeed({ item, tab }); showSheet("finding", item.finding_id); }} />
       </TabsContent>
       <TabsContent value="coverage" className="min-w-0">

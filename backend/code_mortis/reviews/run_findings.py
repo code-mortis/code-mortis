@@ -1,9 +1,10 @@
-from sqlalchemy import String, case, cast, func, literal, null, or_, select
+from sqlalchemy import String, case, cast, func, literal, null, or_, select, true
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm import Session, aliased
 
 from code_mortis.core.ordering import list_order
 from code_mortis.models import Finding, FindingVerification, Occurrence, ReviewCandidate, ReviewRun
+from code_mortis.reviews import pipeline
 from code_mortis.schemas.common import OccurrenceOut, RunFindingFilters, RunFindingPage
 
 NOT_RESOLVED = ["skipped", "failed", "superseded", "reverted"]
@@ -16,14 +17,15 @@ def scope(run: ReviewRun, status: str):
         waiting = ["pending", "applying", *NOT_RESOLVED]
         if run.status in {"queued", "running", "blocked"} and not run.cancel_requested:
             waiting.append("not_applicable")  # Pipeline runs request resolution only at finalize.
-        seen = aliased(Occurrence)
-        observed_again = select(seen.id).where(seen.finding_id == FindingVerification.finding_id, seen.run_id == run.id).exists()
+        # Same predicate as verification.apply_resolution: a pipeline fix observed at this head never resolves.
+        seen, seen_run = aliased(Occurrence), aliased(ReviewRun)
+        observed = (Finding.last_seen_run_id == run.id) | select(seen.id).join(seen_run, seen_run.id == seen.run_id).where(
+            seen.finding_id == Finding.id, seen_run.head_sha == run.head_sha).exists()
         return query.join(FindingVerification, FindingVerification.occurrence_id == Occurrence.id).where(
             FindingVerification.run_id == run.id, or_(
                 FindingVerification.resolution == "resolved",
-                # A fix this run observed again is open here and will never resolve on GitHub.
                 (FindingVerification.verdict == "fixed") & (FindingVerification.status == "completed")
-                & FindingVerification.resolution.in_(waiting) & ~observed_again,
+                & FindingVerification.resolution.in_(waiting) & (~observed if pipeline.enabled(run) else true()),
             ),
         )
     return query.where(Occurrence.run_id == run.id)
@@ -33,7 +35,9 @@ def resolution_columns(status: str):
     if status != "resolved":
         return null(), null()
     state = case((FindingVerification.resolution == "resolved", "resolved"),
-                 (FindingVerification.resolution.in_(NOT_RESOLVED), "not_resolved"), else_="resolving")
+                 (FindingVerification.resolution.in_(NOT_RESOLVED), "not_resolved"),
+                 # Pipeline runs decide GitHub resolution only at finalize, so nothing is requested yet.
+                 (FindingVerification.resolution == "not_applicable", "awaiting_review"), else_="resolving")
     return state, FindingVerification.error
 
 

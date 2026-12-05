@@ -13,15 +13,17 @@ def found(db: Session, run: ReviewRun) -> list[CandidateOut]:
     if (not plan_id or not claim or run.progress.get("analysis_saved") or run.cancel_requested
             or run.status not in {"queued", "running", "blocked"} or not assessment.enabled(run)):
         return []
-    rows = db.execute(select(AnalysisTask.id, AnalysisTask.result).join(AnalysisPlan).where(
+    # Load only the comments, not whole task results, because active runs poll this.
+    rows = db.execute(select(AnalysisTask.id, AnalysisTask.result["comments"]).join(AnalysisPlan).where(
         # A resumed run keeps the old plan ID until its new job saves a plan; show only the current job's plan.
         AnalysisPlan.id == plan_id, AnalysisPlan.run_id == run.id, AnalysisPlan.job_id == claim.rpartition(":")[0],
         AnalysisTask.stage == "analysis", AnalysisTask.status == "completed",
+        AnalysisTask.result["kind"].as_string() == "final",
     ).order_by(AnalysisTask.id))
     items = [CandidateOut(id=f"found:{task_id}:{index}", snapshot=comment, status="found", result=None,
                           finding_id=None, is_new=False, error=None)
-             for task_id, result in rows if isinstance(result, dict) and result.get("kind") == "final"
-             for index, comment in enumerate(result.get("comments") or []) if isinstance(comment, dict)]
+             for task_id, comments in rows if isinstance(comments, list)
+             for index, comment in enumerate(comments) if isinstance(comment, dict)]
     # shortcut: path order, not plan order; the saved candidates take plan positions after analysis.
     return sorted(items, key=lambda item: (str(item.snapshot.get("path", "")), item.snapshot.get("start_line") or 0))
 

@@ -469,10 +469,10 @@ function Findings({ repositoryId, scanId, state }: { repositoryId: number; scanI
     setParams(next, { replace: key === "search" });
   }
   const description = scanId && {
-    open: "Findings open when this scan was recorded. Later status changes do not change this list.",
+    open: "Findings open when this scan was recorded. While the scan runs, verified fixes stay here until the scan closes and confirms them. Later status changes do not change this list.",
     accepted_risk: "Findings recorded as accepted risks in this scan.",
     false_positive: "Findings recorded as false positives in this scan.",
-    resolved: "Findings recorded as resolved in this scan. While the scan runs, verified fixes also show here until the scan closes and confirms them. Later status changes do not change this list.",
+    resolved: "Findings recorded as resolved in this scan. Later status changes do not change this list.",
   }[state];
   return <div className={scanId ? "pt-4" : "pt-2"}>
     {description && <p className="mb-4 text-xs leading-relaxed text-muted-foreground">{description}</p>}

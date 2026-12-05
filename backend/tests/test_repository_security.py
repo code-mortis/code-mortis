@@ -1153,26 +1153,38 @@ def test_security_assessments_support_legacy_checkpoints_and_do_not_renumber_dur
 def test_scan_findings_list_checkpointed_fixes_until_the_scan_closes(seed, security_github, client):
     with transaction() as db:
         scan = saved_scan(db, seed)
-        fixed, uncertain, accepted = (saved_finding(db, seed, scan) for _ in range(3))
-        accepted.state = "accepted_risk"
+        fixed, uncertain, accepted, observed, dismissed, closing, closed = (saved_finding(db, seed, scan) for _ in range(7))
+        accepted.state, dismissed.state, closing.state, closed.state = "accepted_risk", "false_positive", "resolved", "resolved"
+        closing.issue = {"number": 4, "desired_state": "closed"}
+        # A requeued scan can keep a fixed checkpoint for a finding its rerun observed again.
+        db.add(SecurityOccurrence(scan_id=scan.id, finding_id=observed.id, outcome="present",
+                                  snapshot=security.finding_snapshot(observed)))
         scan.progress = {"tasks": {
-            f"verification:{fixed.id}": {"status": "completed", "result": {"verdict": "fixed", "explanation": "Removed"}},
-            f"verification:{accepted.id}": {"status": "completed", "result": {"verdict": "fixed", "explanation": "Removed"}},
+            **{f"verification:{row.id}": {"status": "completed", "result": {"verdict": "fixed", "explanation": "Removed"}}
+               for row in (fixed, accepted, observed, dismissed, closing, closed)},
             f"verification:{uncertain.id}": {"status": "completed", "result": {"verdict": "uncertain", "explanation": "?"}},
         }, "tokens": 0}
         identity, ids = scan.id, {fixed.id, accepted.id}
     endpoint = f"/api/v1/security/scans/{identity}/findings"
-    page = client.get(endpoint, params={"state": "resolved"}).json()
-    assert {row["id"] for row in page["items"]} == ids
-    assert {row["scan_result"] for row in page["items"]} == {"fixing"} and page["result_counts"] == {"fixing": 2}
-    assert client.get(endpoint, params={"outcome": "fixing"}).json()["total"] == 2
+    page = client.get(endpoint).json()
+    assert sorted(row["id"] for row in page["items"]) == sorted([fixed.id, accepted.id, observed.id, closing.id])
+    assert page["result_counts"] == {"fixing": 3, "new": 1}
+    # Fixes keep the recorded state until closing resolves them.
+    fixing = client.get(endpoint, params={"outcome": "fixing"}).json()["items"]
+    assert {(row["id"], row["state"], row["scan_result"]) for row in fixing} == {
+        (fixed.id, "open", "fixing"), (accepted.id, "accepted_risk", "fixing"), (closing.id, "resolved", "fixing")}
+    assert [row["id"] for row in client.get(endpoint, params={"state": "resolved"}).json()["items"]] == [closing.id]
     assert client.get(endpoint, params={"resolved": "true"}).json()["total"] == 0
-    assert client.get(f"/api/v1/security/scans/{identity}").json()["finding_state_counts"] == {"resolved": 2}
-    assert client.get(f"/api/v1/security/scans/{identity}/report/findings").json()["total"] == 0
+    assert {row["id"] for row in client.get(endpoint, params={"resolved": "false", "outcome": "fixing"}).json()["items"]} == ids | {closing.id}
+    detail = client.get(f"/api/v1/security/scans/{identity}").json()
+    assert detail["finding_state_counts"] == {"open": 2, "accepted_risk": 1, "resolved": 1}
+    assert detail["finding_count"] == 4 and detail["resolved_count"] == 0
+    # Reports list saved occurrences only, never the live overlay.
+    assert [row["id"] for row in client.get(f"/api/v1/security/scans/{identity}/report/findings").json()["items"]] == [observed.id]
     with transaction() as db:
         assert db.get(SecurityFinding, fixed.id).state == "open"
         db.get(SecurityScan, identity).cancel_requested = True
-    assert client.get(endpoint).json()["total"] == 0
+    assert [row["id"] for row in client.get(endpoint).json()["items"]] == [observed.id]
     with transaction() as db:
         scan = db.get(SecurityScan, identity)
         scan.cancel_requested, scan.status, scan.report = False, "partial", {"findings": []}

@@ -664,12 +664,12 @@ test("saved scan exposes findings, resolved, coverage and report downloads", asy
 test("a running scan lists found candidates and fixes that wait for the scan to close", async ({ page }) => {
   const { state, writes } = await mockSecurityAssessments(page);
   state.rows = [securityAssessment("found:a1b2:0", { status: "queued", progress_phase: "found", outcome: "pending", result: null, tokens: null })];
-  const rows = [{ ...finding, id: "fixing", result: "fixing", scan_result: "fixing", state: "resolved", title: "Removed lookup" }];
+  const rows = [{ ...finding, id: "fixing", result: "fixing", scan_result: "fixing", state: "open", title: "Removed lookup" }];
   await page.route("**/api/v1/security/scans/scan/findings?**", (route) => {
     const params = new URL(route.request().url()).searchParams;
     const filtered = rows.filter((row) => row.state === params.get("state"));
     return route.fulfill({ json: { items: filtered, total: filtered.length, registered_total: rows.length, page: 1, page_size: 10,
-      state_counts: { resolved: 1 }, result_counts: { fixing: 1 } } });
+      state_counts: { open: 1 }, result_counts: { fixing: 1 } } });
   });
   await page.goto("/security/scans/scan?tab=assessment");
   const list = page.getByRole("region", { name: "Security assessments", exact: true });
@@ -677,8 +677,8 @@ test("a running scan lists found candidates and fixes that wait for the scan to 
   await expect(card).toContainText("Security candidate found:a1b2:0");
   await expect(card).toContainText("Found · awaiting assessment");
   await expect(list.getByRole("button", { name: /Security candidate found/ })).toHaveCount(0);
-  await page.goto("/security/scans/scan?tab=resolved");
-  await expect(page.getByText("While the scan runs, verified fixes also show here until the scan closes and confirms them.", { exact: false })).toBeVisible();
+  await page.goto("/security/scans/scan?tab=findings");
+  await expect(page.getByText("While the scan runs, verified fixes stay here until the scan closes and confirms them.", { exact: false })).toBeVisible();
   await expect(page.getByRole("button", { name: /Removed lookup.*Fixed · awaiting scan close/ })).toBeVisible();
   expect(writes).toEqual([]);
 });

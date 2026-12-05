@@ -284,11 +284,14 @@ def test_run_resolved_tab_lists_verified_fixes_with_github_resolution_state(seed
     cases = {"resolved": ("completed", "fixed", "resolved"), "pending": ("completed", "fixed", "pending"),
              "applying": ("completed", "fixed", "applying"), "waiting": ("completed", "fixed", "not_applicable"),
              "skipped": ("completed", "fixed", "skipped"), "still": ("completed", "still_present", "not_applicable"),
-             "queued": ("queued", None, "not_applicable"), "seen": ("completed", "fixed", "not_applicable")}
+             "queued": ("queued", None, "not_applicable"), "seen": ("completed", "fixed", "not_applicable"),
+             "sibling": ("completed", "fixed", "skipped")}
     with transaction() as db:
         pr = db.get(PullRequest, "pr")
-        original = run(db, pr, "completed", "original")
+        original = run(db, pr, "completed", "original", head_sha="f" * 40)
         current = run(db, pr, "running", "current")
+        current.config = {"pipeline_version": 2}
+        sibling = run(db, pr, "completed", "sibling")
         for name, (status, verdict, resolution) in cases.items():
             db.add(Finding(id=name, pr_id=pr.id, fingerprint=name, status="open", path=f"{name}.py", content=name,
                            severity="high", category="bug", start_line=1, end_line=1, last_seen_run_id=original.id))
@@ -299,10 +302,12 @@ def test_run_resolved_tab_lists_verified_fixes_with_github_resolution_state(seed
                 head_sha=current.head_sha, finding_version=0, status=status, verdict=verdict, resolution=resolution,
                 error="Assessment observed it again." if name == "skipped" else None))
         db.add(Occurrence(id="occ-seen-again", run_id=current.id, finding_id="seen", snapshot={"path": "seen.py"}))
+        # Finalize skips a fix that any run at this head observed, so it is not listed as fixed.
+        db.add(Occurrence(id="occ-sibling-again", run_id=sibling.id, finding_id="sibling", snapshot={"path": "sibling.py"}))
     path = "/api/v1/runs/current/findings"
     page = client.get(path, params={"status": "resolved"}).json()
     assert {item["finding_id"]: item["resolution_state"] for item in page["items"]} == {
-        "resolved": "resolved", "pending": "resolving", "applying": "resolving", "waiting": "resolving", "skipped": "not_resolved"}
+        "resolved": "resolved", "pending": "resolving", "applying": "resolving", "waiting": "awaiting_review", "skipped": "not_resolved"}
     assert {item["finding_id"]: item["resolution_error"] for item in page["items"] if item["resolution_error"]} == {
         "skipped": "Assessment observed it again."}
     detail = client.get(path + "/skipped", params={"status": "resolved"}).json()
@@ -310,6 +315,7 @@ def test_run_resolved_tab_lists_verified_fixes_with_github_resolution_state(seed
     assert client.get(path + "/still", params={"status": "resolved"}).status_code == 404
     assert client.get(path + "/seen", params={"status": "resolved"}).status_code == 404
     assert client.get(path + "/seen").status_code == 200
+    assert client.get(path + "/sibling", params={"status": "resolved"}).status_code == 404
     before = client.get("/api/v1/runs/current").json()
     assert before["finding_state_counts"]["resolved"] == 5
     with transaction() as db:
