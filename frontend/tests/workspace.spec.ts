@@ -4,6 +4,13 @@ import type { Run, Schema } from "../src/api";
 import { contrast, themes } from "../src/lib/appearance";
 import { findingSeverities } from "../src/lib/review-filters";
 
+// Icon buttons label themselves with a tooltip; focus opens it without a pointer.
+async function tooltip(target: Locator) {
+  await target.blur();
+  await target.focus();
+  return target.page().getByRole("tooltip");
+}
+
 const at = "2026-10-05T13:20:00Z";
 
 const installation: Schema["InstallationOut"] = {
@@ -1885,6 +1892,7 @@ test("review stage animation follows execution, visibility and reduced motion", 
   await expect(card).toHaveAttribute("data-status", "waiting");
   expect((await animation()).name).toBe("none");
   state.status = "completed";
+  state.publication = "published";
   state.stages = { ocr: { status: "completed", tokens: 100 } };
   await page.reload();
   await expect(card).toHaveAttribute("data-status", "completed");
@@ -1948,6 +1956,7 @@ test("review stage title follows parallel work and summary publication without c
   await check("Assessment · Summary sync failed");
   overview.summary_error = null;
   state.status = "partial";
+  state.publication = "published";
   await page.reload();
   await check("Assessment");
   state.stages!.assessment!.status = "completed";
@@ -2023,6 +2032,7 @@ test("review stage card keeps a fixed layout through every stage and terminal st
   ];
   for (const [status, stage, title, count] of steps) {
     state.status = status;
+    state.publication = ["completed", "partial", "skipped"].includes(status) ? "published" : "pending";
     state.progress = status === "queued" ? {} : { selected: 8, completed: 3, verification: { selected: 3, completed: 1 } };
     state.stages = Object.fromEntries(["ocr", "assessment", "verification", "summary"].map((key) => [key,
       { status: key === stage ? "running" : stage === "waiting" && key === "summary" ? "waiting" : "completed", tokens: 0 }]));
@@ -2042,6 +2052,14 @@ test("review stage card keeps a fixed layout through every stage and terminal st
       await page.screenshot({ path: `/private/tmp/review-stage-card-${status}-${info.project.name}.png` });
     }
   }
+  // Finished stages still read as running while the comments are sent to GitHub.
+  state.status = "completed";
+  state.publication = "publishing";
+  await page.goto("/runs/run");
+  const publishing = page.getByRole("region", { name: "Review stages", exact: true });
+  await expect(publishing.getByRole("button", { name: "Review stage details", exact: true })).toContainText("Publishing to GitHub");
+  await expect(publishing).toHaveAttribute("data-status", "running");
+  await expect(publishing.getByLabel("Review progress count", { exact: true })).toHaveText("3 / 8 files");
   state.status = "running";
   state.stages = {};
   state.report = null;
@@ -2300,16 +2318,13 @@ test("stage copy buttons identify and copy their own diagnostics", async ({ page
     const raw = page.getByRole("region", { name: `${name} technical details`, exact: true, includeHidden: true });
     await details.locator("details", { has: raw }).locator("summary").click();
     const copy = details.getByRole("button", { name: `Copy ${name} details`, exact: true });
-    await expect(copy).toHaveAttribute("title", `Copy ${name} details`);
     await copy.focus();
     await page.keyboard.press("Enter");
     const copying = details.getByRole("button", { name: `Copying ${name} details`, exact: true });
     await expect(copying).toBeDisabled();
-    await expect(copying).toHaveAttribute("title", `Copying ${name} details`);
     await page.evaluate(() => (window as Window & { finishCopy?: () => void }).finishCopy!());
     await expect(page.locator("body")).toHaveAttribute("data-copied-stage", transcript);
     await expect(copy).toBeEnabled();
-    await expect(copy).toHaveAttribute("title", `Copy ${name} details`);
   }
   await noOverflow(page);
   await page.screenshot({ path: `/private/tmp/pr26-stage-copy-labels-${info.project.name}.png` });
@@ -2341,7 +2356,6 @@ test(`${name} stage failure keeps only collapsed technical details`, async ({ pa
   await expect(raw).toBeVisible();
   expect(await raw.textContent()).toBe(error);
   const copy = details.getByRole("button", { name: `Copy ${name} details`, exact: true });
-  await expect(copy).toHaveAttribute("title", `Copy ${name} details`);
   if (info.project.name === "desktop") {
     await page.mouse.move(0, 0);
     await expect(copy).toHaveCSS("opacity", "0");
@@ -7264,7 +7278,7 @@ for (const webhook of [undefined, "https://hooks.example.com/a-long-webhook-chan
     await app.getByRole("button", { name: "Copy webhook endpoint", exact: true }).click();
     await expect(page.locator("body")).toHaveAttribute("data-copied-endpoint", webhook ?? "https://reviews.example.com/api/v1/webhooks/github");
     await expect(app.getByRole("status")).toHaveText("Webhook endpoint copied.");
-    await expect(app.getByRole("button", { name: "Copy webhook endpoint", exact: true })).toHaveAttribute("title", "Copied");
+    await expect(await tooltip(app.getByRole("button", { name: "Copy webhook endpoint", exact: true }))).toHaveText("Copied");
     expect((await card.boundingBox())!.height).toBe(height);
     await noOverflow(page);
     if (webhook) await page.screenshot({ path: `../.impeccable/review/github-app-icons-${info.project.name}.png`, fullPage: true });
@@ -8983,7 +8997,7 @@ test("pull detail keeps independent findings and resolved backend filters, order
   await expect(rows(resolved)).toHaveCount(10);
   await expect(rows(resolved).first()).toContainText(/high/i);
   await expect(resolved.getByRole("status")).toHaveText("Page 1 of 3 · 21 total");
-  await expect(panel.getByRole("button", { name: "Sort ascending", exact: true })).toHaveAttribute("title", "Highest first");
+  await expect(await tooltip(panel.getByRole("button", { name: "Sort ascending", exact: true }))).toHaveText("Highest first");
   await expect(panel.getByRole("button", { name: /^Edit Status:/ })).toHaveCount(0);
   await resolved.getByRole("button", { name: "Next resolved findings", exact: true }).click();
   await expect(resolved.getByRole("status")).toHaveText("Page 2 of 3 · 21 total");
@@ -10332,10 +10346,10 @@ test("repository custom rules use shared filters and sort the display order", as
   await expect(names).toHaveText(["Zulu", "Alpha", "Beta"]);
   const sortDescending = panel.getByRole("button", { name: "Sort descending" });
   const sortAscending = panel.getByRole("button", { name: "Sort ascending" });
-  await expect(sortDescending).toHaveAttribute("title", "Oldest first");
+  await expect(await tooltip(sortDescending)).toHaveText("Oldest first");
   await sortDescending.click();
   await expect(names).toHaveText(["Beta", "Alpha", "Zulu"]);
-  await expect(sortAscending).toHaveAttribute("title", "Newest first");
+  await expect(await tooltip(sortAscending)).toHaveText("Newest first");
   await sortAscending.click();
   await panel.getByRole("button", { name: "Sort by Created" }).click();
   await page.getByRole("menuitemradio", { name: "Name", exact: true }).click();
@@ -10413,10 +10427,10 @@ test("repository custom rules sort by Updated and act on the saved row order", a
   await page.getByRole("menuitemradio", { name: "Updated", exact: true }).click();
   await expect(names).toHaveText(["Newest first", longName, "Oldest", "Undated first", "Undated second"]);
   const sortAscending = panel.getByRole("button", { name: "Sort ascending" });
-  await expect(sortAscending).toHaveAttribute("title", "Newest first");
+  await expect(await tooltip(sortAscending)).toHaveText("Newest first");
   await sortAscending.click();
   const sortDescending = panel.getByRole("button", { name: "Sort descending" });
-  await expect(sortDescending).toHaveAttribute("title", "Oldest first");
+  await expect(await tooltip(sortDescending)).toHaveText("Oldest first");
   await expect(names).toHaveText(["Oldest", "Newest first", longName, "Undated first", "Undated second"]);
 
   await panel.getByRole("button", { name: "Actions for Undated first", exact: true }).click();

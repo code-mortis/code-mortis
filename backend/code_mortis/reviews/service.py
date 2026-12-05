@@ -824,7 +824,7 @@ def publication_plan(db: Session, run: ReviewRun) -> list[dict]:
                 "Requires an enabled Code Mortis member with repository write access. "
                 "Choose a shared API connection. Other review limits still apply.\n\n"
                 f"[View run details]({settings().public_url}/runs/{run.id})\n\n"
-                + marker("run", f"{run.id}:0")
+                + pr_summary.FOOTER + "\n\n" + marker("run", f"{run.id}:0")
             ),
         }]
     if assessment.enabled(run):
@@ -857,7 +857,7 @@ def publication_plan(db: Session, run: ReviewRun) -> list[dict]:
         summary += "\n\nSome review items did not complete. This is not a clean review of the entire PR."
     if unanchored:
         summary += "\n\nFindings without a valid inline location:\n" + "\n".join(unanchored)
-    summary = summary[:59000]
+    summary = summary[:59000 - len(pr_summary.FOOTER) - 2] + "\n\n" + pr_summary.FOOTER
     batches = [comments[index : index + 30] for index in range(0, len(comments), 30)] or [[]]
     return [
         {
@@ -894,6 +894,9 @@ def assessed_publication_plan(db, run, *, append=False):
             body = ""
         if unanchored:
             body += "\n\nFindings without a valid inline location:\n" + "\n\n".join(unanchored)
+        if body.strip() and not pr_summary.ready_to_sync(run):
+            # The PR overview carries the footer when it replaces this summary.
+            body += "\n\n" + pr_summary.FOOTER
         index = len(batches)
         batches.append({"commit_id": run.head_sha, "event": "COMMENT", "comments": list(comments),
                         "body": body + "\n\n" + marker("run", f"{run.id}:{index}")})

@@ -1,6 +1,13 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
 import type { Schema } from "../src/api";
+
+// Icon buttons label themselves with a tooltip; focus opens it without a pointer.
+async function tooltip(target: Locator) {
+  await target.blur();
+  await target.focus();
+  return target.page().getByRole("tooltip");
+}
 
 type Pull = Schema["InboxPullOut"];
 const at = "2026-10-08T12:00:00Z";
@@ -514,7 +521,7 @@ test("ordering survives sharing, history and details and resets loaded pages", a
   await expect(active.getByRole("link").nth(2)).toContainText("Persist request filters");
   await page.reload();
   await expect(page.getByRole("button", { name: "Sort by Title", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Sort ascending", exact: true })).toHaveAttribute("title", "Z to A");
+  await expect(await tooltip(page.getByRole("button", { name: "Sort ascending", exact: true }))).toHaveText("Z to A");
   await active.getByRole("link").first().click();
   await page.getByRole("navigation", { name: "Breadcrumb", exact: true }).getByRole("link", { name: "Inbox", exact: true, disabled: false }).click();
   await expect(page).toHaveURL(/\?state=open&ordering=-title$/);
@@ -538,7 +545,7 @@ test("ordering survives sharing, history and details and resets loaded pages", a
   await expect(page).toHaveURL(/\?state=open&ordering=created_at$/);
   await page.goto("/");
   await expect(page).toHaveURL(/\?state=open$/);
-  await expect(page.getByRole("button", { name: "Sort ascending", exact: true })).toHaveAttribute("title", "Newest first");
+  await expect(await tooltip(page.getByRole("button", { name: "Sort ascending", exact: true }))).toHaveText("Newest first");
   await noOverflow(page);
 });
 

@@ -42,6 +42,7 @@ import { RepositoryDirectory, LegacyAnalytics } from "./components/repository-di
 import { WorkspaceNavigationProvider, useWorkspaceNavigation } from "./hooks/use-workspace-navigation";
 import { SidebarProvider } from "./components/ui/sidebar";
 import { Toaster } from "./components/ui/sonner";
+import { TooltipProvider } from "./components/ui/tooltip";
 import { SettingsPage } from "./settings";
 import { McpAuthorizePage, McpApprovalPage } from "./mcp";
 import { applyAppearance, readAppearance, type ColorMode, type ThemeId } from "./lib/appearance";
@@ -329,7 +330,7 @@ function App() {
       <div className="flex min-w-0 flex-1">
       <AppSidebar admin={session.data.role === "admin"} />
       <div className="min-w-0 flex-1">
-        <main id="main-content" tabIndex={-1} className="min-w-0 px-5 py-6 sm:px-8 lg:py-8 has-[[data-slot=breadcrumb]]:pt-4">
+        <main id="main-content" tabIndex={-1} className="@container/main min-w-0 px-5 py-6 sm:px-8 lg:py-8 has-[[data-slot=breadcrumb]]:pt-4">
           <div className={`mx-auto ${matchPath("/repositories/:repositoryId/overview", route.pathname) ? "max-w-4xl" : "max-w-6xl"}`}>
             <NavigationError />
             <AppBreadcrumb admin={session.data.role === "admin"} />
@@ -437,7 +438,9 @@ createRoot(document.getElementById("root")!, {
     <ErrorBoundary>
       <QueryClientProvider client={cache}>
         <WorkspaceProgressProvider>
-          <RouterProvider router={router} />
+          <TooltipProvider>
+            <RouterProvider router={router} />
+          </TooltipProvider>
         </WorkspaceProgressProvider>
       </QueryClientProvider>
     </ErrorBoundary>

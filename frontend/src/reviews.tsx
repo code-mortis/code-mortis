@@ -37,7 +37,7 @@ import {
   GitBranch,
   GitCommitHorizontal,
   GitPullRequest,
-  MessageSquare,
+  Sparkles,
 } from "lucide-react";
 import {
   ApiError,
@@ -428,15 +428,14 @@ export function PullDetail({ admin }: { admin: boolean }) {
         </span>
         {pr.draft && <><span aria-hidden="true">·</span><span>Draft</span></>}
       </p>
-      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-3">
-        <div className="flex min-w-0 flex-1 basis-64 flex-wrap items-center gap-x-3 gap-y-1.5">
-          <h1 ref={heading} tabIndex={-1} className="min-w-0 text-2xl font-semibold tracking-tight text-balance wrap-anywhere outline-none sm:text-3xl"><span className="sr-only">#{pr.number} </span>{pr.title}</h1>
-          <Status value={pr.state} />
-        </div>
+      <h1 ref={heading} tabIndex={-1} className="mt-2 min-w-0 text-2xl font-semibold tracking-tight text-balance wrap-anywhere outline-none sm:text-3xl"><span className="sr-only">#{pr.number} </span>{pr.title}</h1>
+      {/* The state badge and the actions share one row, so the actions line up with the badge. */}
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+        <Status value={pr.state} />
         <PageActions>
           {repository.chat_settings?.enabled !== false && !pr.ignored && <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
             <Link to={{ pathname: `/repositories/${repository.id}/chat`, search: "?" + new URLSearchParams({ pr: pr.id }) }}
-              state={{ inbox: inboxReturn, repository: repositoryReturn }}><MessageSquare aria-hidden="true" />Ask about this PR</Link>
+              state={{ inbox: inboxReturn, repository: repositoryReturn }}><Sparkles aria-hidden="true" />Ask about this PR</Link>
           </Button>}
           <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
             <a href={pr.url} target="_blank" rel="noreferrer"><ExternalLinkIcon aria-hidden="true" />View on GitHub</a>
@@ -449,13 +448,12 @@ export function PullDetail({ admin }: { admin: boolean }) {
             }}><Play aria-hidden="true" className="size-3.5 fill-current" />Run review</Button>}
         </PageActions>
       </div>
-      <section aria-label="Latest review" className="mt-4 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-muted-foreground">
-        <span className="inline-flex items-center gap-1.5">
-          <History aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
-          <h2 className="font-medium text-foreground/80">{latest ? "Latest review" : "No reviews yet"}</h2>
-        </span>
-        {latest ? <>
-          <Status value={latest.status} />
+      {/* The same stage card as a review run, so both headers read alike. */}
+      {latest ? <RunStages run={latest} assessmentStatus={latest.stages?.assessment?.status ?? "pending"}
+        summaryStage={latest.summary?.status === "not_applicable" ? undefined
+          : latest.config.pipeline_version === 2 ? latest.stages?.summary ?? latest.summary : latest.summary ?? latest.stages?.summary}
+        statistics={<section aria-label="Latest review" className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+          <span className="inline-flex items-center gap-1.5 font-medium text-foreground/80"><History aria-hidden="true" className="size-3.5 shrink-0 text-primary" />Latest review</span>
           <time dateTime={latest.created_at}>{date(latest.created_at)}</time>
           <span aria-hidden="true">·</span>
           <span className="inline-flex items-center gap-1.5">
@@ -464,8 +462,14 @@ export function PullDetail({ admin }: { admin: boolean }) {
           </span>
           <Link className={inlineLink}
             to={`/runs/${latest.id}`} state={{ inbox: inboxReturn, repository: repositoryReturn }}>Inspect review<ChevronRight aria-hidden="true" className="size-3.5" /></Link>
-        </> : <span>A review records findings and coverage for this commit.</span>}
-      </section>
+        </section>}>{null}</RunStages>
+        : <section aria-label="Latest review" className="mt-4 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5">
+            <History aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
+            <h2 className="font-medium text-foreground/80">No reviews yet</h2>
+          </span>
+          <span>A review records findings and coverage for this commit.</span>
+        </section>}
       {reviewUnavailable && <p id="review-unavailable" className="mt-2 text-xs text-muted-foreground">{reviewUnavailable}</p>}
     </header>
     <ErrorNotice error={action.error || query.error} />

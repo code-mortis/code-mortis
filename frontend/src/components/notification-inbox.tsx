@@ -119,7 +119,7 @@ export function NotificationInbox({ userId }: { userId: number }) {
       <span className="flex h-14 items-center">
         <PopoverTrigger asChild>
           <Button variant="ghost" size="icon" className="w-auto min-w-9 gap-1.5 px-2 text-muted-foreground aria-expanded:bg-muted pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-            aria-label={snapshot ? `Notifications, ${running} running${queued ? `, ${queued} queued` : ""}, ${unread} unread` : "Notifications"}>
+            aria-label={snapshot ? `Notifications, ${running} running${queued ? `, ${queued} queued` : ""}, ${unread} unread` : "Notifications"} tooltip="Notifications">
             {running ? <LoaderCircle aria-hidden="true" className="text-primary motion-safe:animate-spin" /> : <Bell aria-hidden="true" />}
             {inProgress + unread > 0 && <span aria-hidden="true" className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary/10 px-1 text-xs font-semibold tabular-nums text-primary">{inProgress + unread}</span>}
           </Button>

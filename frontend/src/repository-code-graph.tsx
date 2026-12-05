@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Reac
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { ArrowLeft, ArrowUpRight, FileCode2, Folder, GitBranch, MessageSquare, Network, Search, Settings2, SlidersHorizontal, Unplug } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, FileCode2, Folder, GitBranch, Network, Search, Settings2, SlidersHorizontal, Sparkles, Unplug } from "lucide-react";
 import { api, type ApiError, type Schema } from "./api";
 import { Code, Empty, ErrorNotice, FeatureOff, Loading, PageTitle } from "./components/common";
 import { RepositoryGraphCanvas, type GraphDirection, type GraphNode, type GraphView } from "./components/repository-graph-canvas";
@@ -39,7 +39,7 @@ const filename = (path: string) => path.split("/").at(-1) || path;
 const graphFeatures = [
   { label: "Map imports across the repository", icon: Network },
   { label: "Trace the dependencies of a file", icon: FileCode2 },
-  { label: "Give chat code structure for answers", icon: MessageSquare },
+  { label: "Give chat code structure for answers", icon: Sparkles },
 ];
 
 function CodeGraphHeader({ actions }: { actions: ReactNode }) {
@@ -62,8 +62,8 @@ export default function RepositoryCodeGraph({ admin }: { admin: boolean }) {
     : revision ? `${base}/view?${new URLSearchParams({ commit_sha: revision })}` : `${base}/view`);
   const [attempt, setAttempt] = useState(0);
   const snapshot = !overview.error && (!revision || overview.data?.commit_sha === revision) ? overview.data : undefined;
-  const settings = admin && repositoryId ? <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
-    <Link to={`/repositories/${repositoryId}/settings?tab=code-graph`} aria-label="Code graph settings" title="Code graph settings"><Settings2 aria-hidden="true" /></Link>
+  const settings = admin && repositoryId ? <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11" tooltip="Code graph settings">
+    <Link to={`/repositories/${repositoryId}/settings?tab=code-graph`} aria-label="Code graph settings"><Settings2 aria-hidden="true" /></Link>
   </Button> : null;
   function refresh() {
     setAttempt((previous) => previous + 1);
@@ -120,7 +120,7 @@ export function RepositoryGraphFile() {
   </>;
 }
 
-function RepositoryGraphSource({ repositoryId, commit, path, initialStart }: {
+export function RepositoryGraphSource({ repositoryId, commit, path, initialStart }: {
   repositoryId: string;
   commit: string;
   path: string;
@@ -268,7 +268,7 @@ function GraphWorkspace({ base, scope, snapshot, commit, refresh, settings }: {
     graph?.truncated && "This view is limited. Narrow the graph or search for a file.",
   ].filter(Boolean).join(" ");
   const focusBar = (focusPath || filters.folder) ? <div data-replaces-breadcrumb className="mr-1 flex min-w-0 items-center gap-1 border-r pr-1 sm:pr-2">
-    <Button type="button" variant="ghost" size="icon" aria-label="Repository graph" title="Repository graph" className="pointer-coarse:size-11" onClick={leaveFocus}>
+    <Button type="button" variant="ghost" size="icon" aria-label="Repository graph" tooltip="Repository graph" className="pointer-coarse:size-11" onClick={leaveFocus}>
       <ArrowLeft aria-hidden="true" />
     </Button>
     {focus ? <Link relative="path" to={"../code/file?" + new URLSearchParams({ path: focus.path, commit_sha: commit })}
@@ -293,7 +293,7 @@ function GraphWorkspace({ base, scope, snapshot, commit, refresh, settings }: {
   const chip = "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs text-muted-foreground pointer-coarse:h-11";
   return <>
     <CodeGraphHeader actions={<>{focusBar}{settings}<GraphFilters filters={filters} options={filterOptions} focused={!!focusPath} onChange={setFilters} /></>} />
-    <div data-slot="code-graph-surface" className="relative isolate -mt-2 -mb-6 h-[max(26rem,calc(100dvh-12.25rem))] min-w-0 lg:-mb-8 lg:h-[max(26rem,calc(100dvh-7.75rem))]">
+    <div data-slot="code-graph-surface" className="relative isolate -mt-2 -mb-6 ml-[calc((100%-100cqw)/2)] w-[100cqw] h-[max(26rem,calc(100dvh-12.25rem))] min-w-0 lg:-mb-8 lg:h-[max(26rem,calc(100dvh-7.75rem))]">
       {canvasView.current && <div className={`absolute inset-0 ${graphVisible ? "" : "invisible pointer-events-none"}`}>
         <RepositoryGraphCanvas
           graph={canvasView.current.graph} viewKey={canvasView.current.key}
@@ -360,7 +360,7 @@ type GraphFilterProps = {
 
 function GraphFilters(props: GraphFilterProps) {
   return <Popover>
-    <PopoverTrigger asChild><Button type="button" variant="ghost" size="icon" aria-label="Filters" title="Filters" className="pointer-coarse:size-11"><SlidersHorizontal aria-hidden="true" /></Button></PopoverTrigger>
+    <PopoverTrigger asChild><Button type="button" variant="ghost" size="icon" aria-label="Filters" tooltip="Filters" className="pointer-coarse:size-11"><SlidersHorizontal aria-hidden="true" /></Button></PopoverTrigger>
     <PopoverContent aria-label="Filters" align="end" collisionPadding={16} className="grid w-80 max-w-[calc(100vw-2rem)] gap-3">
       <h2 className="text-sm font-semibold">Filters</h2>
       <GraphFilterForm key={JSON.stringify(props.filters)} {...props} />

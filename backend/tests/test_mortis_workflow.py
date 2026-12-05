@@ -112,7 +112,8 @@ def workflow(source_case, monkeypatch):  # noqa: F811
         else:
             assert "narrative" in schema, schema
             state["requests"].append("summary")
-            value = SUMMARY
+            # A later revision is offered the earlier summary; this one is rewritten.
+            value = {**SUMMARY, "unchanged": False} if "unchanged" in schema else SUMMARY
         return httpx.Response(200, json=wire_result("openai", content=json.dumps(value)))
 
     authorize_repository = github.authorize_repo

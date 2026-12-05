@@ -57,6 +57,13 @@ export function RunStages({ run, assessment, assessmentStatus, summaryStage, sum
   if (running.length && status === "running") {
     titles.running = running.map((stage) => descriptions[stage.key][0]).join(" · ");
   }
+  // Saved results still go to GitHub after the stages finish; keep the loader until the comments are sent.
+  const publishing = !current && ["completed", "partial", "skipped"].includes(run.status) && ["pending", "publishing"].includes(run.publication);
+  if (publishing) {
+    status = "running";
+    titles.running = "Publishing to GitHub";
+    explanations.running = "Sending review comments to GitHub.";
+  }
   if (["running", "completed", "partial"].includes(run.status)) {
     if (summarySyncFailed) {
       if (status === "running" && current) titles.running += " · Summary sync failed";
@@ -70,7 +77,7 @@ export function RunStages({ run, assessment, assessmentStatus, summaryStage, sum
     }
   }
   const coverage = coverageFiles(run);
-  const progressPhase = ["running", "pending", "waiting"].includes(status)
+  const progressPhase = ["running", "pending", "waiting"].includes(status) && !publishing
     ? current?.key ?? (summaryPublicationPending ? "summary" : phase) : "analysis";
   let unit = "files";
   let total = coverage.hasScope ? coverage.counts.selected : run.progress.selected;

@@ -45,7 +45,7 @@ function TargetList({ values, kind, disabled, onRemove }: {
     {values.map((value, i) => <li key={`${i}:${value}`} className="min-w-0 max-w-full">
       <Badge variant="secondary" className="h-auto max-w-full gap-1 whitespace-normal py-0.5 pr-0.5">
         <code className="min-w-0 break-all">{value}</code>
-        <Button type="button" variant="ghost" size="icon-xs" disabled={disabled} aria-label={`Remove ${kind} ${value}`}
+        <Button type="button" variant="ghost" size="icon-xs" disabled={disabled} aria-label={`Remove ${kind} ${value}`} tooltip="Remove"
           onClick={() => onRemove(i)}><X aria-hidden="true" /></Button>
       </Badge>
     </li>)}
@@ -416,7 +416,7 @@ export function ReviewRulesEditor({ scope, rules: savedRules, endpoint, reposito
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button type="button" variant="ghost" size="icon" className="size-11 text-muted-foreground sm:size-8"
-                    disabled={save.isPending} aria-label={`Actions for ${name}`}
+                    disabled={save.isPending} aria-label={`Actions for ${name}`} tooltip="Actions"
                     onPointerDown={(event) => { returnFocus.current = event.currentTarget; }}
                     onFocus={(event) => { returnFocus.current = event.currentTarget; }}>
                     <MoreHorizontal aria-hidden="true" className="size-4" />

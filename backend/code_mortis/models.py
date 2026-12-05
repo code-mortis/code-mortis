@@ -16,6 +16,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    and_,
     or_,
     select,
     text,
@@ -436,6 +437,15 @@ class ReviewRuleUse(Base):
     path: Mapped[str] = mapped_column(Text)
     version: Mapped[str] = mapped_column(String(64))
     used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+def review_publishing():
+    """A finished review whose comments are still being sent to GitHub; loaders show it as running."""
+    sending = select(Job.id).where(
+        Job.kind == "publish", Job.status.in_(("queued", "running")),
+        Job.payload["run_id"].as_string() == ReviewRun.id,
+    ).exists()
+    return and_(ReviewRun.status.in_(("completed", "partial", "skipped")), sending)
 
 
 class Finding(Base):

@@ -217,7 +217,7 @@ function SecurityRepositoryActions({ repository, summary, admin, onRun }: {
     if (value) setSide((trigger.current?.getBoundingClientRect().top ?? 0) > window.innerHeight / 2 ? "top" : "bottom");
     setOpen(value);
   }}>
-    <DropdownMenuTrigger asChild><Button ref={trigger} variant="ghost" size="icon" className="size-11 text-muted-foreground sm:size-8" aria-label={`Actions for ${repository.full_name}`}><MoreHorizontal aria-hidden="true" className="size-4" /></Button></DropdownMenuTrigger>
+    <DropdownMenuTrigger asChild><Button ref={trigger} variant="ghost" size="icon" className="size-11 text-muted-foreground sm:size-8" aria-label={`Actions for ${repository.full_name}`} tooltip="Actions"><MoreHorizontal aria-hidden="true" className="size-4" /></Button></DropdownMenuTrigger>
     <DropdownMenuContent side={side} align="end" collisionPadding={16} className="w-64 max-w-[calc(100vw-2rem)] [&_[role=menuitem]]:min-h-11 sm:[&_[role=menuitem]]:min-h-8" onCloseAutoFocus={(event) => {
       if (openingDialog.current) { event.preventDefault(); openingDialog.current = false; }
     }}>

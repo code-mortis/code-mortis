@@ -1,13 +1,13 @@
 import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, ArrowUp, Braces, Check, ChevronDown, Copy, CopyPlus, Download, FileText, Files, Gauge, GitBranch, GitCommitHorizontal, GitPullRequest, Info, Link2, LoaderCircle, MessageSquareOff, MoreHorizontal, Network, PanelRightOpen, Pencil, RotateCcw, Search, Settings2, ShieldCheck, Square, SquarePen, Trash2, TriangleAlert, X } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ArrowRight, ArrowUp, Braces, Check, ChevronDown, Copy, CopyPlus, Download, FileText, Files, Gauge, GitBranch, GitCommitHorizontal, GitPullRequest, Info, Link2, LoaderCircle, Maximize2, MessageSquareOff, MoreHorizontal, Network, PanelRightOpen, Pencil, RotateCcw, Search, Settings2, ShieldCheck, Square, SquarePen, Trash2, TriangleAlert, X } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type Schema } from "./api";
 import { toast } from "sonner";
-import { active, date, Empty, ErrorNotice, FeatureOff, ListDate, Markdown } from "./components/common";
+import { active, date, Empty, ErrorNotice, FeatureOff, ListDate, Loading, Markdown } from "./components/common";
 import { breadcrumbActionsId } from "./components/app-breadcrumb";
-import { ChatArtifact, chatArtifactIcon, chatArtifactName } from "./components/repository-chat-artifact";
+import { artifactText, ChartPreview, ChatArtifact, chatArtifactIcon, chatArtifactName, DiagramPreview } from "./components/repository-chat-artifact";
 import { ChatQuestions } from "./components/repository-chat-questions";
 import { Button } from "./components/ui/button";
 import { Combobox, ComboboxCollection, ComboboxContent, ComboboxEmpty, ComboboxGroup, ComboboxInput, ComboboxItem, ComboboxLabel, ComboboxList, ComboboxTrigger } from "./components/ui/combobox";
@@ -86,6 +86,38 @@ const ruleSuggestionQuestion = "Propose review rules for this repository.";
 const efforts: { value: Effort; label: string }[] = [
   { value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" },
 ];
+
+const effortKey = "repository-chat-effort";
+
+function savedEffort(): Effort {
+  try {
+    return efforts.find((item) => item.value === localStorage.getItem(effortKey))?.value ?? "medium";
+  } catch { return "medium"; }
+}
+
+function saveEffort(value: Effort) {
+  try { localStorage.setItem(effortKey, value); } catch { /* The choice still applies to this page. */ }
+}
+
+const modelStorageKey = "repository-chat-model";
+
+function savedModel(): ModelChoice | null {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(modelStorageKey) ?? "null");
+    if (value && typeof value === "object" && "connection_id" in value && "model" in value
+      && typeof value.connection_id === "string" && typeof value.model === "string" && value.model) {
+      return { connection_id: value.connection_id, model: value.model };
+    }
+  } catch { /* Unreadable storage falls back to the default model. */ }
+  return null;
+}
+
+function saveModel(value: ModelChoice | null) {
+  try {
+    if (value) localStorage.setItem(modelStorageKey, JSON.stringify(value));
+    else localStorage.removeItem(modelStorageKey);
+  } catch { /* The choice still applies to this page. */ }
+}
 
 function EffortPicker({ value, disabled, onChange }: { value: Effort; disabled: boolean; onChange: (value: Effort) => void }) {
   const selected = efforts.find((effort) => effort.value === value) ?? efforts[1];
@@ -171,14 +203,18 @@ function ScopePicker({ repositoryId, value, label, disabled, onChange }: {
 
 type ModelItem = { key: string; choice: ModelChoice | null; label: string };
 
-function ModelPicker({ repositoryId, value, disabled, onChange }: {
+function ModelPicker({ repositoryId, value, disabled, onChange, onUnavailable }: {
   repositoryId: string; value: ModelChoice | null; disabled: boolean; onChange: (value: ModelChoice | null) => void;
+  onUnavailable: () => void;
 }) {
   const { repository } = useWorkspaceNavigation();
   const [opened, setOpened] = useState(false);
   const connectionsPath = "/connections?repository_id=" + repositoryId;
   const connections = useQuery({ queryKey: [connectionsPath], queryFn: () => api<Schema["ConnectionOut"][]>(connectionsPath), retry: false });
   const shared = connections.data?.filter((connection) => connection.kind === "api") ?? [];
+  // A remembered model whose connection this repository does not offer falls back to the default here only.
+  const unavailable = !!value && !!connections.data && !shared.some((connection) => connection.id === value.connection_id);
+  useEffect(() => { if (unavailable) onUnavailable(); }, [unavailable, onUnavailable]);
   // Catalogs call each provider, so load them only after the person opens the picker.
   const catalogs = useQueries({ queries: shared.map((connection) => {
     const path = "/connections/" + connection.id + "/models?repository_id=" + repositoryId;
@@ -252,29 +288,54 @@ function sourcePath(repositoryId: string, repositoryName: string | undefined, so
   return null;
 }
 
-function AnswerText({ repositoryId, repositoryName, turn }: { repositoryId: string; repositoryName?: string; turn: ChatTurn }) {
+type OpenedFile = { path: string; revision: string; startByte: number };
+
+// Findings and indexed files open in a sheet; other sources navigate.
+function sourceAction(source: ChatSource, openFinding: (finding: OpenedFinding) => void, openFile: (file: OpenedFile) => void) {
+  const { kind, finding_id, path, revision } = source;
+  if ((kind === "review" || kind === "scan") && finding_id) {
+    return () => openFinding({ kind, finding_id, record_id: source.record_id, revision, branch: source.branch });
+  }
+  if ((kind === "code" || kind === "graph") && source.origin !== "github" && path && revision) {
+    return () => openFile({ path, revision, startByte: source.start_byte ?? 0 });
+  }
+}
+
+// A plain click opens the sheet; modified clicks keep the link behavior (new tab, new window).
+function openInPlace(event: ReactMouseEvent, open?: () => void) {
+  if (!open || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  open();
+}
+
+function AnswerText({ repositoryId, repositoryName, turn, openFinding, openFile }: {
+  repositoryId: string; repositoryName?: string; turn: ChatTurn;
+  openFinding: (finding: OpenedFinding) => void; openFile: (file: OpenedFile) => void;
+}) {
   if (!turn.answer) return null;
   const cited = new Set(turn.answer.citations);
   const sources = turn.sources.filter((source) => cited.has(source.id)).map((source) => ({
-    ...source, pathToEvidence: sourcePath(repositoryId, repositoryName, source),
+    ...source, pathToEvidence: sourcePath(repositoryId, repositoryName, source), open: sourceAction(source, openFinding, openFile),
   }));
   const links = new Map<string, string>();
-  const references = sources.flatMap(({ id, pathToEvidence }, index) => {
+  const actions = new Map<string, () => void>();
+  const references = sources.flatMap(({ id, pathToEvidence, open }, index) => {
     if (!pathToEvidence || !/^source-[0-9]+$/.test(id)) return [];
     const marker = "#chat-citation-" + index;
     links.set(marker, pathToEvidence);
+    if (open) actions.set(marker, open);
     return ["[" + id + "]: " + marker];
   });
   const content = [turn.answer.message, references.join("\n")].join("\n\n");
   const sourceTypes = { code: "Code", graph: "Code graph", scan: "Security scan", review: "Review", context: "Repository context", diff: "Change", rule: "Custom rule" };
   return <>
-    <Markdown gfm links={false} citations={links} className="wrap-anywhere text-[0.9375rem] leading-[1.7] [&_p]:max-w-[72ch] [&_h1]:text-xl [&_h2]:text-lg [&_h3]:text-base">{content}</Markdown>
+    <Markdown gfm links={false} citations={links} onCitationClick={(marker, event) => openInPlace(event, actions.get(marker))} className="wrap-anywhere text-[0.9375rem] leading-[1.7] [&_p]:max-w-[72ch] [&_h1]:text-xl [&_h2]:text-lg [&_h3]:text-base">{content}</Markdown>
     {sources.length > 0 && <details className="group">
       <summary className="flex w-fit min-h-9 cursor-pointer list-none items-center gap-2 rounded-sm text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
         <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />Sources ({sources.length})
       </summary>
       <ul aria-label="Sources" className="divide-y border-y">
-        {sources.map(({ id, label, revision, branch, kind, line, pathToEvidence }) => {
+        {sources.map(({ id, label, revision, branch, kind, line, pathToEvidence, open }) => {
           const row = <>
             <span className="min-w-0 grow wrap-anywhere font-medium">{label}{line != null && " (line " + line + ")"}</span>
             <span className="min-w-0 wrap-anywhere text-xs text-muted-foreground" title={revision ?? undefined}>
@@ -285,7 +346,7 @@ function AnswerText({ repositoryId, repositoryName, turn }: { repositoryId: stri
           return <li key={id}>
             {pathToEvidence ? pathToEvidence.startsWith("https://github.com/")
               ? <a href={pathToEvidence} target="_blank" rel="noreferrer" className={rowStyle + " hover:text-primary focus-visible:outline-2 focus-visible:outline-ring"}>{row}</a>
-              : <Link to={pathToEvidence} className={rowStyle + " hover:text-primary focus-visible:outline-2 focus-visible:outline-ring"}>{row}</Link>
+              : <Link to={pathToEvidence} onClick={(event) => openInPlace(event, open)} className={rowStyle + " hover:text-primary focus-visible:outline-2 focus-visible:outline-ring"}>{row}</Link>
               : <div className={rowStyle}>{row}</div>}
           </li>;
         })}
@@ -309,7 +370,7 @@ const actionStyle = "size-6 text-muted-foreground pointer-coarse:size-9";
 function CopyAction({ text, label, icon: Icon = Copy }: { text: () => string; label: string; icon?: typeof Copy }) {
   const [copied, setCopied] = useState(false);
   return <Button type="button" variant="ghost" size="icon-xs" className={actionStyle}
-    aria-label={copied ? "Copied" : "Copy " + label} title={"Copy " + label} onClick={async () => {
+    aria-label={copied ? "Copied" : "Copy " + label} tooltip={copied ? "Copied" : "Copy " + label} onClick={async () => {
       try {
         await navigator.clipboard.writeText(text());
         setCopied(true);
@@ -321,7 +382,7 @@ function CopyAction({ text, label, icon: Icon = Copy }: { text: () => string; la
 }
 
 function Action({ label, icon: Icon, disabled, onClick }: { label: string; icon: typeof Copy; disabled?: boolean; onClick: () => void }) {
-  return <Button type="button" variant="ghost" size="icon-xs" className={actionStyle} aria-label={label} title={label}
+  return <Button type="button" variant="ghost" size="icon-xs" className={actionStyle} aria-label={label} tooltip={label}
     disabled={disabled} onClick={onClick}><Icon aria-hidden="true" className="size-3.5" /></Button>;
 }
 
@@ -344,7 +405,7 @@ function RunDetails({ turn }: { turn: ChatTurn }) {
   ];
   return <Popover>
     <PopoverTrigger asChild>
-      <Button type="button" variant="ghost" size="icon-xs" className={actionStyle} aria-label="Run details" title="Run details">
+      <Button type="button" variant="ghost" size="icon-xs" className={actionStyle} aria-label="Run details" tooltip="Run details">
         <Info aria-hidden="true" className="size-3.5" />
       </Button>
     </PopoverTrigger>
@@ -375,6 +436,7 @@ function ChatArtifactList({ entries, open }: { entries: ArtifactEntry[]; open: (
   </ul>;
 }
 
+const GraphSource = lazy(() => import("./repository-code-graph").then((module) => ({ default: module.RepositoryGraphSource })));
 const SecurityFindingSheet = lazy(() => import("./security").then((module) => ({ default: module.FindingSheet })));
 
 type OpenedFinding = ChatFindingRef & { revision?: string | null; branch?: string | null };
@@ -402,7 +464,7 @@ function FindingContext({ finding, path, revision, branch, remove, open }: {
       className="finding-open flex min-w-0 cursor-pointer items-start gap-2 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       onClick={() => open({ ...finding, revision, branch })}>{body}</button> : body}
     {remove && <Button type="button" variant="ghost" size="icon-xs" className="-mt-0.5 pointer-coarse:size-9"
-      aria-label="Remove finding context" onClick={remove}><X aria-hidden="true" /></Button>}
+      aria-label="Remove finding context" tooltip="Remove finding context" onClick={remove}><X aria-hidden="true" /></Button>}
   </div>;
 }
 
@@ -416,7 +478,7 @@ function answerWithSources(repositoryId: string, repositoryName: string | undefi
   return (turn.answer?.message ?? "") + (lines.length ? "\n\n## Sources\n\n" + lines.join("\n") : "") + "\n";
 }
 
-function Turn({ repositoryId, repositoryName, locationState, turn, progress, interactive, busy, questionLimit, openArtifact, openFinding, reply, retry, resend, retryable }: {
+function Turn({ repositoryId, repositoryName, locationState, turn, progress, interactive, busy, questionLimit, openArtifact, openFinding, openFile, reply, retry, resend, retryable }: {
   repositoryId: string;
   repositoryName?: string;
   locationState: unknown;
@@ -427,6 +489,7 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
   questionLimit?: number;
   openArtifact: (id: string) => void;
   openFinding: (finding: OpenedFinding) => void;
+  openFile: (file: OpenedFile) => void;
   reply: (message: string, output: Output) => void;
   retry: () => void;
   resend: () => void;
@@ -463,7 +526,7 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
         revision={findingSource?.revision ?? locationFinding?.revision}
         branch={findingSource?.branch ?? locationFinding?.branch} open={openFinding} />}
       {turn.answer ? <>
-        <AnswerText repositoryId={repositoryId} repositoryName={repositoryName} turn={turn} />
+        <AnswerText repositoryId={repositoryId} repositoryName={repositoryName} turn={turn} openFinding={openFinding} openFile={openFile} />
         <MessageActions time={turn.finished_at ?? turn.created_at} pinned className="-mt-2">
           <CopyAction text={() => turn.answer?.message ?? ""} label="answer" />
           <CopyAction text={() => answerWithSources(repositoryId, repositoryName, turn)} label="answer with sources" icon={CopyPlus} />
@@ -474,7 +537,20 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
         </MessageActions>
         {questions.length > 0 && <ChatQuestions questions={questions} interactive={interactive} busy={busy} limit={questionLimit}
           submit={(message) => reply(message, turn.output)} />}
-        {entries.length > 0 && <div className="overflow-hidden rounded-lg border [&_button]:rounded-none [&_button]:px-3"><ChatArtifactList entries={entries} open={openArtifact} /></div>}
+        {entries.map(({ id, artifact }) => (artifact.kind === "diagram" || artifact.kind === "chart") && <section key={id}
+          aria-label={chatArtifactName(artifact)} className="min-w-0 overflow-hidden rounded-lg border">
+          <div className="flex items-center justify-between gap-2 border-b py-1 pr-1.5 pl-3">
+            <h4 className="min-w-0 truncate text-xs font-medium">{chatArtifactName(artifact)}</h4>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <CopyAction text={() => artifactText(artifact)} label={artifact.kind === "diagram" ? "Mermaid source" : "CSV"} />
+              <Action label="Open artifact" icon={Maximize2} onClick={() => openArtifact(id)} />
+            </div>
+          </div>
+          <div className="p-3">{artifact.kind === "diagram" ? <DiagramPreview diagram={artifact} /> : <ChartPreview chart={artifact} />}</div>
+        </section>)}
+        {entries.some(({ artifact }) => artifact.kind !== "diagram" && artifact.kind !== "chart") && <div className="overflow-hidden rounded-lg border [&_button]:rounded-none [&_button]:px-3">
+          <ChatArtifactList entries={entries.filter(({ artifact }) => artifact.kind !== "diagram" && artifact.kind !== "chart")} open={openArtifact} />
+        </div>}
       </> : active(turn.status) ? <div className="space-y-3">
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <LoaderCircle aria-hidden="true" className="size-4 shrink-0 text-primary motion-safe:animate-spin" />
@@ -544,6 +620,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   const [artifactsOpen, setArtifactsOpen] = useState(false);
   const [openedArtifact, setOpenedArtifact] = useState<string | null>(null);
   const [openedFinding, setOpenedFinding] = useState<OpenedFinding | null>(null);
+  const [openedFile, setOpenedFile] = useState<OpenedFile | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
   const path = "/repositories/" + repositoryId + "/chats";
@@ -626,8 +703,9 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
     id: artifactId(id, index), artifact,
   })));
   const artifact = entries.find(({ id }) => id === openedArtifact)?.artifact;
-  const [model, setModel] = useState<ModelChoice | null>(null);
-  const [effort, setEffort] = useState<Effort>("medium");
+  const [model, setModel] = useState<ModelChoice | null>(savedModel);
+  const clearModel = useCallback(() => setModel(null), []);
+  const [effort, setEffort] = useState<Effort>(savedEffort);
   const modelKey = (model ? model.connection_id + "\u0000" + model.model : "") + "\u0000" + effort;
   const scopeKey = requestedScope.pr ? "pr:" + requestedScope.pr : requestedScope.branch ? "branch:" + requestedScope.branch : "";
   const draftKey = selected ?? "new:" + findingKey(linkedFinding) + ":" + scopeKey;
@@ -794,12 +872,12 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
 
   const empty = !invalidChat && !invalidFinding && !detail.error && !selectedUnavailable && !chat?.turns.length;
   const toolbar = <>
-    {admin && <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11">
-      <Link to={`/repositories/${repositoryId}/settings?tab=chat`} aria-label="Chat settings" title="Chat settings"><Settings2 aria-hidden="true" /></Link>
+    {admin && <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11" tooltip="Chat settings">
+      <Link to={`/repositories/${repositoryId}/settings?tab=chat`} aria-label="Chat settings"><Settings2 aria-hidden="true" /></Link>
     </Button>}
     <Popover open={artifactsOpen} onOpenChange={setArtifactsOpen}>
       <PopoverTrigger asChild>
-        <Button ref={artifactsButton} type="button" size="icon" variant="ghost" aria-label={entries.length ? "Artifacts (" + entries.length + ")" : "Artifacts"} title="Saved artifacts"
+        <Button ref={artifactsButton} type="button" size="icon" variant="ghost" aria-label={entries.length ? "Artifacts (" + entries.length + ")" : "Artifacts"} tooltip="Saved artifacts"
           className="pointer-coarse:size-11"><Files aria-hidden="true" /></Button>
       </PopoverTrigger>
       <PopoverContent aria-label="Saved artifacts" align="end" className="max-w-[calc(100vw-2rem)] p-2"
@@ -810,12 +888,12 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
         <Link to={`/repositories/${repositoryId}/chat/artifacts`} className="mt-1 block rounded-md px-2 py-1.5 text-xs font-medium text-primary hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring">View all artifacts</Link>
       </PopoverContent>
     </Popover>
-    <Button type="button" size="icon" variant="ghost" aria-label="New chat" title="New chat" className="pointer-coarse:size-11"
+    <Button type="button" size="icon" variant="ghost" aria-label="New chat" tooltip="New chat" className="pointer-coarse:size-11"
       disabled={send.isPending} onClick={() => {
         selectChat(null);
         requestAnimationFrame(() => messageInput.current?.focus());
       }}><SquarePen aria-hidden="true" /></Button>
-    <Button type="button" size="icon" variant="ghost" aria-label="Previous chats" title="Previous chats" aria-expanded={historyOpen}
+    <Button type="button" size="icon" variant="ghost" aria-label="Previous chats" tooltip="Previous chats" aria-expanded={historyOpen}
       className="pointer-coarse:size-11" onClick={() => setHistoryOpen(true)}><PanelRightOpen aria-hidden="true" /></Button>
   </>;
 
@@ -858,18 +936,19 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
         {!selected && !linkedFinding && <ScopePicker repositoryId={repositoryId} value={requestedScope} label={scopeLabel ?? "Default branch"}
           disabled={cannotEdit} onChange={(next) => setParams(scopeParams(next), { state: location.state })} />}
-        <ModelPicker repositoryId={repositoryId} value={model} disabled={cannotEdit} onChange={setModel} />
-        <EffortPicker value={effort} disabled={cannotEdit} onChange={setEffort} />
+        <ModelPicker repositoryId={repositoryId} value={model} disabled={cannotEdit} onUnavailable={clearModel}
+          onChange={(value) => { setModel(value); saveModel(value); }} />
+        <EffortPicker value={effort} disabled={cannotEdit} onChange={(value) => { setEffort(value); saveEffort(value); }} />
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {nearLimit && <span id={scope + "-count"} className={"text-xs tabular-nums " + (draft.question.length >= questionLimit ? "text-destructive" : "text-muted-foreground")}>
             {draft.question.length.toLocaleString()} / {questionLimit.toLocaleString()}
           </span>}
           {activeTurn ? <Button type="button" size="icon" className="rounded-full pointer-coarse:size-11"
-            aria-label="Cancel answer" title="Cancel answer" disabled={cancel.isPending} onClick={cancelTurn}>
+            aria-label="Cancel answer" tooltip="Cancel answer" disabled={cancel.isPending} onClick={cancelTurn}>
             {cancel.isPending ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : <Square aria-hidden="true" className="size-3 fill-current" />}
           </Button>
-            : <Button type="submit" size="icon" aria-label="Send" title="Send (Enter) · New line (Shift+Enter)" className="rounded-full pointer-coarse:size-11"
+            : <Button type="submit" size="icon" aria-label="Send" tooltip="Send (Enter) · New line (Shift+Enter)" className="rounded-full pointer-coarse:size-11"
               disabled={cannotEdit || !draft.question.trim()}>
               <ArrowUp aria-hidden="true" />
             </Button>}
@@ -912,7 +991,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
             locationState={repository ? location.state : undefined} turn={turn}
             progress={turn.id === streamingId ? live?.progress : undefined}
             interactive={turn.id === lastTurn?.id && !activeTurn} retryable={!activeTurn} busy={cannotEdit} questionLimit={questionLimit}
-            openArtifact={openArtifact} openFinding={setOpenedFinding} reply={(message, output) => sendMessage(message, output, null, true)}
+            openArtifact={openArtifact} openFinding={setOpenedFinding} openFile={setOpenedFile} reply={(message, output) => sendMessage(message, output, null, true)}
             retry={() => reuseQuestion(turn.question, turn.output, turn.finding ?? null)}
             resend={() => sendMessage(turn.question, turn.output, turn.finding ?? null, true)} />)}
         </div> : <div className="mx-auto flex w-full max-w-[46rem] flex-1 flex-col justify-center pb-[12vh]">
@@ -999,7 +1078,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
               </Link>}
               {renaming?.id !== saved.id && <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button type="button" variant="ghost" size="icon-xs" aria-label={"Actions for " + saved.title}
+                  <Button type="button" variant="ghost" size="icon-xs" aria-label={"Actions for " + saved.title} tooltip="Actions"
                     className="shrink-0 pointer-coarse:size-11" disabled={send.isPending || manage.isPending}>
                     <MoreHorizontal aria-hidden="true" />
                   </Button>
@@ -1041,6 +1120,25 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
         scanId={openedFinding.record_id ?? undefined} headSha={openedFinding.revision ?? undefined}
         branch={openedFinding.branch ?? undefined} />
     </Suspense>}
+    <Sheet open={Boolean(openedFile)} onOpenChange={(open) => { if (!open) setOpenedFile(null); }}>
+      <SheetContent className="w-full gap-0 sm:max-w-[53rem]">
+        {openedFile && <>
+          <SheetHeader className="pr-12">
+            <SheetTitle className="wrap-anywhere">{openedFile.path.split("/").pop()}</SheetTitle>
+            <SheetDescription className="wrap-anywhere">
+              {openedFile.path} · <code title={openedFile.revision}>{openedFile.revision.slice(0, 7)}</code>
+            </SheetDescription>
+            <Link to={`/repositories/${repositoryId}/code/file?` + new URLSearchParams({ path: openedFile.path, commit_sha: openedFile.revision, start_byte: String(openedFile.startByte) })}
+              className="w-fit text-xs font-medium text-primary hover:underline">Open file page</Link>
+          </SheetHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
+            <Suspense fallback={<Loading />}>
+              <GraphSource key={JSON.stringify(openedFile)} repositoryId={repositoryId} commit={openedFile.revision} path={openedFile.path} initialStart={openedFile.startByte} />
+            </Suspense>
+          </div>
+        </>}
+      </SheetContent>
+    </Sheet>
     <Sheet open={Boolean(artifact)} onOpenChange={(open) => { if (!open) setOpenedArtifact(null); }}>
       <SheetContent className="w-full max-w-[min(100%,53rem)] gap-0 sm:max-w-[53rem] [&>button]:z-20" onCloseAutoFocus={(event) => {
         event.preventDefault();

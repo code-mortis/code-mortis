@@ -26,6 +26,7 @@ from code_mortis.models import (
 )
 from code_mortis.reviews import checks, mortis
 from code_mortis.reviews import service as reviews
+from code_mortis.reviews import summary as pr_summary
 from code_mortis.schemas.common import RepoSettings
 
 
@@ -72,7 +73,8 @@ def test_notice_recovers_lost_response_without_analysis(seed, github_stub, monke
             "`@mortis-test[bot] review anyway`\n\n"
             "Requires an enabled Code Mortis member with repository write access. "
             "Choose a shared API connection. Other review limits still apply.\n\n"
-            f"[View run details](http://testserver/runs/{source})\n\n" + reviews.marker("run", f"{source}:0")
+            f"[View run details](http://testserver/runs/{source})\n\n" + pr_summary.FOOTER + "\n\n"
+            + reviews.marker("run", f"{source}:0")
         )
         with transaction() as db:
             assert db.get(ReviewRun, source).publication_plan == [plan]

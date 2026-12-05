@@ -1,4 +1,4 @@
-import { MessageSquare } from "lucide-react";
+import { Sparkles } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import { useWorkspaceNavigation } from "../hooks/use-workspace-navigation";
 import { getInboxReturn } from "../lib/inbox-filters";
@@ -14,7 +14,7 @@ export function FindingChatLink(findingChat: FindingChatMetadata) {
     <Link to={findingChatPath(findingChat.repositoryId, findingChat.finding)} state={{
       inbox: getInboxReturn(location.state), repository: getRepositoryReturn(location.state), findingChat,
     }}>
-      <MessageSquare aria-hidden="true" />Ask about this finding
+      <Sparkles aria-hidden="true" />Ask about this finding
     </Link>
   </Button>;
 }

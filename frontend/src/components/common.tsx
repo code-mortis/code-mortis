@@ -1,4 +1,4 @@
-import { isValidElement, useId, useState, type ComponentProps, type ReactNode } from "react";
+import { isValidElement, useId, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 import { MermaidDiagram, mermaidStart } from "./mermaid-diagram";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -91,7 +91,7 @@ export function TechnicalDetails({ error, name, compact = false }: { error: stri
     <summary className="flex min-h-11 w-fit cursor-pointer list-none items-center gap-2 outline-offset-4 focus-visible:outline-2 focus-visible:outline-ring sm:min-h-8 [&::-webkit-details-marker]:hidden">Technical details<ChevronDown aria-hidden="true" className="size-3 shrink-0 transition-transform group-open:rotate-180" /></summary>
     <div className={cn("group/diagnostics relative", compact ? "mt-0.5" : "mt-3")}>
       <pre role="region" aria-label={`${name} technical details`} tabIndex={0} className="min-h-14 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md border bg-muted/40 p-3 pr-14 font-mono text-xs leading-relaxed outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring sm:min-h-11 sm:pr-12 [overflow-wrap:anywhere]">{message}</pre>
-      <Button variant="ghost" size="icon" aria-label={`${copying ? "Copying" : "Copy"} ${name} details`} title={`${copying ? "Copying" : "Copy"} ${name} details`} className="absolute right-1 top-1 size-11 text-muted-foreground opacity-0 transition-opacity group-hover/diagnostics:opacity-100 group-focus-within/diagnostics:opacity-100 sm:size-8 [@media(hover:none)]:opacity-100" disabled={copying} onClick={async () => {
+      <Button variant="ghost" size="icon" aria-label={`${copying ? "Copying" : "Copy"} ${name} details`} tooltip={`${copying ? "Copying" : "Copy"} ${name} details`} className="absolute right-1 top-1 size-11 text-muted-foreground opacity-0 transition-opacity group-hover/diagnostics:opacity-100 group-focus-within/diagnostics:opacity-100 sm:size-8 [@media(hover:none)]:opacity-100" disabled={copying} onClick={async () => {
         setCopying(true);
         try {
           await navigator.clipboard.writeText(message);
@@ -218,8 +218,9 @@ export function Field({
     </div>
   );
 }
-export function Markdown({ children, gfm = false, links = true, citations, className, diagrams = true }: {
+export function Markdown({ children, gfm = false, links = true, citations, onCitationClick, className, diagrams = true }: {
   children: string;
+  onCitationClick?: (marker: string, event: MouseEvent<HTMLAnchorElement>) => void;
   diagrams?: boolean;
   gfm?: boolean;
   links?: boolean;
@@ -247,7 +248,7 @@ export function Markdown({ children, gfm = false, links = true, citations, class
               // Models often write adjacent citations with no space, so each pill keeps its own gap.
               const className = "mx-0.5 inline-flex rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[0.7rem] text-primary no-underline! hover:bg-accent";
               return citation.startsWith("https://github.com/") ? <a href={citation} target="_blank" rel="noreferrer" className={className}>{children}</a>
-                : <Link to={citation} className={className}>{children}</Link>;
+                : <Link to={citation} className={className} onClick={(event) => onCitationClick?.(href!, event)}>{children}</Link>;
             }
             return links && href ? <a href={href} target="_blank" rel="noreferrer">{children}</a> : <>{children}</>;
           },

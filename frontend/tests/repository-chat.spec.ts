@@ -266,14 +266,26 @@ test("open repository chat from Code graph and reopen its saved answer and files
   expect(plan).toEqual({ name: "retry-plan.md", text: planText });
   await planDialog.getByRole("button", { name: "Close", exact: true }).click();
 
-  await messages(page).getByRole("button", { name: /Review flow/ }).click();
+  // Diagrams and charts render in the answer with their own copy and open actions.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: async (value: string) => { document.body.dataset.copied = value; },
+    } });
+  });
+  const inlineFlow = messages(page).getByRole("region", { name: "Review flow", exact: true });
+  await expect(inlineFlow.getByRole("region", { name: "Review flow diagram" })).toBeVisible();
+  await inlineFlow.getByRole("button", { name: "Copy Mermaid source" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-copied", 'flowchart TD\n  n0["Queue"]\n  n1["Worker"]\n  n0 --> n1\n');
+  await inlineFlow.getByRole("button", { name: "Open artifact" }).click();
   const graphDialog = page.getByRole("dialog", { name: "Review flow", exact: true });
   await expect(graphDialog.getByRole("region", { name: "Review flow diagram" })).toBeVisible();
   const graph = await download(page, graphDialog.getByRole("button", { name: "Download Mermaid" }));
   expect(graph).toEqual({ name: "review-flow.mmd", text: 'flowchart TD\n  n0["Queue"]\n  n1["Worker"]\n  n0 --> n1\n' });
   await graphDialog.getByRole("button", { name: "Close", exact: true }).click();
 
-  await messages(page).getByRole("button", { name: /Recent reviews/ }).click();
+  const inlineChart = messages(page).getByRole("region", { name: "Recent reviews", exact: true });
+  await expect(inlineChart.getByRole("table", { name: "Recent reviews bar chart" })).toBeVisible();
+  await inlineChart.getByRole("button", { name: "Open artifact" }).click();
   const chartDialog = page.getByRole("dialog", { name: "Recent reviews", exact: true });
   const chartPreview = chartDialog.getByRole("table", { name: "Recent reviews bar chart" });
   await expect(chartPreview.getByRole("row", { name: "Complete 8" })).toBeVisible();
@@ -297,13 +309,16 @@ test("open repository chat from Code graph and reopen its saved answer and files
     await page.screenshot({ path: `${screenshotPath}/code-mortis-repository-chat-${info.project.name}.png`, fullPage: true });
   }
 
+  // An indexed file opens in a sheet and keeps the chat on the page.
   await citation.click();
-  const code = page.getByRole("region", { name: "Indexed source" });
+  const fileSheet = page.getByRole("dialog", { name: "queue.ts", exact: true });
+  const code = fileSheet.getByRole("region", { name: "Indexed source" });
   await expect(code).toContainText("const review = new ReviewQueue();");
   await expect(code).toHaveAttribute("aria-description", "Source lines 42–42");
-  await page.getByRole("button", { name: "First page" }).click();
+  await fileSheet.getByRole("button", { name: "First page" }).click();
   await expect(code).toContainText("import { ReviewQueue }");
-  await page.goBack();
+  expect(new URL(page.url()).pathname).toBe(repository + "/chat");
+  await fileSheet.getByRole("button", { name: "Close", exact: true }).click();
   await expect(page.getByText(new RegExp(answerText))).toBeVisible();
 
   const [graphRequest] = await Promise.all([
@@ -366,6 +381,11 @@ test("choose a model from any shared connection for the next message", async ({ 
     ] });
   });
   await page.goto(chatPage);
+  // A disabled icon button still shows its tooltip label.
+  await expect(send(page)).toBeDisabled();
+  await send(page).hover();
+  await expect(page.getByRole("tooltip")).toHaveText("Send (Enter) · New line (Shift+Enter)");
+  await page.mouse.move(0, 0);
   const trigger = page.getByRole("combobox", { name: /^Model:/ });
   await expect(trigger).toHaveAccessibleName("Model: base-model");
   expect(catalogs).toHaveLength(0);
@@ -383,6 +403,16 @@ test("choose a model from any shared connection for the next message", async ({ 
   await send(page).click();
   await expect.poll(() => server.submissions.length).toBe(1);
   expect(server.submissions[0]).toMatchObject({ connection_id: "second", model: "deep-model", effort: "high" });
+
+  // The model and effort are personal preferences that survive a reload.
+  await page.goto(chatPage);
+  await expect(page.getByRole("combobox", { name: "Model: deep-model" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Effort: High" })).toBeVisible();
+  // A remembered connection that this repository does not offer falls back to the default without forgetting it.
+  await page.evaluate(() => localStorage.setItem("repository-chat-model", JSON.stringify({ connection_id: "retired", model: "old-model" })));
+  await page.reload();
+  await expect(page.getByRole("combobox", { name: "Model: base-model" })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("repository-chat-model"))).toContain("retired");
 });
 
 test("switch saved chats and clear a displayed answer when repository access is revoked", async ({ page }) => {

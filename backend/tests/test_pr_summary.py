@@ -644,6 +644,50 @@ def test_generation_has_independent_allowance_and_no_repeat(seed, generation, st
         assert run.status == status and reviews.publication_plan(db, run) == []
 
 
+@pytest.mark.parametrize("unchanged", [True, False])
+def test_later_push_keeps_an_accurate_summary_verbatim(seed, generation, monkeypatch, unchanged):
+    completed_run()
+    identity = ready_run()
+    seen = []
+
+    def infer(*args, **kwargs):
+        seen.append((copy.deepcopy(args[2]), kwargs))
+        response = {**copy.deepcopy(RESULT), "narrative": "Rewritten narrative.", "unchanged": unchanged}
+        return kwargs["validator"](response, args[2]), {"tokens": 50}
+
+    monkeypatch.setattr(verification, "mortis_verify", infer)
+    generate(identity)
+    (context, options), = seen
+    assert context["previous_summary"] == RESULT
+    assert "unchanged" in options["schema"]["properties"] and "previous_summary" in options["instructions"]
+    with transaction() as db:
+        summary = db.get(ReviewRun, identity).summary
+        assert summary["status"] == "completed" and summary["tokens"] == 50
+        assert summary["result"]["narrative"] == (RESULT["narrative"] if unchanged else "Rewritten narrative.")
+
+
+def test_previous_summary_of_a_smaller_scope_is_not_offered(seed, generation):
+    earlier = completed_run()
+    with transaction() as db:
+        run = db.get(ReviewRun, earlier)
+        # The earlier run never selected src/retry.py, so its summary cannot describe the new file.
+        run.report = {**run.report, "manifest": {"coverage": {**run.report["manifest"]["coverage"],
+                                                              "selected": [{"path": "src/other.py", "item_id": "1"}]}}}
+    generate(ready_run())
+    (args, options), = generation
+    assert "previous_summary" not in args[2] and "unchanged" not in options["schema"]["properties"]
+
+
+def test_previous_summary_outside_the_current_scope_is_not_offered(seed, generation):
+    earlier = completed_run()
+    with transaction() as db:
+        run = db.get(ReviewRun, earlier)
+        run.summary = {**run.summary, "result": {**RESULT, "groups": [{**RESULT["groups"][0], "paths": ["src/removed.py"]}]}}
+    generate(ready_run())
+    (args, options), = generation
+    assert "previous_summary" not in args[2] and "unchanged" not in options["schema"]["properties"]
+
+
 @pytest.mark.parametrize("native", [False, True])
 def test_legacy_summary_settings_keep_default_limits(seed, generation, monkeypatch, native):
     identity = ready_run()
@@ -942,6 +986,17 @@ def test_full_overview_is_bounded_with_links_and_safe_markdown(seed):
         assert len(body) < 60000 and body.endswith("<!-- code-mortis:pr-summary:pr -->")
         assert "<script>" not in body and "limited diff excerpts" in body
         assert f"http://testserver/runs/{identity}" in body and "Some details were omitted" in body
+        # The bounded overview always keeps its footer before the identity marker.
+        assert body.endswith(pr_summary.FOOTER + "\n\n<!-- code-mortis:pr-summary:pr -->")
+
+
+def test_review_summary_without_an_overview_has_the_footer(seed):
+    identity = new_run()
+    with transaction() as db:
+        run = db.get(ReviewRun, identity)
+        run.status = "completed"
+        plan = reviews.publication_plan(db, run)
+        assert plan and all(pr_summary.FOOTER in batch["body"] for batch in plan)
 
 
 def test_personal_summary_uses_selected_model_and_preserves_serialization(seed, generation, monkeypatch):

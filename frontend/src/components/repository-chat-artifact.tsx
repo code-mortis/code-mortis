@@ -27,18 +27,24 @@ function mermaidSource(artifact: Schema["ChatDiagram"]) {
   return ["flowchart TD", ...nodes, ...edges, ""].join("\n");
 }
 
-function downloadArtifact(artifact: Artifact) {
-  if (artifact.kind === "diagram") {
-    downloadTextFile(slug(artifact.title, "flowchart") + ".mmd", mermaidSource(artifact));
-  } else if (artifact.kind === "rules") {
-    downloadTextFile(slug(artifact.title, "review-rules") + ".json",
-      JSON.stringify(artifact.changes?.length ? { rules: artifact.rules, changes: artifact.changes } : artifact.rules, null, 2) + "\n");
-  } else if (artifact.kind === "chart") {
-    const rows = artifact.points.map(({ label, value }) => [label, value, artifact.unit].map(csvCell).join(","));
-    downloadTextFile(slug(artifact.title, "chart") + ".csv", "\uFEFF" + ["label,value,unit", ...rows, ""].join("\r\n"), "text/csv");
-  } else {
-    downloadTextFile(documentFilename(artifact.filename), artifact.content);
+/** The artifact as text: Mermaid for diagrams, CSV for charts and JSON for rules. */
+export function artifactText(artifact: Artifact) {
+  if (artifact.kind === "diagram") return mermaidSource(artifact);
+  if (artifact.kind === "rules") {
+    return JSON.stringify(artifact.changes?.length ? { rules: artifact.rules, changes: artifact.changes } : artifact.rules, null, 2) + "\n";
   }
+  if (artifact.kind === "chart") {
+    const rows = artifact.points.map(({ label, value }) => [label, value, artifact.unit].map(csvCell).join(","));
+    return ["label,value,unit", ...rows, ""].join("\r\n");
+  }
+  return artifact.content;
+}
+
+function downloadArtifact(artifact: Artifact) {
+  if (artifact.kind === "diagram") downloadTextFile(slug(artifact.title, "flowchart") + ".mmd", artifactText(artifact));
+  else if (artifact.kind === "rules") downloadTextFile(slug(artifact.title, "review-rules") + ".json", artifactText(artifact));
+  else if (artifact.kind === "chart") downloadTextFile(slug(artifact.title, "chart") + ".csv", "\uFEFF" + artifactText(artifact), "text/csv");
+  else downloadTextFile(documentFilename(artifact.filename), artifact.content);
 }
 
 function documentFilename(filename: string) {
@@ -46,7 +52,7 @@ function documentFilename(filename: string) {
   return /\.(?:md|txt|json|jsonl|ya?ml|toml|diff|patch)$/i.test(filename) ? filename : filename + ".txt";
 }
 
-function ChartPreview({ chart }: { chart: Schema["ChatChart"] }) {
+export function ChartPreview({ chart }: { chart: Schema["ChatChart"] }) {
   const magnitude = Math.max(...chart.points.map(({ value }) => Math.abs(value))) || 1;
   const scaled = chart.points.map(({ value }) => value / magnitude);
   const min = Math.min(0, ...scaled), max = Math.max(0, ...scaled);
@@ -83,7 +89,7 @@ function DiagramDescription({ diagram, hidden }: { diagram: Schema["ChatDiagram"
   </ul>;
 }
 
-function DiagramPreview({ diagram }: { diagram: Schema["ChatDiagram"] }) {
+export function DiagramPreview({ diagram }: { diagram: Schema["ChatDiagram"] }) {
   const arrow = "repository-chat-arrow-" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const [layout, setLayout] = useState<Awaited<ReturnType<typeof layoutPullDiagram>>>();
   const [failed, setFailed] = useState(false);
