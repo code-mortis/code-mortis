@@ -1111,19 +1111,72 @@ def test_security_assessments_support_legacy_checkpoints_and_do_not_renumber_dur
         scan.progress = {"tasks": {"analysis:b.py": {"status": "completed", "result": {"findings": [{"title": "B", "path": "b.py"}]}},
             "analysis:a.py": {"status": "completed", "result": {"findings": [{"title": "A", "path": "a.py"}]}}}, "tokens": 0}
         identity = scan.id
-    assert client.get(f"/api/v1/security/scans/{identity}/assessments").json()["registered_total"] == 0
+    endpoint = f"/api/v1/security/scans/{identity}/assessments"
+    early = [(f"found:{digest('a.py')[:16]}:0", "A"), (f"found:{digest('b.py')[:16]}:0", "B")]
+    page = client.get(endpoint).json()
+    assert [(row["id"], row["proposal"]["title"]) for row in page["items"]] == early
+    assert {(row["status"], row["progress_phase"], row["outcome"]) for row in page["items"]} == {("queued", "found", "pending")}
+    assert client.get(f"{endpoint}/{early[1][0]}").json()["proposal"]["title"] == "B"
     with transaction() as db:
         scan = db.get(SecurityScan, identity)
+        scan.coverage = {"inventory": {"0.py": {"code": True}, **scan.coverage["inventory"]}}
+        scan.progress = {**scan.progress, "tasks": {**scan.progress["tasks"], "analysis:0.py": {
+            "status": "completed", "result": {"findings": [{"title": "Zero", "path": "0.py"}]}}}}
+    rows = client.get(endpoint).json()["items"]
+    assert [(row["id"], row["proposal"]["title"]) for row in rows][1:] == early
+    with transaction() as db:
+        scan = db.get(SecurityScan, identity)
+        scan.progress = {**scan.progress, "tasks": {**scan.progress["tasks"], "assessment:0": {"status": "completed", "proposal": {"title": "Zero"}}}}
+    assert [row["id"] for row in client.get(endpoint).json()["items"]] == ["0"]
+    with transaction() as db:
+        scan = db.get(SecurityScan, identity)
+        scan.progress = {**scan.progress, "tasks": {key: value for key, value in scan.progress["tasks"].items() if key != "assessment:0"}}
+    with transaction() as db:
+        db.get(SecurityScan, identity).status = "partial"
+    assert client.get(endpoint).json()["registered_total"] == 0
+    with transaction() as db:
+        scan = db.get(SecurityScan, identity)
+        scan.status = "running"
         scan.stages = {"analysis": {"status": "completed"}, "assessment": {"status": "running"}}
         scan.progress = {**scan.progress, "tasks": {**scan.progress["tasks"], "assessment:0": {
             "status": "completed", "result": {"verdict": "rejected", "explanation": "Not supported", "finding_id": None}}}}
     rows = client.get(f"/api/v1/security/scans/{identity}/assessments").json()["items"]
-    assert [(row["id"], row["proposal"]["title"], row["outcome"]) for row in rows] == [("0", "A", "rejected"), ("1", "B", "pending")]
+    assert [(row["id"], row["proposal"]["title"], row["outcome"]) for row in rows] == [
+        ("0", "Zero", "rejected"), ("1", "A", "pending"), ("2", "B", "pending")]
     with transaction() as db:
         scan = db.get(SecurityScan, identity)
         scan.coverage, scan.progress = {}, {"tasks": {"assessment:7": {"status": "failed", "error": "Legacy interrupted result"}}}
     rows = client.get(f"/api/v1/security/scans/{identity}/assessments").json()["items"]
     assert len(rows) == 1 and rows[0]["id"] == "7" and rows[0]["proposal"] == {}
+
+
+def test_scan_findings_list_checkpointed_fixes_until_the_scan_closes(seed, security_github, client):
+    with transaction() as db:
+        scan = saved_scan(db, seed)
+        fixed, uncertain, accepted = (saved_finding(db, seed, scan) for _ in range(3))
+        accepted.state = "accepted_risk"
+        scan.progress = {"tasks": {
+            f"verification:{fixed.id}": {"status": "completed", "result": {"verdict": "fixed", "explanation": "Removed"}},
+            f"verification:{accepted.id}": {"status": "completed", "result": {"verdict": "fixed", "explanation": "Removed"}},
+            f"verification:{uncertain.id}": {"status": "completed", "result": {"verdict": "uncertain", "explanation": "?"}},
+        }, "tokens": 0}
+        identity, ids = scan.id, {fixed.id, accepted.id}
+    endpoint = f"/api/v1/security/scans/{identity}/findings"
+    page = client.get(endpoint, params={"state": "resolved"}).json()
+    assert {row["id"] for row in page["items"]} == ids
+    assert {row["scan_result"] for row in page["items"]} == {"fixing"} and page["result_counts"] == {"fixing": 2}
+    assert client.get(endpoint, params={"outcome": "fixing"}).json()["total"] == 2
+    assert client.get(endpoint, params={"resolved": "true"}).json()["total"] == 0
+    assert client.get(f"/api/v1/security/scans/{identity}").json()["finding_state_counts"] == {"resolved": 2}
+    assert client.get(f"/api/v1/security/scans/{identity}/report/findings").json()["total"] == 0
+    with transaction() as db:
+        assert db.get(SecurityFinding, fixed.id).state == "open"
+        db.get(SecurityScan, identity).cancel_requested = True
+    assert client.get(endpoint).json()["total"] == 0
+    with transaction() as db:
+        scan = db.get(SecurityScan, identity)
+        scan.cancel_requested, scan.status, scan.report = False, "partial", {"findings": []}
+    assert client.get(endpoint).json()["total"] == 0
 
 
 def test_personal_scans_require_owner_and_repository_grant(seed, security_github):

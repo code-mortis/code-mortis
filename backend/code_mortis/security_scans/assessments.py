@@ -17,16 +17,23 @@ from code_mortis.schemas.security import (
 
 def read(db, scan):
     tasks = scan.progress.get("tasks", {})
-    proposals = []
-    # The worker assigns assessment positions after file analysis finishes, in inventory order.
-    if scan.stages.get("analysis", {}).get("status") not in {"pending", "running"}:
-        paths = list(scan.coverage.get("inventory", {}))
-        paths.extend(key.removeprefix("analysis:") for key in tasks
-                     if key.startswith("analysis:") and key.removeprefix("analysis:") not in paths)
-        for path in paths:
-            task = tasks.get("analysis:" + path, {})
-            if task.get("status") == "completed":
-                proposals.extend(task.get("result", {}).get("findings", []))
+    proposals, found = [], []
+    analyzing = scan.stages.get("analysis", {}).get("status") in {"pending", "running"}
+    # A requeued scan reruns analysis but keeps its numbered assessments; found rows would duplicate them.
+    assessed = any(key.startswith("assessment:") for key in tasks)
+    paths = list(scan.coverage.get("inventory", {}))
+    paths.extend(key.removeprefix("analysis:") for key in tasks
+                 if key.startswith("analysis:") and key.removeprefix("analysis:") not in paths)
+    for path in paths:
+        task = tasks.get("analysis:" + path, {})
+        if task.get("status") == "completed":
+            findings = task.get("result", {}).get("findings", [])
+            # The worker assigns assessment positions after file analysis finishes, in inventory order.
+            # Until then, rows use a path-based ID that stays stable while other files finish.
+            if analyzing and not assessed:
+                found.extend((f"found:{digest(path)[:16]}:{index}", proposal) for index, proposal in enumerate(findings))
+            elif not analyzing:
+                proposals.extend(findings)
     proposals = {str(position): proposal for position, proposal in enumerate(proposals)}
     for key, task in tasks.items():
         if key.startswith("assessment:") and key.removeprefix("assessment:").isdigit():
@@ -39,7 +46,9 @@ def read(db, scan):
             if fingerprint := value.get("fingerprint"):
                 fingerprints[fingerprint] = row.finding_id
     running = scan.status in {"queued", "running", "blocked"}
-    items = []
+    items = [] if not running else [SecurityAssessmentOut(id=identity, status="queued", outcome="pending", progress_phase="found",
+        proposal={key: value for key, value in proposal.items() if key in SecurityProposal.model_fields})
+        for identity, proposal in found]
     for position in sorted(proposals, key=int):
         proposal = proposals[position]
         task = tasks.get(f"assessment:{position}", {})

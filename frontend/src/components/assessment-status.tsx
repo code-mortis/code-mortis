@@ -21,6 +21,7 @@ function feedback(candidate: Assessment) {
   if (candidate.finding_id && candidate.is_new) return { label: "New validated finding", description: "Confirmed by evidence and saved as a new finding." };
   if (candidate.finding_id) return { label: "Repeated observation", description: "Matches an existing finding from review history." };
   if (candidate.result?.verdict === "rejected") return { label: "Not supported", description: "The evidence did not support this proposed issue." };
+  if (candidate.status === "found" || candidate.progress_phase === "found") return { label: "Found · awaiting assessment", description: "Found while analysis is running. Assessment starts after analysis finishes, and can still reject it." };
   if (candidate.status === "running" || candidate.progress_phase === "validating") return { label: "Assessing", description: "Checking evidence before accepting this proposed finding." };
   if (candidate.status === "queued") return { label: "Awaiting assessment", description: "Queued for assessment." };
   return { label: "Withheld", description: "Not accepted as a finding because assessment was uncertain or incomplete." };
@@ -34,6 +35,7 @@ export function AssessmentStatus({ candidate, inCard = false, securityOutcome }:
   let value = "partial";
   if (candidate.finding_id || (candidate.assessment_only && candidate.result?.verdict === "confirmed")) value = "completed";
   else if (candidate.result?.verdict === "rejected") value = "rejected";
+  else if (candidate.status === "found") value = "queued";
   else if (active(candidate.status)) value = candidate.status;
   return <Tooltip>
     <TooltipTrigger asChild><span tabIndex={inCard ? undefined : 0} className={`inline-flex cursor-pointer ${badgeRadius} outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring`}>

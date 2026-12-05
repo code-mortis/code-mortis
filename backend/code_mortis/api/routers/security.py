@@ -171,7 +171,7 @@ def scan_detail(scan_id: str, db: DB, user: USER):
     outcomes = dict(db.execute(select(SecurityOccurrence.outcome, func.count()).join(SecurityFinding).where(
         SecurityOccurrence.scan_id == scan.id, SecurityFinding.repository_id == repo.id)
         .group_by(SecurityOccurrence.outcome)).all())
-    finding_counts = dict(Counter(row["state"] for row in scan_finding_snapshots(db, scan)))
+    finding_counts = dict(Counter(row["state"] for row in scan_finding_snapshots(db, scan, live=True)))
     events = db.scalars(scan_events(scan.id).order_by(
         SecurityActivity.created_at.desc(), SecurityActivity.id.desc())).all()
     return SecurityScanDetail(repository=repo_out(db, repo), scan=public,
@@ -286,11 +286,20 @@ def report(scan_id: str, db: DB, user: USER, format: Literal["json", "markdown"]
                     headers={"Content-Disposition": f'attachment; filename="security-{scan.id}.{extension}"'})
 
 
-def scan_finding_snapshots(db, scan):
+def scan_finding_snapshots(db, scan, *, live=False):
     snapshots = scan.report.get("findings", []) if scan.report else [
         {**row.snapshot, "finding_id": row.finding_id, "outcome": row.outcome}
         for row in db.scalars(select(SecurityOccurrence).join(SecurityFinding).where(
             SecurityOccurrence.scan_id == scan.id, SecurityFinding.repository_id == scan.repository_id))]
+    if live and not scan.report and scan.status in {"queued", "running", "blocked"} and not scan.cancel_requested:
+        fixed = [key.removeprefix("verification:") for key, task in scan.progress.get("tasks", {}).items()
+                 if key.startswith("verification:") and task.get("status") == "completed"
+                 and (task.get("result") or {}).get("verdict") == "fixed"]
+        # Checkpointed model verdicts only; the closing transaction can still record them as not observed.
+        for finding in db.scalars(select(SecurityFinding).where(
+                SecurityFinding.repository_id == scan.repository_id, SecurityFinding.id.in_(fixed))):
+            snapshots.append({**repository_security.finding_snapshot(finding), "finding_id": finding.id, "outcome": "fixing",
+                              "state": "resolved" if finding.state in {"open", "accepted_risk"} else finding.state})
     return [{**row, "state": row.get("state") if row.get("state") in {"open", "resolved", "false_positive", "accepted_risk"} else "unknown"}
             for row in snapshots]
 
@@ -368,14 +377,14 @@ def scan_findings(scan_id: str, db: DB, user: USER,
     page: Annotated[int, Query(ge=1, le=1000000)] = 1,
     state: Annotated[list[Literal["open", "resolved", "false_positive", "accepted_risk"]] | None, Query(max_length=100)] = None,
     outcome: Annotated[list[Literal["new", "open_repeat", "resolved_repeat", "false_positive_repeat", "accepted_risk_repeat",
-                                   "repeated", "recorded", "fixed", "not_observed", "uncertain"]] | None, Query(max_length=100)] = None,
+                                   "repeated", "recorded", "fixed", "fixing", "not_observed", "uncertain"]] | None, Query(max_length=100)] = None,
     severity: Annotated[list[Literal["critical", "high", "medium", "low", "unknown"]] | None, Query(max_length=100)] = None,
     kind: Annotated[list[Literal["code", "dependency", "secret", "infrastructure"]] | None, Query(max_length=100)] = None,
     search: Annotated[str, Query(max_length=200)] = "", ordering: SnapshotOrdering = "-severity",
     resolved: bool | None = None,
 ):
     scan, _, _ = scan_access(db, user, scan_id)
-    rows = scan_finding_snapshots(db, scan)
+    rows = scan_finding_snapshots(db, scan, live=True)
     if resolved is not None:
         rows = [row for row in rows if (row.get("outcome") == "fixed") == resolved]
     finding_ids = {identity for row in rows if isinstance(identity := row.get("finding_id"), str) and "\x00" not in identity}
@@ -388,7 +397,7 @@ def scan_findings(scan_id: str, db: DB, user: USER,
         )).all())
     for row in rows:
         saved_outcome = row.get("outcome")
-        row["result"] = saved_outcome if saved_outcome in {"fixed", "not_observed", "uncertain"} else (
+        row["result"] = saved_outcome if saved_outcome in {"fixed", "fixing", "not_observed", "uncertain"} else (
             "recorded" if saved_outcome != "present" else "new" if first_scans.get(row.get("finding_id")) == scan.id
             else f'{row["state"]}_repeat' if row["state"] != "unknown" else "repeated")
     counts = {key: dict(Counter(row.get(key) or "unknown" for row in rows)) for key in ("state", "severity", "kind", "result")}
@@ -407,6 +416,7 @@ def scan_findings(scan_id: str, db: DB, user: USER,
         kind=row.get("kind", "unknown"), evidence=row.get("evidence", {}), version=row.get("version", 0),
         first_scan_id=first_scans.get(row["finding_id"], scan.id), last_scan_id=scan.id,
         rotation=row.get("rotation"), issue={}, created_at=scan.created_at, updated_at=scan.finished_at or scan.created_at,
+        scan_result=row["result"],
     ) for row in items[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]], total=total,
         page=page, page_size=PAGE_SIZE, registered_total=len(rows), state_counts=counts["state"],
         severity_counts=counts["severity"], kind_counts=counts["kind"], result_counts=counts["result"])

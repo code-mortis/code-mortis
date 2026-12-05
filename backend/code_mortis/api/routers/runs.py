@@ -59,12 +59,15 @@ def run_detail(run_id: str, db: DB, user: USER, ordering: RunFindingOrdering = "
         ReviewCandidate.finding_id, func.bool_or(ReviewCandidate.is_new),
     ).where(ReviewCandidate.run_id == run.id, ReviewCandidate.finding_id.is_not(None))
         .group_by(ReviewCandidate.finding_id)).all())
+    summary, early = assessment.summary(db, run), candidate_list.found(db, run)
+    if summary and early:
+        summary = summary.model_copy(update={"candidates": len(early)})
     return RunDetail(
         run=output,
         total_tokens=analytics.run_tokens(db, run),
         pull_request=pr_out(db, pr),
         repository=repo_out(db, repo),
-        assessment=assessment.summary(db, run),
+        assessment=summary,
         occurrences=[
             OccurrenceOut.model_validate(item).model_copy(update={
                 "is_new": new_findings.get(item.finding_id), "current_status": status,
@@ -76,7 +79,7 @@ def run_detail(run_id: str, db: DB, user: USER, ordering: RunFindingOrdering = "
         ],
         resolved_count=resolved_count, resolved_revision=resolved_revision,
         finding_state_counts=finding_state_counts, findings_revision=findings_revision,
-        assessment_revision=run.progress.get("assessment_revision", 0),
+        assessment_revision=candidate_list.found_revision(early) if early else run.progress.get("assessment_revision", 0),
         can_write=remote.get("permissions", {}).get("push", False),
     )
 
@@ -98,10 +101,11 @@ def run_saved_finding(run_id: str, finding_id: str, db: DB, user: USER,
     if not run:
         raise HTTPException(404, "Review run not found.")
     pr_access(db, user, run.pr_id)
-    item = db.scalar(run_findings.scope(run, status).where(Occurrence.finding_id == finding_id))
-    if not item:
+    row = db.execute(run_findings.scope(run, status).add_columns(*run_findings.resolution_columns(status))
+                     .where(Occurrence.finding_id == finding_id)).first()
+    if not row:
         raise HTTPException(404, "Finding not recorded in this run.")
-    return OccurrenceOut.model_validate(item)
+    return run_findings.with_resolution(*row)
 
 
 @router.get("/runs/{run_id}/resolved", response_model=ResolvedPage)

@@ -136,6 +136,7 @@ class SecurityFindingOut(ORMModel):
     issue: dict[str, Any]
     created_at: datetime
     updated_at: datetime
+    scan_result: str | None = None
 
 
 class SecurityActivityOut(ORMModel):
@@ -166,7 +167,7 @@ class SecurityAssessmentOut(StrictModel):
     revision: str = ""
     proposal: dict[str, Any]
     status: Literal["queued", "running", "completed", "failed", "interrupted"]
-    progress_phase: Literal["queued", "checking", "validating", "finished"]
+    progress_phase: Literal["found", "queued", "checking", "validating", "finished"]
     outcome: Literal["pending", "confirmed", "rejected", "uncertain", "failed", "interrupted", "withheld"]
     result: dict[str, Any] | None = None
     error: str | None = None
