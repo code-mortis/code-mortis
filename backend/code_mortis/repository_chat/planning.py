@@ -79,9 +79,14 @@ RULES_TOPIC = re.compile(r"\b(?:rules?|reglas?)\b", re.I)
 RULES_FOLLOWUP = re.compile(r"\b(?:rules|reglas|artifact|artefacto|buttons?|bot[oó]n(?:es)?)\b", re.I)
 
 
+def content_artifacts(item):
+    # A proposed action is not saved content, so it never hides an earlier rule set.
+    return [artifact for artifact in item.get("artifacts", []) if artifact.get("kind") != "action"]
+
+
 def latest_rules(history):
     """The rule set of the newest history turn that saved artifacts, if that turn saved one."""
-    latest = next((item["artifacts"] for item in reversed(history) if item.get("artifacts")), [])
+    latest = next((artifacts for item in reversed(history) if (artifacts := content_artifacts(item))), [])
     return any(artifact.get("kind") == "rules" for artifact in latest)
 
 
@@ -202,7 +207,9 @@ class Lookups(StrictModel):
 
 
 EvidenceKind = Literal["code", "review_runs", "scan_runs", "finding_counts", "finding_observations", "analytics", "context", "diff",
-                       "rules"]
+                       "rules", "run_details", "finding_activity"]
+# Kinds that load only on request, so default turns keep their evidence budget for code and findings.
+ON_REQUEST_KINDS = frozenset({"analytics", "rules", "run_details", "finding_activity"})
 
 
 class Interaction(StrictModel):
@@ -213,7 +220,7 @@ class Interaction(StrictModel):
     message: str = Field(max_length=1800)
     questions: list[ChatQuestion] = Field(max_length=3)
     terms: LookupTerms = Field(max_length=4)
-    evidence_kinds: list[EvidenceKind] = Field(default_factory=list, max_length=9)
+    evidence_kinds: list[EvidenceKind] = Field(default_factory=list, max_length=11)
     trace_code: bool = False
     recent_runs_first: bool = False
     # Word patterns miss many phrasings, so the router also decides whether the message is about the saved rules.

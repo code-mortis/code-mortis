@@ -129,6 +129,39 @@ class ChatRuleSet(StrictModel):
         return self
 
 
+class ActionTarget(StrictModel):
+    """The record an action changes, copied by the server from the turn's evidence."""
+    pull_request_id: str | None = None
+    pull_number: int | None = None
+    finding_id: str | None = None
+    finding_kind: Literal["review", "scan"] | None = None
+    record_id: str | None = None
+    # Shown in the confirm dialog, so the person sees the record and not only model-written text.
+    label: str | None = None
+    path: str | None = None
+    severity: str | None = None
+
+
+class ChatAction(StrictModel):
+    """A proposed Code Mortis action. The user confirms it, and the existing endpoint checks permission."""
+    kind: Literal["action"]
+    action: Literal["start_review", "set_finding_status", "start_scan"]
+    title: Label
+    # The evidence ID of the pull request, review run or finding; null for a scan or this chat's pull request.
+    target: Annotated[str, StringConstraints(pattern=r"^source-[1-9][0-9]{0,9}$")] | None = None
+    status: Literal["open", "resolved", "dismissed", "false_positive", "accepted_risk"] | None = None
+    rationale: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    resolved: ActionTarget | None = None
+
+    @model_validator(mode="after")
+    def matching_fields(self):
+        if (self.action == "set_finding_status") != (self.status is not None):
+            raise ValueError("Only a finding status change has a status.")
+        if self.action == "set_finding_status" and self.target is None or self.action == "start_scan" and self.target:
+            raise ValueError("A status change targets a finding, and a scan has no target.")
+        return self
+
+
 class ChatChoice(StrictModel):
     label: Label
     description: str = Field(min_length=1, max_length=400)
@@ -151,8 +184,10 @@ class ChatQuestion(StrictModel):
 class ChatAnswer(StrictModel):
     message: str = Field(min_length=1)
     citations: list[str] = Field(max_length=32)
-    artifacts: list[ChatDocument | ChatChart | ChatDiagram | ChatRuleSet] = Field(max_length=4)
+    artifacts: list[ChatDocument | ChatChart | ChatDiagram | ChatRuleSet | ChatAction] = Field(max_length=4)
     questions: list[ChatQuestion] = Field(default_factory=list, max_length=3)
+    suggestions: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]] = Field(
+        default_factory=list, max_length=3)
 
 
 class ChatSource(StrictModel):

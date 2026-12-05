@@ -91,7 +91,7 @@ def chat_api(seed, github_stub, client, monkeypatch):
         context = json.loads(next(m["content"] for m in payload["messages"] if m["role"] == "user"))
         bad_citation = state["bad_citation"] or (state.get("correct_once") and "validation_feedback" not in context)
         output = {"message": "Start with app.py [source-1].", "citations": ["unknown" if bad_citation else "source-1"],
-                  "artifacts": [], "questions": [], "plan": None, "output_blocker": None}
+                  "artifacts": [], "questions": [], "suggestions": state.get("suggestions", []), "plan": None, "output_blocker": None}
         if "source_kinds" in context:
             mode = state.get("route", "plan" if state.get("auto_plan") else "repository")
             output = {"mode": mode, "language": state.get("language", "en"), "terms": [] if mode == "conversation" else ["app.py"], "questions": [],
@@ -185,13 +185,13 @@ def test_router_output_fits_the_saved_turn_budget(chat_api, client):
     path, body, state, calls = chat_api
     with transaction() as db:
         repo = db.get(Repository, 22)
-        repo.chat_settings = {"token_budget": 8000}
+        repo.chat_settings = {"token_budget": 9000}
     state["route"] = "conversation"
     turn = submit(client, path, {**body, "output": "auto", "question": "What can you tell me about this repository’s queues?"})
     jobs.execute_job(turn)
     assert client.get(path).json()["turns"][0]["status"] == "done"
     request, = calls
-    assert 512 < request["max_tokens"] < 8000
+    assert 512 < request["max_tokens"] < 9000
     with transaction() as db:
         assert db.scalar(select(AnalysisBudget.charged_tokens)) == 12
 
@@ -387,7 +387,7 @@ def test_a_router_rules_followup_replays_the_saved_rules(chat_api, client):
 def test_a_question_about_rules_loads_the_saved_rules_with_the_default_evidence(chat_api, client):
     path, body, state, _ = chat_api
     jobs.execute_job(submit(client, path, {**body, "output": "auto", "question": "Show all custom rules."}))
-    assert state["lookups"][-1][1]["kinds"] == set(get_args(planning.EvidenceKind)) - {"analytics"}
+    assert state["lookups"][-1][1]["kinds"] == set(get_args(planning.EvidenceKind)) - planning.ON_REQUEST_KINDS | {"rules"}
 
 
 def test_explicit_markdown_quickstart_overrides_incorrect_plan_route(chat_api, client):
@@ -1274,3 +1274,53 @@ def test_artifacts_are_paged_one_artifact_at_a_time(chat_api, client):
     assert [item["name"] for item in last["items"]] == ["f1.txt", "Chart 0", "f0.txt"]
     charts = client.get(url, params={"kind": "chart", "page": 1}).json()
     assert charts["total"] == 14 and {item["kind"] for item in charts["items"]} == {"chart"}
+
+
+def test_actions_resolve_their_target_from_evidence_and_answers_keep_suggestions(chat_api, client):
+    path, body, state, calls = chat_api
+    review = {"kind": "action", "action": "start_review", "title": "Review PR #3", "target": None, "status": None,
+              "rationale": "This pull request has no review yet.",
+              "resolved": {"pull_request_id": "forged", "pull_number": 99, "finding_id": None, "finding_kind": None,
+                           "record_id": None, "label": "Forged", "path": None, "severity": None}}
+    state.update(suggestions=["Which files changed?"], repair_artifact=review, first_artifact={
+        **review, "action": "set_finding_status", "target": "source-1", "status": "dismissed"})
+    question = {**body, "output": "auto", "question": "Start a review of this pull request", "pull_request_id": "pr"}
+    jobs.execute_job(submit(client, path, question))
+    turn = client.get(path).json()["turns"][0]
+    assert turn["status"] == "done", turn["error"]
+    action, = turn["answer"]["artifacts"]
+    assert action["resolved"] == {"pull_request_id": "pr", "pull_number": 3, "finding_id": None,
+                                  "finding_kind": None, "record_id": None, "label": None, "path": None, "severity": None}
+    assert turn["answer"]["suggestions"] == ["Which files changed?"]
+    # The code source cannot be a finding, so the first answer was repaired.
+    assert len(calls) == 3 and "validation_feedback" in provider_context(calls)
+    assert client.get("/api/v1/repositories/22/chat-artifacts").json()["total"] == 0
+
+
+def test_action_targets_come_only_from_matching_evidence():
+    from code_mortis.repository_chat.worker import action_target
+    from code_mortis.reviews.verification import ResultValidationError
+    from code_mortis.schemas.repository_chat import ChatAction
+
+    evidence = {"source-1": {"kind": "scan", "finding_id": "f", "record_id": "scan", "label": "Open redirect",
+                             "path": "api.py", "severity": "high"},
+                "source-2": {"kind": "review", "pr_id": "pr", "pull_request": 3},
+                "source-3": {"kind": "code", "path": "app.py"}}
+
+    def action(**fields):
+        return ChatAction(kind="action", title="Act", rationale="Because.", **fields)
+
+    triage = action_target(action(action="set_finding_status", target="source-1", status="false_positive"), evidence, None)
+    assert (triage.finding_id, triage.finding_kind, triage.record_id) == ("f", "scan", "scan")
+    assert (triage.label, triage.path, triage.severity) == ("Open redirect", "api.py", "high")
+    assert action_target(action(action="start_review", target="source-2"), evidence, None).pull_request_id == "pr"
+    assert action_target(action(action="start_scan"), evidence, None).model_dump(exclude_none=True) == {}
+    for invalid in (action(action="set_finding_status", target="source-1", status="dismissed"),
+                    action(action="set_finding_status", target="source-3", status="open"),
+                    action(action="start_review", target="source-3"), action(action="start_review")):
+        with pytest.raises(ResultValidationError):
+            action_target(invalid, evidence, None)
+    with pytest.raises(ValueError):
+        action(action="start_scan", target="source-1")
+    with pytest.raises(ValueError):
+        action(action="start_review", status="open")

@@ -7,8 +7,10 @@ import { api, type ApiError, type Schema } from "./api";
 import { toast } from "sonner";
 import { active, date, Empty, ErrorNotice, FeatureOff, ListDate, Loading, Markdown } from "./components/common";
 import { breadcrumbActionsId } from "./components/app-breadcrumb";
-import { artifactText, ChartPreview, ChatArtifact, chatArtifactIcon, chatArtifactName, DiagramPreview } from "./components/repository-chat-artifact";
+import { artifactText, ChartPreview, ChatArtifact, chatArtifactIcon, chatArtifactName, DiagramPreview, type Artifact } from "./components/repository-chat-artifact";
+import { ChatActionCard, type ChatAction } from "./components/repository-chat-action";
 import { ChatQuestions } from "./components/repository-chat-questions";
+import { useChatMentions } from "./components/chat-mentions";
 import { Button } from "./components/ui/button";
 import { Combobox, ComboboxCollection, ComboboxContent, ComboboxEmpty, ComboboxGroup, ComboboxInput, ComboboxItem, ComboboxLabel, ComboboxList, ComboboxTrigger } from "./components/ui/combobox";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./components/ui/dialog";
@@ -26,7 +28,6 @@ import { downloadTextFile } from "./lib/text-download";
 
 type ChatTurn = Schema["ChatTurnOut"];
 type ChatSource = Schema["ChatSource"];
-type Artifact = Schema["ChatAnswer"]["artifacts"][number];
 type Output = NonNullable<Schema["ChatInput"]["output"]>;
 type ModelChoice = { connection_id: string; model: string };
 type Effort = Schema["ChatInput"]["effort"];
@@ -80,6 +81,9 @@ const authError = (error?: ApiError | null) => [401, 403, 404, 409].includes(err
 const pendingLabel = (status: string, phase?: keyof typeof chatPhases) => phase
   ? chatPhases[phase] : status === "queued" ? chatPhases.queued : "Thinking…";
 const artifactId = (turnId: string, index: number) => turnId + "-" + index;
+// Keep each artifact's saved index so its ID stays stable when actions are left out.
+const savedArtifacts = (turnId: string, answer?: ChatTurn["answer"]): ArtifactEntry[] => (answer?.artifacts ?? []).flatMap(
+  (artifact, index) => artifact.kind === "action" ? [] : [{ id: artifactId(turnId, index), artifact }]);
 const artifactType = { plan: "Plan", file: "File", chart: "Chart", diagram: "Diagram", rules: "Rules" } as const;
 const ruleSuggestionQuestion = "Propose review rules for this repository.";
 
@@ -320,13 +324,16 @@ function AnswerText({ repositoryId, repositoryName, turn, openFinding, openFile 
   const links = new Map<string, string>();
   const actions = new Map<string, () => void>();
   const references = sources.flatMap(({ id, pathToEvidence, open }, index) => {
-    if (!pathToEvidence || !/^source-[0-9]+$/.test(id)) return [];
+    if (!/^source-[0-9]+$/.test(id)) return [];
     const marker = "#chat-citation-" + index;
-    links.set(marker, pathToEvidence);
+    // A source without its own page, such as repository context, still renders as a citation pill.
+    links.set(marker, pathToEvidence ?? "");
     if (open) actions.set(marker, open);
     return ["[" + id + "]: " + marker];
   });
-  const content = [turn.answer.message, references.join("\n")].join("\n\n");
+  // Models sometimes format a citation as code; show it as the citation it is.
+  const message = turn.answer.message.replace(/`\[?(source-[0-9]+)\]?`/g, (text, id: string) => cited.has(id) ? "[" + id + "]" : text);
+  const content = [message, references.join("\n")].join("\n\n");
   const sourceTypes = { code: "Code", graph: "Code graph", scan: "Security scan", review: "Review", context: "Repository context", diff: "Change", rule: "Custom rule" };
   return <>
     <Markdown gfm links={false} citations={links} onCitationClick={(marker, event) => openInPlace(event, actions.get(marker))} className="wrap-anywhere text-[0.9375rem] leading-[1.7] [&_p]:max-w-[72ch] [&_h1]:text-xl [&_h2]:text-lg [&_h3]:text-base">{content}</Markdown>
@@ -496,9 +503,9 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
   retryable: boolean;
 }) {
   const questions = turn.answer?.questions ?? [];
-  const entries = turn.answer?.artifacts.map((artifact, index) => ({
-    id: artifactId(turn.id, index), artifact,
-  })) ?? [];
+  const entries = savedArtifacts(turn.id, turn.answer);
+  const actions = (turn.answer?.artifacts ?? []).filter((artifact): artifact is ChatAction => artifact.kind === "action");
+  const suggestions = interactive ? turn.answer?.suggestions ?? [] : [];
   const savedFinding = turn.finding;
   const findingSource = savedFinding && turn.sources.find((source) => source.finding_id === savedFinding.finding_id
     && source.kind === savedFinding.kind);
@@ -550,6 +557,12 @@ function Turn({ repositoryId, repositoryName, locationState, turn, progress, int
         </section>)}
         {entries.some(({ artifact }) => artifact.kind !== "diagram" && artifact.kind !== "chart") && <div className="overflow-hidden rounded-lg border [&_button]:rounded-none [&_button]:px-3">
           <ChatArtifactList entries={entries.filter(({ artifact }) => artifact.kind !== "diagram" && artifact.kind !== "chart")} open={openArtifact} />
+        </div>}
+        {actions.map((action, index) => <ChatActionCard key={index} action={action} repositoryId={repositoryId} enabled={!busy} />)}
+        {suggestions.length > 0 && !busy && <div role="group" aria-label="Suggested follow-up questions" className="flex flex-wrap gap-2">
+          {suggestions.map((suggestion) => <Button key={suggestion} type="button" size="sm" variant="outline"
+            className="h-auto min-h-8 whitespace-normal rounded-full text-left font-normal pointer-coarse:min-h-11"
+            onClick={() => reply(suggestion, "auto")}>{suggestion}</Button>)}
         </div>}
       </> : active(turn.status) ? <div className="space-y-3">
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -622,6 +635,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   const [openedFinding, setOpenedFinding] = useState<OpenedFinding | null>(null);
   const [openedFile, setOpenedFile] = useState<OpenedFile | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const focusAfterMove = useRef(false);
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
   const path = "/repositories/" + repositoryId + "/chats";
   const historyRoot = ["repository-chat", scope, path, "history"] as const;
@@ -699,9 +713,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   const chat = live?.blocked ? undefined : authorizedChat;
   const activeTurn = chat?.turns.find((turn) => active(turn.status));
   const lastTurn = chat?.turns.at(-1);
-  const entries = [...(chat?.turns ?? [])].reverse().flatMap(({ id, answer }) => (answer?.artifacts ?? []).map((artifact, index) => ({
-    id: artifactId(id, index), artifact,
-  })));
+  const entries = [...(chat?.turns ?? [])].reverse().flatMap(({ id, answer }) => savedArtifacts(id, answer));
   const artifact = entries.find(({ id }) => id === openedArtifact)?.artifact;
   const [model, setModel] = useState<ModelChoice | null>(savedModel);
   const clearModel = useCallback(() => setModel(null), []);
@@ -833,8 +845,11 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
           void cache.invalidateQueries({ queryKey: historyKey });
           selectChat(chatId);
         }
-        // The composer can remount when the first message moves it to the bottom, so restore focus after render.
-        if (!reply) requestAnimationFrame(() => messageInput.current?.focus());
+        // The composer remounts when the first message moves it to the bottom, which can happen after this frame.
+        if (!reply) {
+          focusAfterMove.current = empty;
+          requestAnimationFrame(() => messageInput.current?.focus());
+        }
       },
     });
   }
@@ -871,6 +886,13 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
       : lastTurn?.status === "done" ? "Answer ready." : lastTurn?.status === "cancelled" ? "Answer cancelled." : "";
 
   const empty = !invalidChat && !invalidFinding && !detail.error && !selectedUnavailable && !chat?.turns.length;
+  // The moved composer stays disabled until the new chat loads; focus it once it can take input.
+  const composerDisabled = cannotEdit && !send.isPending;
+  useEffect(() => {
+    if (empty || composerDisabled || !focusAfterMove.current) return;
+    focusAfterMove.current = false;
+    messageInput.current?.focus();
+  }, [empty, composerDisabled]);
   const toolbar = <>
     {admin && <Button asChild variant="ghost" size="icon" className="pointer-coarse:size-11" tooltip="Chat settings">
       <Link to={`/repositories/${repositoryId}/settings?tab=chat`} aria-label="Chat settings"><Settings2 aria-hidden="true" /></Link>
@@ -899,6 +921,9 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
 
   // Show the count only near the limit, so it does not distract during normal use.
   const nearLimit = questionLimit !== undefined && draft.question.length >= questionLimit * 0.8;
+  const mentions = useChatMentions({ repositoryId, commitSha: selected ? chat?.commit_sha ?? null : undefined,
+    headSha: requestedScope.pr ? requestedPull.data?.pull_request.head_sha : undefined, value: draft.question,
+    limit: questionLimit, input: messageInput });
   const composerForm = <form className="grid w-full gap-2" onSubmit={submit}>
     {needsConnection && <div className="flex gap-2.5 rounded-xl bg-warning/8 px-3.5 py-3 text-sm text-warning">
       <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
@@ -907,7 +932,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
     </div>}
     <ErrorNotice error={send.error} title="Could not send message" />
     <ErrorNotice error={cancel.error} title="Could not cancel the answer" />
-    <div className="cursor-text rounded-3xl bg-muted/70 p-2.5 transition-shadow focus-within:ring-2 focus-within:ring-ring/40 dark:bg-muted/50"
+    <div className="relative cursor-text rounded-3xl bg-muted/70 p-2.5 transition-shadow focus-within:ring-2 focus-within:ring-ring/40 dark:bg-muted/50"
       onClick={(event) => { if (event.target === event.currentTarget || event.target === toolbarRow.current) messageInput.current?.focus(); }}>
       {attachedFinding && <div className="px-1.5 pt-0.5">
         <FindingContext finding={attachedFinding} {...findingMetadata} open={setOpenedFinding}
@@ -917,7 +942,8 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
           }} />
       </div>}
       <label className="sr-only" htmlFor={scope + "-message"}>Message</label>
-      <Textarea id={scope + "-message"} ref={messageInput} className="min-h-11 max-h-48 resize-none border-0 bg-transparent px-2.5 py-2 text-[0.9375rem] leading-relaxed shadow-none focus-visible:ring-0 dark:bg-transparent [field-sizing:content]"
+      {mentions.list}
+      <Textarea {...mentions.inputProps} id={scope + "-message"} ref={messageInput} className="min-h-11 max-h-48 resize-none border-0 bg-transparent px-2.5 py-2 text-[0.9375rem] leading-relaxed shadow-none focus-visible:ring-0 dark:bg-transparent [field-sizing:content]"
         rows={1} placeholder="Ask about this repository…" aria-describedby={nearLimit ? scope + "-count" : undefined} value={draft.question} maxLength={questionLimit}
         // Read-only while sending keeps focus in the field; disabled would drop it.
         disabled={cannotEdit && !send.isPending} readOnly={send.isPending}
@@ -925,7 +951,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
         onChange={(event) => editDraft(event.currentTarget.value,
           draft.output === "rules" && event.currentTarget.value !== ruleSuggestionQuestion ? "auto" : draft.output)}
         onKeyDown={(event) => {
-          if (event.key !== "Enter" || event.nativeEvent.isComposing || event.altKey || event.shiftKey) return;
+          if (mentions.keyDown(event) || event.key !== "Enter" || event.nativeEvent.isComposing || event.altKey || event.shiftKey) return;
           event.preventDefault();
           // Browsers insert nothing for ⌘/Ctrl + Enter; insertText keeps the controlled value and undo history.
           if (event.metaKey || event.ctrlKey) document.execCommand("insertText", false, "\n");

@@ -46,7 +46,8 @@ function ArtifactList({ repositoryId, admin }: { repositoryId: string; admin: bo
     retry: false,
     gcTime: 0,
   });
-  const artifact = opened && detail.data?.turns.find((turn) => turn.id === opened.turn_id)?.answer?.artifacts[opened.index];
+  const saved = opened && detail.data?.turns.find((turn) => turn.id === opened.turn_id)?.answer?.artifacts[opened.index];
+  const artifact = saved && saved.kind !== "action" ? saved : undefined;
 
   return <section className="mx-auto w-full max-w-[52rem]">
     <div className="mb-4 flex flex-wrap items-end justify-between gap-3">

@@ -234,7 +234,7 @@ function SecurityRepositoryActions({ repository, summary, admin, onRun }: {
   </DropdownMenu>;
 }
 
-function ScanDialog({ repositoryId, onClose, retry, returnTo }: { repositoryId: number; user: User; onClose: () => void; retry?: Scan; returnTo?: HTMLElement | null }) {
+export function ScanDialog({ repositoryId, onClose, retry, returnTo }: { repositoryId: number; user?: User; onClose: () => void; retry?: Scan; returnTo?: HTMLElement | null }) {
   const focus = useReturnFocus(returnTo);
   const repo = useApi<SecurityRepo>(`/security/repositories/${repositoryId}`);
   const connections = useApi<Connection[]>(`/connections?repository_id=${repositoryId}`);

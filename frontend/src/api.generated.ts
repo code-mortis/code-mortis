@@ -2290,6 +2290,28 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * ActionTarget
+         * @description The record an action changes, copied by the server from the turn's evidence.
+         */
+        ActionTarget: {
+            /** Pull Request Id */
+            pull_request_id?: string | null;
+            /** Pull Number */
+            pull_number?: number | null;
+            /** Finding Id */
+            finding_id?: string | null;
+            /** Finding Kind */
+            finding_kind?: ("review" | "scan") | null;
+            /** Record Id */
+            record_id?: string | null;
+            /** Label */
+            label?: string | null;
+            /** Path */
+            path?: string | null;
+            /** Severity */
+            severity?: string | null;
+        };
         /** ActivityFeed */
         ActivityFeed: {
             /** Running */
@@ -3037,6 +3059,31 @@ export interface components {
             /** Value */
             value: number;
         };
+        /**
+         * ChatAction
+         * @description A proposed Code Mortis action. The user confirms it, and the existing endpoint checks permission.
+         */
+        ChatAction: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "action";
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "start_review" | "set_finding_status" | "start_scan";
+            /** Title */
+            title: string;
+            /** Target */
+            target?: string | null;
+            /** Status */
+            status?: ("open" | "resolved" | "dismissed" | "false_positive" | "accepted_risk") | null;
+            /** Rationale */
+            rationale: string;
+            resolved?: components["schemas"]["ActionTarget"] | null;
+        };
         /** ChatAnswer */
         ChatAnswer: {
             /** Message */
@@ -3044,9 +3091,11 @@ export interface components {
             /** Citations */
             citations: string[];
             /** Artifacts */
-            artifacts: (components["schemas"]["ChatDocument"] | components["schemas"]["ChatChart"] | components["schemas"]["ChatDiagram"] | components["schemas"]["ChatRuleSet"])[];
+            artifacts: (components["schemas"]["ChatDocument"] | components["schemas"]["ChatChart"] | components["schemas"]["ChatDiagram"] | components["schemas"]["ChatRuleSet"] | components["schemas"]["ChatAction"])[];
             /** Questions */
             questions?: components["schemas"]["ChatQuestion"][];
+            /** Suggestions */
+            suggestions?: string[];
         };
         /** ChatArtifactPage */
         ChatArtifactPage: {
