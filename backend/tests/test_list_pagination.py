@@ -2,14 +2,17 @@ from datetime import timedelta
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import update
+from sqlalchemy import select, update
 from test_inbox import pull, run
 
 from code_mortis.core.db import now, transaction
 from code_mortis.integrations import github
 from code_mortis.models import (
+    AnalysisPlan,
+    AnalysisTask,
     Finding,
     FindingVerification,
+    Job,
     Occurrence,
     PullRequest,
     ReviewCandidate,
@@ -275,6 +278,135 @@ def test_run_findings_preserve_historical_membership_evidence_counts_and_pages(s
     assert client.get("/api/v1/runs/missing/findings").status_code == 404
     for params in [{"status": "dismissed"}, {"page": 0}, {"q": "x" * 257}, {"outcome": "invalid"}, {"severity": "urgent"}, {"unknown": "ignored"}]:
         assert client.get(path, params=params).status_code == 422
+
+
+def test_run_resolved_tab_lists_verified_fixes_with_github_resolution_state(seed, github_stub, client):
+    cases = {"resolved": ("completed", "fixed", "resolved"), "pending": ("completed", "fixed", "pending"),
+             "applying": ("completed", "fixed", "applying"), "waiting": ("completed", "fixed", "not_applicable"),
+             "skipped": ("completed", "fixed", "skipped"), "still": ("completed", "still_present", "not_applicable"),
+             "queued": ("queued", None, "not_applicable"), "seen": ("completed", "fixed", "not_applicable"),
+             "sibling": ("completed", "fixed", "skipped")}
+    with transaction() as db:
+        pr = db.get(PullRequest, "pr")
+        original = run(db, pr, "completed", "original", head_sha="f" * 40)
+        current = run(db, pr, "running", "current")
+        current.config = {"pipeline_version": 2}
+        sibling = run(db, pr, "completed", "sibling")
+        for name, (status, verdict, resolution) in cases.items():
+            db.add(Finding(id=name, pr_id=pr.id, fingerprint=name, status="open", path=f"{name}.py", content=name,
+                           severity="high", category="bug", start_line=1, end_line=1, last_seen_run_id=original.id))
+            db.flush()
+            db.add(Occurrence(id=f"occ-{name}", run_id=original.id, finding_id=name, snapshot={"path": f"{name}.py"}))
+            db.flush()
+            db.add(FindingVerification(finding_id=name, run_id=current.id, occurrence_id=f"occ-{name}",
+                head_sha=current.head_sha, finding_version=0, status=status, verdict=verdict, resolution=resolution,
+                error="Assessment observed it again." if name == "skipped" else None))
+        db.add(Occurrence(id="occ-seen-again", run_id=current.id, finding_id="seen", snapshot={"path": "seen.py"}))
+        # Finalize skips a fix that any run at this head observed, so it is not listed as fixed.
+        db.add(Occurrence(id="occ-sibling-again", run_id=sibling.id, finding_id="sibling", snapshot={"path": "sibling.py"}))
+    path = "/api/v1/runs/current/findings"
+    page = client.get(path, params={"status": "resolved"}).json()
+    assert {item["finding_id"]: item["resolution_state"] for item in page["items"]} == {
+        "resolved": "resolved", "pending": "resolving", "applying": "resolving", "waiting": "awaiting_review", "skipped": "not_resolved"}
+    assert {item["finding_id"]: item["resolution_error"] for item in page["items"] if item["resolution_error"]} == {
+        "skipped": "Assessment observed it again."}
+    detail = client.get(path + "/skipped", params={"status": "resolved"}).json()
+    assert (detail["resolution_state"], detail["resolution_error"]) == ("not_resolved", "Assessment observed it again.")
+    assert client.get(path + "/still", params={"status": "resolved"}).status_code == 404
+    assert client.get(path + "/seen", params={"status": "resolved"}).status_code == 404
+    assert client.get(path + "/seen").status_code == 200
+    assert client.get(path + "/sibling", params={"status": "resolved"}).status_code == 404
+    before = client.get("/api/v1/runs/current").json()
+    assert before["finding_state_counts"]["resolved"] == 5
+    with transaction() as db:
+        db.scalar(select(FindingVerification).where(FindingVerification.finding_id == "pending")).resolution = "resolved"
+    after = client.get("/api/v1/runs/current").json()
+    assert after["finding_state_counts"] == before["finding_state_counts"]
+    assert after["findings_revision"] != before["findings_revision"]
+    with transaction() as db:
+        db.get(ReviewRun, "current").status = "completed"
+    ids = {item["finding_id"] for item in client.get(path, params={"status": "resolved"}).json()["items"]}
+    assert ids == {"resolved", "pending", "applying", "skipped"}
+
+
+def test_candidate_pages_show_validated_analysis_comments_before_save(seed, github_stub, client):
+    def comment(path, line, severity):
+        return {"path": path, "start_line": line, "end_line": line, "severity": severity, "category": "bug",
+                "content": f"Issue in {path}"}
+
+    with transaction() as db:
+        pr = db.get(PullRequest, "pr")
+        current = run(db, pr, "running", "run")
+        current.config = {"assessment_policy": 1}
+        other = run(db, pull(db, "other"), "running", "other-run")
+        for identity, owner in [("plan", current), ("other-plan", other)]:
+            db.add(Job(id=f"job-{identity}", kind="review", status="running", payload={"run_id": owner.id}))
+            db.flush()
+            db.add(AnalysisPlan(id=identity, job_id=f"job-{identity}", repository_id=pr.repository_id,
+                                run_id=owner.id, snapshot={}))
+            db.flush()
+        for key, status, result in [
+            ("b", "completed", {"kind": "final", "completed_units": [], "comments": [comment("b.py", 1, "low")]}),
+            ("a", "completed", {"kind": "final", "completed_units": [],
+                                "comments": [comment("a.py", 9, "high"), comment("a.py", 2, "critical")]}),
+            ("expansion", "completed", {"kind": "expansion", "selections": []}),
+            ("running", "running", None),
+        ]:
+            db.add(AnalysisTask(id=f"task-{key}", plan_id="plan", key=key, stage="analysis", input_hash="0" * 64,
+                                scope=[], dependencies=[], status=status, result=result))
+        db.add(AnalysisTask(id="task-other", plan_id="other-plan", key="x", stage="analysis", input_hash="0" * 64,
+                            scope=[], dependencies=[], status="completed",
+                            result={"kind": "final", "completed_units": [], "comments": [comment("secret.py", 1, "high")]}))
+        current.progress = {"analysis_plan_id": "plan", "execution": "job-plan:1"}
+    path = "/api/v1/runs/run/candidates"
+    page = client.get(path).json()
+    assert [item["id"] for item in page["items"]] == ["found:task-a:1", "found:task-a:0", "found:task-b:0"]
+    assert {item["status"] for item in page["items"]} == {"found"}
+    assert page["total"] == page["registered_total"] == 3
+    assert page["outcome_counts"] == {"new": 0, "repeated": 0, "rejected": 0, "withheld": 0, "pending": 3}
+    assert page["severity_counts"] == {"critical": 1, "high": 1, "medium": 0, "low": 1}
+    assert page["category_counts"] == {"bug": 3}
+    ordered = client.get(path, params={"ordering": "position"}).json()["items"]
+    assert [(item["snapshot"]["path"], item["snapshot"]["start_line"]) for item in ordered] == [("a.py", 2), ("a.py", 9), ("b.py", 1)]
+    assert client.get(path, params={"severity": "low"}).json()["total"] == 1
+    assert client.get(path, params={"outcome": "rejected"}).json()["total"] == 0
+    assert client.get(path, params={"q": "B.PY"}).json()["items"][0]["id"] == "found:task-b:0"
+    assert client.get(path, params={"page_size": 10, "page": 9}).json()["page"] == 1
+    detail = client.get("/api/v1/runs/run").json()
+    assert (detail["assessment"]["candidates"], detail["assessment"]["pending"]) == (3, 0)
+    assert detail["assessment_revision"] == page["revision"]
+    with transaction() as db:
+        db.add(AnalysisTask(id="task-c", plan_id="plan", key="c", stage="analysis", input_hash="0" * 64, scope=[],
+                            dependencies=[], status="completed",
+                            result={"kind": "final", "completed_units": [], "comments": [comment("c.py", 1, "low")]}))
+    grown = client.get("/api/v1/runs/run").json()["assessment_revision"]
+    assert grown != page["revision"] and client.get(path).json()["revision"] == grown
+    assert client.get(path + "/found:task-a:0").status_code == 404
+    with transaction() as db:
+        db.get(ReviewRun, "run").progress = {"analysis_plan_id": "other-plan", "execution": "job-other-plan:1"}
+    assert client.get(path).json()["total"] == 0
+    with transaction() as db:
+        db.get(ReviewRun, "run").progress = {"analysis_plan_id": "plan", "execution": "job-resumed:1"}
+    assert client.get(path).json()["total"] == 0
+    with transaction() as db:
+        current = db.get(ReviewRun, "run")
+        current.progress, current.config = {"analysis_plan_id": "plan", "execution": "job-plan:1"}, {}
+    assert client.get(path).json()["total"] == 0
+    with transaction() as db:
+        db.get(ReviewRun, "run").config = {"assessment_policy": 1}
+    with transaction() as db:
+        current = db.get(ReviewRun, "run")
+        current.progress, current.cancel_requested = {"analysis_plan_id": "plan", "execution": "job-plan:1"}, True
+    assert client.get(path).json()["total"] == 0
+    with transaction() as db:
+        current = db.get(ReviewRun, "run")
+        current.cancel_requested = False
+        current.progress = {"analysis_plan_id": "plan", "execution": "job-plan:1", "analysis_saved": True}
+        db.add(ReviewCandidate(id="saved", run_id="run", position=0, snapshot=comment("a.py", 2, "critical")))
+    saved = client.get(path).json()
+    assert [item["id"] for item in saved["items"]] == ["saved"] and saved["items"][0]["status"] == "queued"
+    assert saved["revision"] == client.get("/api/v1/runs/run").json()["assessment_revision"] == 0
+    assert client.get("/api/v1/runs/run").json()["assessment"]["candidates"] == 1
 
 
 @pytest.mark.parametrize("endpoint", ["resolved", "findings", "findings/example"])

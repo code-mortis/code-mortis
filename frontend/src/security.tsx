@@ -383,7 +383,7 @@ const scanFindingResults = {
   new: "New findings", open_repeat: "Open repeats", resolved_repeat: "Resolved repeats",
   false_positive_repeat: "False-positive repeats", accepted_risk_repeat: "Accepted-risk repeats",
   repeated: "Repeats with unknown status", recorded: "Unclassified observations",
-  fixed: "Verified fixes", not_observed: "Not observed", uncertain: "Verification uncertain",
+  fixed: "Verified fixes", fixing: "Fixes awaiting scan close", not_observed: "Not observed", uncertain: "Verification uncertain",
 };
 
 function useFindingGroups<T extends { id?: string; finding_id?: unknown }>(path: string, states: string[]) {
@@ -469,7 +469,7 @@ function Findings({ repositoryId, scanId, state }: { repositoryId: number; scanI
     setParams(next, { replace: key === "search" });
   }
   const description = scanId && {
-    open: "Findings open when this scan was recorded. Later status changes do not change this list.",
+    open: "Findings open when this scan was recorded. While the scan runs, verified fixes stay here until the scan closes and confirms them. Later status changes do not change this list.",
     accepted_risk: "Findings recorded as accepted risks in this scan.",
     false_positive: "Findings recorded as false positives in this scan.",
     resolved: "Findings recorded as resolved in this scan. Later status changes do not change this list.",
@@ -488,6 +488,7 @@ function Findings({ repositoryId, scanId, state }: { repositoryId: number; scanI
       {groups.filter((group) => group.total > 0).map((group) => <section key={group.state} aria-label={`${label(group.state)} findings`}>
         <div className={`${listPanel} flex flex-col`}>
           {group.items.map((finding) => <FindingCard key={finding.id} evidence={{ path: finding.path, content: finding.title, severity: finding.severity, category: finding.kind }}
+            state={finding.scan_result === "fixing" && <Status value="queued" label="Fixed · awaiting scan close" showSpinner={false} />}
             onClick={() => change("finding", finding.id)} />)}
           <Pagination {...pagination(group)} label={`${group.state} findings`} />
         </div>
@@ -673,8 +674,8 @@ function SecurityAssessments({ scan, summary, onOpen }: {
     <section aria-label="Security assessments" className={items.length ? `${listPanel} flex flex-col` : undefined}>
       {!data && query.isPending ? <Loading /> : items.length ? items.map((item) => <FindingCard key={item.id}
         evidence={{ ...item.proposal, content: item.proposal.title }} state={<AssessmentBadge item={item} inCard />}
-        onClick={(event) => onOpen(item.id, event.currentTarget)} />) : !query.error && <Empty title={data?.registered_total ? "No assessments match these filters" : "No candidates to assess"}>
-        <p>{data?.registered_total ? "Try another search, result, severity, or type." : active(scan.status) ? "Candidates appear after file analysis finishes." : "No candidates were produced for assessment."}</p>
+        onClick={item.progress_phase === "found" ? undefined : (event) => onOpen(item.id, event.currentTarget)} />) : !query.error && <Empty title={data?.registered_total ? "No assessments match these filters" : "No candidates to assess"}>
+        <p>{data?.registered_total ? "Try another search, result, severity, or type." : active(scan.status) ? "Candidates appear here as file analysis finds them." : "No candidates were produced for assessment."}</p>
         {!!data?.registered_total && <Button variant="outline" className="mt-4" onClick={() => { const next = new URLSearchParams(params); for (const key of ["q", "outcome", "severity", "category"]) next.delete(`assessment_${key}`); setParams(next); searchInput.current?.focus(); }}>View all assessments</Button>}
       </Empty>}
       <Pagination {...pagination} label="assessments" />

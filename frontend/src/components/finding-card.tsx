@@ -12,12 +12,12 @@ export function FindingCategory({ value }: { value: string }) {
 
 export function FindingCard({ evidence, state, onClick }: {
   evidence: Record<string, unknown>;
-  state?: ReactNode; onClick: MouseEventHandler<HTMLButtonElement>;
+  state?: ReactNode; onClick?: MouseEventHandler<HTMLButtonElement>;
 }) {
   const path = String(evidence.path ?? "Path not recorded");
   const slash = path.lastIndexOf("/");
-  return <button type="button" data-slot="finding-card" aria-haspopup="dialog" onClick={onClick}
-    className="group grid w-full min-w-0 gap-x-4 gap-y-1.5 px-4 py-3 text-left transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:grid-cols-[minmax(0,1fr)_auto] sm:px-5">
+  const layout = "grid w-full min-w-0 gap-x-4 gap-y-1.5 px-4 py-3 text-left sm:grid-cols-[minmax(0,1fr)_auto] sm:px-5";
+  const content = <>
     <span className="line-clamp-2 min-w-0 break-words text-sm font-medium leading-5 [overflow-wrap:anywhere]">{String(evidence.content ?? "Finding evidence").replaceAll(/[*`#]/g, "")}</span>
     <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground sm:col-start-1 sm:flex-nowrap">
       <span className="flex min-w-0 flex-wrap items-center gap-2 sm:shrink-0">
@@ -32,6 +32,10 @@ export function FindingCard({ evidence, state, onClick }: {
       </span>
     </span>
     {state && <span className="flex min-w-0 items-start justify-self-start sm:col-start-2 sm:row-start-1 sm:row-span-2 sm:max-w-48 sm:justify-self-end">{state}</span>}
-  </button>;
+  </>;
+  // Rows without saved details (results still in progress) stay readable but cannot open a sheet.
+  if (!onClick) return <div data-slot="finding-card" className={layout}>{content}</div>;
+  return <button type="button" data-slot="finding-card" aria-haspopup="dialog" onClick={onClick}
+    className={`group ${layout} transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring`}>{content}</button>;
 }
 

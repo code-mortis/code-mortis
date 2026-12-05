@@ -4690,6 +4690,10 @@ export interface components {
             is_new?: boolean | null;
             /** Current Status */
             current_status?: string | null;
+            /** Resolution State */
+            resolution_state?: ("resolved" | "resolving" | "awaiting_review" | "not_resolved") | null;
+            /** Resolution Error */
+            resolution_error?: string | null;
         };
         /** OrganizationApplyChange */
         OrganizationApplyChange: {
@@ -5681,7 +5685,7 @@ export interface components {
              * Progress Phase
              * @enum {string}
              */
-            progress_phase: "queued" | "checking" | "validating" | "finished";
+            progress_phase: "found" | "queued" | "checking" | "validating" | "finished";
             /**
              * Outcome
              * @enum {string}
@@ -5823,6 +5827,8 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+            /** Scan Result */
+            scan_result?: string | null;
         };
         /** SecurityFindingPage */
         SecurityFindingPage: {
@@ -10443,7 +10449,7 @@ export interface operations {
             query?: {
                 page?: number;
                 state?: ("open" | "resolved" | "false_positive" | "accepted_risk")[] | null;
-                outcome?: ("new" | "open_repeat" | "resolved_repeat" | "false_positive_repeat" | "accepted_risk_repeat" | "repeated" | "recorded" | "fixed" | "not_observed" | "uncertain")[] | null;
+                outcome?: ("new" | "open_repeat" | "resolved_repeat" | "false_positive_repeat" | "accepted_risk_repeat" | "repeated" | "recorded" | "fixed" | "fixing" | "not_observed" | "uncertain")[] | null;
                 severity?: ("critical" | "high" | "medium" | "low" | "unknown")[] | null;
                 kind?: ("code" | "dependency" | "secret" | "infrastructure")[] | null;
                 search?: string;

@@ -725,14 +725,29 @@ function RunFindings({ runId, state, running, revision, tick, searchInput, onOpe
     </FilterBar>
     <section aria-label={resolved ? "Findings resolved by this run" : "Findings at this run"} className={findings.length ? `${listPanel} flex flex-col` : undefined}>
       {!data && query.isPending ? <Loading /> : findings.length ? findings.map((item) => <FindingCard key={item.finding_id} evidence={item.snapshot}
-        state={!resolved && item.is_new != null && <Status value="recorded" label={item.is_new ? "New finding" : "Repeated finding"} />}
+        state={resolved ? item.resolution_state && <ResolutionStatus state={item.resolution_state} error={item.resolution_error} /> : item.is_new != null && <Status value="recorded" label={item.is_new ? "New finding" : "Repeated finding"} />}
         onClick={(event) => onOpen(item, event.currentTarget)} />) : !query.error && <Empty title={data?.registered_total ? resolved ? "No resolved findings match these filters" : "No findings match these filters" : !resolved && running ? "Review in progress" : resolved ? "No findings resolved by this run" : "No findings recorded in this run"}>
-        <p>{data?.registered_total ? "Try another search, severity, or type." : resolved ? "Fixes appear here after verification and GitHub synchronization complete. Findings absent from a review are not automatically resolved." : running ? "Saved findings appear here as the review progresses." : "Check coverage and assessment before treating this as a clean result. Saved evidence and finding history are preserved."}</p>
+        <p>{data?.registered_total ? "Try another search, severity, or type." : resolved ? "Verified fixes appear here as fix verification finishes. Findings absent from a review are not automatically resolved." : running ? "Saved findings appear here as the review progresses." : "Check coverage and assessment before treating this as a clean result. Saved evidence and finding history are preserved."}</p>
         {!!data?.registered_total && <Button variant="outline" className="mt-4" onClick={() => { filters.clear(); searchInput.current?.focus(); }}>Clear filters</Button>}
       </Empty>}
       <Pagination {...query.pagination} label={`${state} findings`} />
     </section>
   </div>;
+}
+
+const resolutionStates = {
+  resolved: { value: "resolved", label: "Resolved" },
+  resolving: { value: "queued", label: "Fixed · resolving on GitHub" },
+  awaiting_review: { value: "queued", label: "Fixed · awaiting review end" },
+  not_resolved: { value: "partial", label: "Fixed · not resolved on GitHub" },
+};
+
+function ResolutionStatus({ state, error }: { state: keyof typeof resolutionStates; error?: string | null }) {
+  const { value, label } = resolutionStates[state];
+  return <span className="inline-flex flex-col items-start gap-1 sm:items-end">
+    <Status value={value} label={label} showSpinner={false} />
+    {error && <span className="line-clamp-2 text-xs text-muted-foreground sm:text-right">{error}</span>}
+  </span>;
 }
 
 function AssessmentList({ runId, running, revision, tick, onOpen }: {
@@ -760,8 +775,8 @@ function AssessmentList({ runId, running, revision, tick, onOpen }: {
     <div className={candidates.length ? `${listPanel} flex flex-col` : undefined}>
       {!last && query.isPending ? <Loading /> : candidates.length ? candidates.map((item) => <FindingCard key={item.id} evidence={item.snapshot}
         state={<CandidateStatus candidate={item} inCard />}
-        onClick={(event) => onOpen(item, event.currentTarget)} />) : !query.error && <Empty title={first?.registered_total ? "No assessments match these filters" : "No candidates to assess"}>
-        <p>{first?.registered_total ? "Try another search, result, severity, or type." : running ? "Candidates appear after the initial review finishes." : "No candidates were produced for assessment."}</p>
+        onClick={item.status === "found" ? undefined : (event) => onOpen(item, event.currentTarget)} />) : !query.error && <Empty title={first?.registered_total ? "No assessments match these filters" : "No candidates to assess"}>
+        <p>{first?.registered_total ? "Try another search, result, severity, or type." : running ? "Candidates appear here as the initial review finds them." : "No candidates were produced for assessment."}</p>
         {!!first?.registered_total && <Button variant="outline" className="mt-4" onClick={() => { filters.clear(); searchInput.current?.focus(); }}>View all assessments</Button>}
       </Empty>}
       <Pagination {...query.pagination} label="assessments" />
@@ -1118,7 +1133,7 @@ function RunWorkspace({ detail, user, error, tick }: { detail: Schema["RunDetail
         <RunFindings runId={run.id} state="open" running={active(run.status)} revision={findings_revision} tick={tick} searchInput={searchInput} onOpen={(item, trigger) => { findingTrigger.current = trigger; setFindingSeed({ item, tab }); showSheet("finding", item.finding_id); }} />
       </TabsContent>
       <TabsContent value="resolved" className="min-w-0">
-        <p className="mb-4 text-xs leading-relaxed text-muted-foreground">Findings resolved by this run after fix verification and GitHub confirmation. Later status changes do not change this list.</p>
+        <p className="mb-4 text-xs leading-relaxed text-muted-foreground">Findings this run verified as fixed. Each one shows whether GitHub resolution is done, in progress, waiting for the review to end, or did not happen. Later status changes do not change this list.</p>
         <RunFindings runId={run.id} state="resolved" running={active(run.status)} revision={findings_revision} tick={tick} searchInput={searchInput} onOpen={(item, trigger) => { findingTrigger.current = trigger; setFindingSeed({ item, tab }); showSheet("finding", item.finding_id); }} />
       </TabsContent>
       <TabsContent value="coverage" className="min-w-0">
@@ -1142,7 +1157,7 @@ function RunWorkspace({ detail, user, error, tick }: { detail: Schema["RunDetail
               <dd className="text-sm tabular-nums">{value}</dd>
             </div>)}</dl>
             <AssessmentList runId={run.id} running={active(run.status)} revision={assessment_revision} tick={tick} onOpen={(item, trigger) => { findingTrigger.current = trigger; setCandidateSeed(item); showSheet("candidate", item.id); }} />
-          </> : <div className="mt-4"><Empty title={active(run.status) ? "Assessment pending" : "Assessment was not recorded"}>{active(run.status) ? "Candidates appear after the initial review finishes." : "This run predates candidate assessment. Its findings have not been assessed by this policy."}</Empty></div>}
+          </> : <div className="mt-4"><Empty title={active(run.status) ? "Assessment pending" : "Assessment was not recorded"}>{active(run.status) ? "Candidates appear here as the initial review finds them." : "This run predates candidate assessment. Its findings have not been assessed by this policy."}</Empty></div>}
         </section>
       </TabsContent>
       <TabsContent value="details" className="min-w-0">

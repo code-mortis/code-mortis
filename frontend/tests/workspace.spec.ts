@@ -449,7 +449,7 @@ function fixtureRevision(value: unknown) {
 }
 
 function candidateOutcome(candidate: Schema["CandidateOut"]) {
-  return candidate.finding_id ? candidate.is_new ? "new" : "repeated" : candidate.result?.verdict === "rejected" ? "rejected" : ["queued", "running"].includes(candidate.status) ? "pending" : "withheld";
+  return candidate.finding_id ? candidate.is_new ? "new" : "repeated" : candidate.result?.verdict === "rejected" ? "rejected" : ["queued", "running", "found"].includes(candidate.status) ? "pending" : "withheld";
 }
 
 function candidatePage(candidates: Schema["CandidateOut"][], params: URLSearchParams): Schema["CandidatePage"] {
@@ -506,6 +506,7 @@ async function mock(
     candidates?: Schema["CandidateOut"][];
     occurrences?: Schema["OccurrenceOut"][];
     resolved?: Schema["FindingOut"][];
+    resolvedStates?: Record<string, Pick<Schema["OccurrenceOut"], "resolution_state" | "resolution_error">>;
     assessment?: Schema["AssessmentSummary"] | null;
     background?: Schema["BackgroundJobOut"];
   } = {},
@@ -530,7 +531,7 @@ async function mock(
       { finding_id: "finding", snapshot: finding, inline_line: 46 },
     ]);
     const fixed = (options.resolved ?? []).map((item) => {
-      if (!fixedSnapshots.has(item.id)) fixedSnapshots.set(item.id, { finding_id: item.id, snapshot: structuredClone(item), inline_line: null });
+      if (!fixedSnapshots.has(item.id)) fixedSnapshots.set(item.id, { finding_id: item.id, snapshot: structuredClone(item), inline_line: null, ...options.resolvedStates?.[item.id] });
       return fixedSnapshots.get(item.id)!;
     });
     const savedRevision = String(fixtureRevision([options.candidates ?? [], observations.map(({ finding_id, snapshot, is_new }) => ({ finding_id, snapshot, is_new })), fixed]));
@@ -3315,6 +3316,35 @@ test("run resolved tab preserves verification history and a finding's current st
   expect(requests).toEqual([]);
 });
 
+test("a running review lists found candidates and verified fixes with their GitHub state", async ({ page }) => {
+  const fixed = (id: string, content: string): Schema["FindingOut"] => ({ ...finding, id, content, status: "open", sync_intent: null });
+  const requests = await mock(page, {
+    run: { status: "running", publication: "pending", finished_at: null }, occurrences: [],
+    candidates: [{ id: "found:task:0", snapshot: { path: "src/found.ts", start_line: 3, end_line: 3, content: "Found while the review runs.", severity: "high", category: "bug" },
+      status: "found", result: null, finding_id: null, is_new: false, error: null, assessment_only: false, retryable: false }],
+    assessment: { candidates: 1, pending: 0, incomplete: 0, withheld_candidates: 0, rejected_candidates: 0,
+      new_findings: 0, repeated_observations: 0, failed: 0, skipped: 0, published_comments: 0 },
+    resolved: [fixed("done", "Resolved on GitHub."), fixed("waiting", "Waiting for GitHub."), fixed("awaiting", "Waiting for the review."), fixed("skipped", "Seen again.")],
+    resolvedStates: { done: { resolution_state: "resolved" }, waiting: { resolution_state: "resolving" }, awaiting: { resolution_state: "awaiting_review" },
+      skipped: { resolution_state: "not_resolved", resolution_error: "Assessment observed it again." } },
+  });
+  await page.goto("/runs/run?tab=assessment");
+  await expect(page.getByRole("tab", { name: "Assessment 1", exact: true })).toHaveAttribute("aria-selected", "true");
+  const candidates = page.getByRole("region", { name: "Candidate assessment", exact: true });
+  const card = candidates.locator("[data-slot=finding-card]");
+  await expect(card).toContainText("Found while the review runs.");
+  await expect(card).toContainText("Found · awaiting assessment");
+  await expect(candidates.getByRole("button", { name: /Found while the review runs/ })).toHaveCount(0);
+  await page.getByRole("tab", { name: "Resolved 4", exact: true }).click();
+  const fixes = page.getByRole("region", { name: "Findings resolved by this run", exact: true });
+  await expect(fixes.getByRole("button", { name: /Resolved on GitHub\..*Resolved/ })).toBeVisible();
+  await expect(fixes.getByRole("button", { name: /Waiting for GitHub\..*Fixed · resolving on GitHub/ })).toBeVisible();
+  await expect(fixes.getByRole("button", { name: /Waiting for the review\..*Fixed · awaiting review end/ })).toBeVisible();
+  await expect(fixes.getByRole("button", { name: /Seen again\..*Fixed · not resolved on GitHub.*Assessment observed it again\./ })).toBeVisible();
+  await noOverflow(page);
+  expect(requests).toEqual([]);
+});
+
 for (const status of ["running", "completed"] as const) {
 test(`run resolved tab catches late confirmations after opening a ${status} review`, async ({ page }) => {
   await page.clock.install();
@@ -3328,7 +3358,7 @@ test(`run resolved tab catches late confirmations after opening a ${status} revi
   });
   await page.goto("/runs/run?tab=resolved");
   await expect(page.getByRole("tab", { name: "Resolved 0", exact: true })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByText("Fixes appear here after verification and GitHub synchronization complete. Findings absent from a review are not automatically resolved.")).toBeVisible();
+  await expect(page.getByText("Verified fixes appear here as fix verification finishes. Findings absent from a review are not automatically resolved.")).toBeVisible();
   currentRun.status = "completed";
   await page.clock.runFor(5500);
   await expect(page.getByRole("heading", { name: "No findings resolved by this run", exact: true })).toBeVisible();
@@ -6502,7 +6532,7 @@ for (const status of ["running", "completed"]) {
     });
     await page.goto("/runs/run");
     await page.getByRole("tab", { name: /Assessment/ }).click();
-    await expect(page.getByText(status === "running" ? "Candidates appear after the initial review finishes." : "No candidates were produced for assessment.")).toBeVisible();
+    await expect(page.getByText(status === "running" ? "Candidates appear here as the initial review finds them." : "No candidates were produced for assessment.")).toBeVisible();
     await noOverflow(page);
   });
 }

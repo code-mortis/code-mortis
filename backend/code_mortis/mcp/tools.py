@@ -654,8 +654,8 @@ class SecurityFindingsInput(StrictModel):
         default=None, max_length=4)
     search: str = Field(default="", max_length=200)
     outcome: list[Literal["new", "open_repeat", "resolved_repeat", "false_positive_repeat",
-                          "accepted_risk_repeat", "repeated", "recorded", "fixed", "not_observed",
-                          "uncertain"]] | None = Field(default=None, max_length=10)
+                          "accepted_risk_repeat", "repeated", "recorded", "fixed", "fixing", "not_observed",
+                          "uncertain"]] | None = Field(default=None, max_length=11)
     resolved: bool | None = None
     ordering: SnapshotOrdering | FindingOrdering = "-severity"
 

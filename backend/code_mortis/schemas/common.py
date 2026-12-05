@@ -843,6 +843,8 @@ class OccurrenceOut(ORMModel):
     inline_line: int | None
     is_new: bool | None = None
     current_status: str | None = None
+    resolution_state: Literal["resolved", "resolving", "awaiting_review", "not_resolved"] | None = None
+    resolution_error: str | None = None
 
 
 class AssessmentResult(StrictModel):
