@@ -39,7 +39,7 @@ export function Status({ value, label, icon, showSpinner = true }: { value: stri
   // Success badges use the brand color.
   const good = ["completed", "complete", "resolved", "published", "connected", "success", "active"].includes(value);
   const bad = ["failed", "critical", "high", "failure", "timed_out"].includes(value);
-  const caution = ["partial", "medium", "partially_published", "action_required", "blocked", "outdated"].includes(value);
+  const caution = ["partial", "medium", "partially_published", "action_required", "blocked", "outdated", "paused"].includes(value);
   return (
     <Badge
       variant={value === "running" ? "default" : "outline"}

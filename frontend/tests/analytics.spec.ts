@@ -787,8 +787,11 @@ for (const path of ["/analytics", "/analytics?repo=22&repo=23", "/security"]) te
   const requests = await mock(page);
   await page.goto(path);
   await expect(page).toHaveURL("/repositories");
-  await expect(page.getByRole("navigation", { name: "Repositories", exact: true }).getByRole("link")).toHaveCount(2);
-  expect(requests).toHaveLength(0);
+  const table = page.getByRole("region", { name: "Repositories", exact: true });
+  await expect(table.getByRole("row")).toHaveCount(3);
+  await expect(page.getByRole("region", { name: "Review activity", exact: true })).toBeVisible();
+  // The directory loads 30-day totals for every visible repository, without a legacy repository filter.
+  expect(requests.map((url) => [url.pathname, url.searchParams.getAll("repo").length])).toEqual([["/api/v1/analytics/overview", 0]]);
 });
 
 test("legacy single repository analytics links preserve the selected period and tab", async ({ page }) => {

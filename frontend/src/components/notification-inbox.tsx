@@ -7,9 +7,13 @@ import { activityFeedQueryKey, activityQueryKey } from "../hooks/use-activity-re
 import { reviewStatusLabel } from "../lib/inbox-filters";
 import { cn } from "../lib/utils";
 import { ListDate } from "./common";
+import { panelSurface } from "./page-header";
 import { Button } from "./ui/button";
 import { Popover, PopoverAnchor, PopoverContent, PopoverTitle, PopoverTrigger } from "./ui/popover";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
+
+// Page tabs are sized for page headings; the menu uses a smaller size that matches its rows.
+const compactTab = "text-[13px] group-data-[variant=page]/tabs-list:h-9";
 
 type Activity = Schema["ActivityItem"];
 type Feed = Schema["ActivityFeed"];
@@ -44,8 +48,8 @@ function ActivityRow({ item, onOpen }: { item: Activity; onOpen: () => void }) {
   return <li>
     <Link to={item.href} state={preserveState ? location.state : undefined} onClick={(event) => {
       if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) onOpen();
-    }} className="grid min-h-14 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 px-5.5 py-2.5 hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
-      <span className="flex size-8 items-center justify-center rounded-md bg-muted text-muted-foreground"><Icon className="size-4" aria-hidden="true" /></span>
+    }} className="grid min-h-14 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 px-4 py-2.5 hover:bg-foreground/[0.04] dark:hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
+      <span className="flex size-8 items-center justify-center rounded-lg bg-foreground/5 text-muted-foreground dark:bg-foreground/[0.07]"><Icon className="size-4" aria-hidden="true" /></span>
       <span className="grid min-w-0 gap-0.5">
         <span className="truncate text-sm font-medium leading-snug" title={item.title}>{item.title}</span>
         <span className="truncate text-xs text-muted-foreground" title={subtitle}>{subtitle}</span>
@@ -128,8 +132,8 @@ export function NotificationInbox({ userId }: { userId: number }) {
     </PopoverAnchor>
     <PopoverContent align="end" sideOffset={8} collisionPadding={8} aria-labelledby={title}
       onOpenAutoFocus={(event) => { event.preventDefault(); runningTab.current?.focus(); }}
-      className="flex max-h-[min(62dvh,490px,var(--radix-popover-content-available-height))] w-100 max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-lg p-0 sm:max-h-[min(74dvh,var(--radix-popover-content-available-height))] motion-reduce:animate-none">
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b p-4">
+      className={`${panelSurface} flex max-h-[min(62dvh,490px,var(--radix-popover-content-available-height))] w-100 max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-xl border-0 p-0 shadow-lg ring-1 ring-foreground/10 sm:max-h-[min(74dvh,var(--radix-popover-content-available-height))] motion-reduce:animate-none`}>
+      <div className="flex shrink-0 items-center justify-between gap-3 p-4 pb-2">
         <PopoverTitle id={title} className="text-base font-semibold">Notifications</PopoverTitle>
         <Button variant="ghost" size="sm" className="shrink-0 text-xs text-muted-foreground pointer-coarse:min-h-11 aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground"
           aria-disabled={!unread || markAll.isPending}
@@ -139,8 +143,8 @@ export function NotificationInbox({ userId }: { userId: number }) {
       </div>
       <Tabs value={tab} className="min-h-0 gap-0" onValueChange={(value) => { setTab(value === "updates" ? "updates" : "running"); setPages([]); }}>
         <TabsList variant="page" aria-label="Notification views" className="shrink-0 px-4">
-          <TabsTrigger ref={runningTab} value="running">In progress <span className="tabular-nums">{inProgress}</span></TabsTrigger>
-          <TabsTrigger value="updates">Updates <span className="tabular-nums">{unread}</span></TabsTrigger>
+          <TabsTrigger ref={runningTab} value="running" className={compactTab}>In progress <span className="tabular-nums">{inProgress}</span></TabsTrigger>
+          <TabsTrigger value="updates" className={compactTab}>Updates <span className="tabular-nums">{unread}</span></TabsTrigger>
         </TabsList>
         {(["running", "updates"] as const).map((view) => <TabsContent value={view} key={view} className="min-h-0 overflow-y-auto overscroll-contain">
           {view === tab && <>
@@ -153,9 +157,9 @@ export function NotificationInbox({ userId }: { userId: number }) {
               }}>Retry</Button>
             </div>}
             {pageQuery.isPending ? <p role="status" className="px-5 py-5 text-sm text-muted-foreground">Loading notifications…</p>
-              : rows.length ? <ul className="divide-y">{rows.map((row) => <ActivityRow key={`${row.kind}:${row.id}`} item={row} onOpen={() => setOpen(false)} />)}</ul>
+              : rows.length ? <ul className="divide-y divide-border/70">{rows.map((row) => <ActivityRow key={`${row.kind}:${row.id}`} item={row} onOpen={() => setOpen(false)} />)}</ul>
                 : !pageQuery.error && <p className="px-5 py-5 text-sm text-muted-foreground">{view === "running" ? "No jobs in progress." : "No updates yet."}</p>}
-            {(cursor || next) && <div className="flex justify-between border-t px-3 py-2">
+            {(cursor || next) && <div className="flex justify-between border-t border-border/70 px-3 py-2">
               {cursor && <Button size="sm" variant="ghost" onClick={() => setPages((old) => old.slice(0, -1))}>Previous</Button>}
               {next && <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setPages((old) => [...old, next])}>Next</Button>}
             </div>}

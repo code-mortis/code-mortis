@@ -1,4 +1,5 @@
 import * as React from "react"
+import { controlSurface } from "../../lib/utils";
 import { cn } from "cn"
 import {
   ChevronDownIcon,
@@ -72,7 +73,8 @@ function Calendar({
           defaultClassNames.dropdowns
         ),
         dropdown_root: cn(
-          "relative rounded-md border border-input shadow-xs has-focus:border-ring has-focus:ring-[3px] has-focus:ring-ring/50",
+          "relative rounded-lg has-focus:border-ring has-focus:ring-[3px] has-focus:ring-ring/50",
+          controlSurface,
           defaultClassNames.dropdown_root
         ),
         dropdown: cn(

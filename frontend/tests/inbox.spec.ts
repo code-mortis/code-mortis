@@ -149,6 +149,41 @@ test("Filters menu enables conditions, restores them from the URL, and returns f
   await expect(filters).toBeFocused();
 });
 
+test("attention summary counts reviews, running work and security attention above the inbox", async ({ page }) => {
+  await mockInbox(page);
+  const repository = (id: number, full_name: string, extra: Record<string, unknown>) => ({ id, full_name, installation_id: 10, private: false, active: true,
+    enabled: true, connection_id: null, settings: { automatic: true }, open_prs: 1, has_running_review: false, ...extra });
+  const summary = (grade: string, freshness = "current", latest_status = "completed") => ({ grade, state: "complete", coverage: "complete", freshness, latest_status, counts: {} });
+  await page.route("**/api/v1/repositories", (route) => route.fulfill({ json: [
+    repository(22, "acme/code-mortis", { has_running_review: true, security: summary("A") }),
+    repository(23, "acme/noodle", { security: summary("F") }),
+    repository(24, "acme/noodle-site", { security: summary("B", "outdated", "running") }),
+    repository(25, "acme/paused", { enabled: false }),
+  ] }));
+  await page.goto("/");
+  const needsReview = page.getByRole("region", { name: /^Needs review/ });
+  await expect(needsReview).toContainText("1 pull request");
+  await expect(page.getByRole("region", { name: "Running now", exact: true })).toContainText("1 reviewing · 1 scanning");
+  const security = page.getByRole("region", { name: "Security attention", exact: true });
+  // Paused repositories are not scanned, so they never need attention.
+  await expect(security).toContainText("2 repositories");
+  await expect(security.getByRole("link")).toHaveCount(0);
+  await security.getByRole("button", { name: "Show repositories that need security attention" }).click();
+  const list = page.getByRole("dialog", { name: "Security attention" }).getByRole("list", { name: "Repositories that need security attention" });
+  await expect(list.getByRole("listitem")).toHaveText([/^acme\/noodle\s*F$/, /^acme\/noodle-site\s*Outdated\s*B$/]);
+  await expect(list.getByRole("link", { name: "acme/noodle", exact: true })).toHaveAttribute("href", "/security/repositories/23");
+  await page.screenshot({ path: `../.impeccable/review/inbox-attention-dialog-${test.info().project.name}.png` });
+  await page.keyboard.press("Escape");
+  await expect(security.getByRole("button", { name: "Show repositories that need security attention" })).toBeFocused();
+  await page.screenshot({ path: `../.impeccable/review/inbox-attention-${test.info().project.name}.png`, fullPage: true });
+  await expect(security.getByRole("link", { name: "View repositories" })).toHaveCount(0);
+  await expect(page.locator('[data-slot="page-title"]').getByRole("link", { name: "View repositories", exact: true })).toHaveAttribute("href", "/repositories");
+  await needsReview.getByRole("link", { name: "Show them", exact: true }).click();
+  await expect(page).toHaveURL(/review=not_reviewed&review=outdated/);
+  await expect(page.getByRole("region", { name: "Pull requests", exact: true }).getByRole("link", { name: /Improve keyboard navigation/ })).toBeVisible();
+  await noOverflow(page);
+});
+
 test("inbox defaults to open and explicit filters survive reload and history", async ({ page }) => {
   const { requests } = await mockInbox(page);
   await page.goto("/");
@@ -171,7 +206,7 @@ test("inbox defaults to open and explicit filters survive reload and history", a
   await page.getByRole("button", { name: "Remove PR state filter" }).click();
   await expect(page).toHaveURL(/\?state=all$/);
   await expect(page.getByRole("region", { name: "Pull requests", exact: true }).getByRole("link")).toHaveCount(9);
-  await expect(page.getByRole("heading", { level: 2 })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Pull requests", exact: true }).getByRole("heading", { level: 2 })).toHaveCount(0);
   await page.goBack();
   await expect(page.getByRole("button", { name: /Edit PR state/ })).toHaveAccessibleName("Edit PR state: Open, Closed");
   await page.goForward();
@@ -368,7 +403,8 @@ test("rows changing state between pages stay visible once and preserve server to
   await expect(page.getByRole("link", { name: new RegExp(rows[0].title) })).toHaveCount(1);
   await expect(page.getByRole("status").first()).toContainText("5 pull requests");
   await expect(list.getByRole("button", { name: /Next/ })).toBeDisabled();
-  expect(requested.map((params) => [params.get("group"), params.get("page")])).toEqual([["all", "2"]]);
+  // The attention summary asks for its needs-review count without a group.
+  expect(requested.filter((params) => params.has("group")).map((params) => [params.get("group"), params.get("page")])).toEqual([["all", "2"]]);
 });
 
 test("large shared pagination reaches every page and keeps the current page live", async ({ page }, info) => {

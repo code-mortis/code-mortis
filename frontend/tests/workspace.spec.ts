@@ -1004,7 +1004,7 @@ test("home has only Inbox while organization and repository pickers open scoped 
   await organization.fill("other");
   await page.getByRole("option", { name: "other", exact: true }).click();
   await expect(page).toHaveURL("/organizations/other/repositories");
-  await expect(page.getByRole("navigation", { name: "Repositories in other" }).getByRole("link")).toHaveText(["other/service"]);
+  await expect(page.getByRole("region", { name: "Repositories in other" }).getByRole("link", { name: /\// })).toHaveText(["other/service"]);
   await expect(page.getByRole("navigation", { name: "Repository sections" })).toHaveCount(0);
   await page.getByRole("combobox", { name: "Repository: Choose repository", exact: true }).click();
   await page.getByRole("combobox", { name: "Find a repository", exact: true }).fill("service");
@@ -1346,14 +1346,63 @@ test("directory picks up repository changes after the GitHub installation callba
   await expect(page.getByRole("option", { name: "acme", exact: true })).toHaveCount(0);
 });
 
+test("organization overview summarizes its repositories and loads 30-day totals for them only", async ({ page }) => {
+  await mock(page, { role: "member" });
+  const summary = (grade: string | null, state = "complete", freshness = "current") => ({ grade, state, coverage: "complete", freshness, latest_status: "completed", counts: {} });
+  const review = { run_id: "run-9", pull_request_id: "pr-9", number: 9, head_sha: "a".repeat(40), finished_at: "2026-10-04T12:00:00Z" };
+  await page.route("**/api/v1/repositories", (route) => route.fulfill({ json: [
+    { ...repo, id: 22, full_name: "acme/payments", open_prs: 3, has_running_review: true, security: summary("A"), latest_completed_review: review,
+      organization_context: { background: "Payments code handles card data." } },
+    { ...repo, id: 24, full_name: "acme/ledger", open_prs: 2, security: summary("F", "complete", "outdated") },
+    { ...repo, id: 25, full_name: "acme/archive", enabled: false, open_prs: 0, security: summary(null, "not_scanned", "unavailable") },
+    { ...repo, id: 23, full_name: "other/service", open_prs: 7 },
+  ] }));
+  const requested: URLSearchParams[] = [];
+  await page.route("**/api/v1/analytics/overview?**", (route) => {
+    requested.push(new URL(route.request().url()).searchParams);
+    return route.fulfill({ json: {
+      scope: { from_at: "2026-09-05T00:00:00Z", to_at: "2026-10-05T00:00:00Z", timezone: "UTC", bucket: "day", repositories: [] },
+      reviewed_prs: 4, findings: 6, resolved: 2,
+      usage: { known_reports: 0, missing_reports: 0, complete_runs: 0, total_runs: 0, reviewed_pr_samples: 0 },
+      trend: [{ date: "2026-10-04", runs: 2, findings: 3, missing_reports: 0 }], severities: [], categories: [],
+      repositories: [{ id: 22, name: "acme/payments", reviewed_prs: 3, findings: 5, resolved: 2 }, { id: 24, name: "acme/ledger", reviewed_prs: 1, findings: 1, resolved: 0 }],
+    } satisfies Schema["AnalyticsOverview"] });
+  });
+  await page.goto("/organizations/acme/repositories");
+  await expect(page.getByRole("region", { name: "Pull requests", exact: true })).toContainText("5 open");
+  await expect(page.getByRole("region", { name: "Pull requests", exact: true })).toContainText("4 reviewed in the last 30 days");
+  await expect(page.getByRole("region", { name: "Review findings", exact: true })).toContainText("6 found");
+  await expect(page.getByRole("region", { name: "Review findings", exact: true })).toContainText("2 resolved in the last 30 days");
+  // The paused repository is not scanned, so only the F grade needs attention.
+  await expect(page.getByRole("region", { name: "Security", exact: true })).toContainText("1 need attention");
+  await expect(page.getByRole("region", { name: "Security", exact: true })).toContainText("A 1 · F 1 · Unscanned 1");
+  await expect(page.getByRole("region", { name: "Review activity", exact: true })).toBeVisible();
+  expect(requested.map((params) => params.getAll("repo").sort())).toEqual([["22", "24", "25"]]);
+  const table = page.getByRole("region", { name: "Repositories in acme", exact: true });
+  await expect(table.getByRole("row")).toHaveCount(4);
+  const payments = table.getByRole("row").filter({ has: page.getByRole("link", { name: "acme/payments", exact: true }) });
+  await expect(payments.getByRole("cell")).toHaveText(["acme/payments", /A/, "3", /Oct/, "Reviewing"]);
+  await expect(payments.getByRole("link", { name: /Oct/ })).toHaveAttribute("href", "/runs/run-9");
+  await expect(table.getByRole("row").filter({ hasText: "acme/ledger" }).getByRole("link", { name: "F", exact: true })).toHaveAttribute("href", "/security/repositories/24");
+  await expect(table.getByRole("row").filter({ hasText: "acme/ledger" }).getByRole("cell").nth(1)).toHaveText(/^Outdated\s*F/);
+  await expect(table.getByRole("row").filter({ hasText: "acme/archive" }).getByRole("cell").last()).toHaveText("Paused");
+  await expect(table.getByRole("row").filter({ hasText: "acme/ledger" }).getByRole("cell").last()).toHaveText("Active");
+  await page.getByText("Organization context", { exact: true }).click();
+  await expect(page.getByText("Payments code handles card data.", { exact: true })).toBeVisible();
+  await noOverflow(page);
+  await page.screenshot({ path: `../.impeccable/review/organization-overview-${test.info().project.name}.png`, fullPage: true });
+  await table.getByRole("link", { name: "acme/ledger", exact: true }).click();
+  await expect(page).toHaveURL("/repositories/24/overview");
+});
+
 test("organization directory handles long names, empty access and member navigation", async ({ page }) => {
   await mock(page, { role: "member" });
   const owner = "organization-with-a-long-name";
   const name = owner + "/repository-with-a-very-long-name";
   await page.route("**/api/v1/repositories", (route) => route.fulfill({ json: Array.from({ length: 40 }, (_, i) => ({ ...repo, id: i + 22, full_name: `${name}-${i}` })) }));
   await page.goto(`/organizations/${owner}/repositories`);
-  const directory = page.getByRole("navigation", { name: `Repositories in ${owner}` });
-  await expect(directory.getByRole("link")).toHaveCount(40);
+  const directory = page.getByRole("region", { name: `Repositories in ${owner}` });
+  await expect(directory.getByRole("link", { name: /\// })).toHaveCount(40);
   await noOverflow(page);
   await directory.getByRole("link", { name: `${name}-39`, exact: true }).click();
   await expect(page).toHaveURL("/repositories/61/overview");
@@ -1665,6 +1714,32 @@ test("repository sensitivity preserves custom rules and saves all three policies
   await noOverflow(page);
   await slider.locator("..").screenshot({ path: `../.impeccable/review/repository-sensitivity-${info.project.name}.png` });
   expect(requests.filter((request) => request.path.includes("/reviews"))).toHaveLength(0);
+});
+
+test("repository settings ask before leaving with unsaved changes and name the browser tab", async ({ page, isMobile }) => {
+  await mock(page);
+  await mockRepositoryPulls(page, 22, () => [pr]);
+  await page.goto("/repositories/22/settings");
+  await expect(page).toHaveTitle(/^Repository settings · .+ · Code Mortis$/);
+  await page.getByRole("switch", { name: "Automatically review new commits", exact: true }).click();
+  // Changing sections keeps the draft in the same form, so it does not ask.
+  await repositorySection(page, "Project context");
+  await expect(page.getByRole("dialog", { name: "Leave this page?" })).toHaveCount(0);
+  const pulls = async () => {
+    if (isMobile) await page.getByRole("button", { name: "Open navigation", exact: true }).click();
+    await page.getByRole("navigation", { name: "Repository sections" }).getByRole("link", { name: "Pull requests", exact: true }).click();
+  };
+  await pulls();
+  const leave = page.getByRole("dialog", { name: "Leave this page?" });
+  await expect(leave).toContainText("Your changes are not saved.");
+  await leave.getByRole("button", { name: "Stay", exact: true }).click();
+  await expect(page).toHaveURL(/repositories\/22\/settings/);
+  await repositorySection(page, "Pull request reviews");
+  await expect(page.getByRole("switch", { name: "Automatically review new commits", exact: true })).not.toBeChecked();
+  await pulls();
+  await leave.getByRole("button", { name: "Leave", exact: true }).click();
+  await expect(page).toHaveURL(/repositories\/22(\?|$)/);
+  await expect(page).toHaveTitle(/^Pull requests · .+ · Code Mortis$/);
 });
 
 test("repository configuration keeps drafts and stays on the selected section after saving", async ({ page }, info) => {
@@ -4740,6 +4815,12 @@ test("Overview with a saved summary shows only Edit summary when no job runs", a
   await page.goto("/repositories/22/overview");
   await expect(page.getByRole("link", { name: "Edit summary", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /generat|Check status/i })).toHaveCount(0);
+  const title = page.locator('[data-slot="page-title"]');
+  await expect(title.getByRole("link", { name: "View on GitHub", exact: true })).toHaveAttribute("href", `https://github.com/${repo.full_name}`);
+  await expect(title.getByText(repo.private ? "Private" : "Public", { exact: true })).toBeVisible();
+  // The repository name stays in the header and breadcrumb only.
+  await expect(title.getByText(repo.full_name)).toHaveCount(0);
+  await page.screenshot({ path: `../.impeccable/review/overview-header-${test.info().project.name}.png` });
 });
 
 test("repository summary generation retries and displays the saved paragraph on Overview", async ({ page }) => {
@@ -9955,6 +10036,25 @@ test("organization budget shows monthly usage and saves an optional cap", async 
   expect(saved.monthly_token_cap).toBe(10_000_000);
   await expect(form).toContainText("8,250,000 of 10,000,000 tokens (82%)");
   await noOverflow(page);
+});
+
+test("organization settings ask before leaving with unsaved changes", async ({ page, isMobile }) => {
+  await mock(page);
+  await page.route("**/api/v1/organizations/acme/settings", (route) => route.fulfill({ json: organizationDefaults }));
+  await page.goto("/organizations/acme/settings");
+  const form = page.getByRole("form", { name: "Organization settings" });
+  await form.getByLabel("Include bot pull requests", { exact: true }).click();
+  if (isMobile) await page.getByRole("button", { name: "Open navigation", exact: true }).click();
+  await page.getByRole("navigation", { name: "Organization sections" }).getByRole("link", { name: "Repositories", exact: true }).click();
+  const leave = page.getByRole("dialog", { name: "Leave this page?" });
+  await expect(leave).toContainText("Your changes are not saved.");
+  await leave.getByRole("button", { name: "Stay", exact: true }).click();
+  await expect(page).toHaveURL(/organizations\/acme\/settings$/);
+  await expect(form.getByLabel("Include bot pull requests", { exact: true })).toBeChecked();
+  if (isMobile) await page.getByRole("button", { name: "Open navigation", exact: true }).click();
+  await page.getByRole("navigation", { name: "Organization sections" }).getByRole("link", { name: "Repositories", exact: true }).click();
+  await leave.getByRole("button", { name: "Leave", exact: true }).click();
+  await expect(page).toHaveURL(/organizations\/acme\/repositories$/);
 });
 
 test("organization settings keep a draft on conflict and keep the form after saving", async ({ page }) => {

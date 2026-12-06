@@ -1,3 +1,4 @@
+import { nativeSelect } from "../lib/utils";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -7,6 +8,7 @@ import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
+import { panelSurface } from "./page-header";
 import {
   Dialog,
   DialogContent,
@@ -97,7 +99,7 @@ export function ApiTokensSection() {
   const activeCount = list.data?.active_count;
 
   const renderTokens = (data: ApiTokenList | undefined, fetching: boolean, onPage: (page: number) => void, label: string) => (
-    data && (data.items.length > 0 || data.page > 1) ? <div className="overflow-hidden rounded-lg border bg-card">
+    data && (data.items.length > 0 || data.page > 1) ? <div className={`overflow-hidden rounded-xl ${panelSurface}`}>
       <div aria-hidden="true" className="settings-record settings-connection-row settings-list-heading border-b bg-muted/30 px-5 py-3 text-xs font-medium text-muted-foreground">
         <span>Token</span><span>Access</span><span>Status</span><span />
       </div>
@@ -453,7 +455,7 @@ function CreateTokenForm({ permissions, maxDays, defaultDays, reauthRequired, re
           </Field>
           <Field label="Expires in">
             {(fieldId) => <select id={fieldId} value={expiresInDays} onChange={(event) => setExpiresInDays(event.target.value)}
-              className="h-9 w-full rounded-md border border-input bg-card px-3 text-base shadow-xs md:text-sm">
+              className={`${nativeSelect} w-full`}>
               {options.map((days) => <option key={days} value={days}>{days} days{days === defaultDays ? " (default)" : ""}</option>)}
             </select>}
           </Field>
@@ -462,7 +464,7 @@ function CreateTokenForm({ permissions, maxDays, defaultDays, reauthRequired, re
       <fieldset className="space-y-4">
         <legend className="text-base font-semibold">Permissions</legend>
         {!permissions.length && <p className="text-sm text-muted-foreground">No permissions are available right now. Try again later.</p>}
-        <div className="divide-y rounded-lg border bg-card">
+        <div className={`divide-y divide-border/70 rounded-xl ${panelSurface}`}>
           {groupPermissions(permissions).map(([group, items]) => <section key={group} aria-label={`${group} permissions`} className="space-y-2 p-4 sm:px-5">
             <h3 className="text-sm font-semibold capitalize">{group}</h3>
             {items.some((item) => runScope(item.id)) && <p className="text-xs leading-relaxed text-muted-foreground">
@@ -490,7 +492,7 @@ function CreateTokenForm({ permissions, maxDays, defaultDays, reauthRequired, re
         <legend className="text-base font-semibold">Repositories</legend>
         <p className="text-xs leading-relaxed text-muted-foreground">Only these repositories. New repositories are never added automatically.</p>
         {!repositories.length && <p className="text-sm text-muted-foreground">No repositories are available. Ask your administrator to connect one.</p>}
-        <div className="divide-y rounded-lg border bg-card">
+        <div className={`divide-y divide-border/70 rounded-xl ${panelSurface}`}>
           {repositories.map((repo) => <label key={repo.id} className="flex min-h-11 cursor-pointer items-center gap-3 px-4 py-3 text-sm sm:px-5">
             <Checkbox
               checked={repositoryIds.includes(repo.id)}

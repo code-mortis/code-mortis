@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { api, ApiError, useApi, type Connection, type Schema } from "../api";
 import { ExecutionLimitField, languages, reviewSensitivities } from "../settings";
 import { ErrorNotice, Field, Loading, PageTitle } from "./common";
+import { useUnsavedChangesGuard } from "./context-generation-guard";
 import { ModelPicker } from "./model-picker";
 import { listPanel } from "./page-header";
 import { SearchSelect } from "./search-select";
@@ -81,6 +82,7 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
   const [preview, setPreview] = useState<(Preview & { fence: string | null }) | null>(null);
   const [fieldsVersion, setFieldsVersion] = useState(0);
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial) || invalid.size > 0;
+  const leaveGuard = useUnsavedChangesGuard(dirty);
   function adopt(next: Saved) {
     setBaseline(next);
     setDraft(toDraft(next));
@@ -160,6 +162,7 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
   const changed = preview?.repositories.filter((repo) => repo.changes.length > 0 && !repo.skipped_reason) ?? [];
 
   return <div className="space-y-6">
+    {leaveGuard}
     <PageTitle title="Organization settings">
       New repositories in this organization start with these settings. Reviews stay off until you turn them on for each repository.
     </PageTitle>

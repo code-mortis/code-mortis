@@ -1,3 +1,4 @@
+import { nativeSelect } from "./lib/utils";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -389,14 +390,14 @@ function GraphFilterForm({ filters, options, focused, onChange }: GraphFilterPro
       <SearchSelect id={folderId} options={options.folders} value={folderDraft ?? filters.folder} onChange={setFolderDraft} placeholder="All folders" />
     </div>
     <label className="grid gap-1">Language
-      <select name="language" className="h-9 rounded-md border bg-card px-2.5" defaultValue={filters.language}>
+      <select name="language" className={`${nativeSelect} px-2.5`} defaultValue={filters.language}>
         <option value="">All languages</option>
         {options.languages.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
       </select>
     </label>
     <div className="grid gap-1">
       <label htmlFor={directionId}>Import direction</label>
-      <select id={directionId} name="direction" className="h-9 rounded-md border bg-card px-2.5" defaultValue={filters.direction}
+      <select id={directionId} name="direction" className={`${nativeSelect} px-2.5`} defaultValue={filters.direction}
         aria-describedby={focused ? undefined : directionHintId}>
         <option value="both">Both</option><option value="incoming">Incoming</option><option value="outgoing">Outgoing</option>
       </select>

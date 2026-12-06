@@ -1,3 +1,4 @@
+import { nativeSelect } from "../lib/utils";
 import { useId, type CSSProperties } from "react";
 import { Check, GitPullRequest } from "lucide-react";
 import { themes, type ColorMode, type ThemeId } from "../lib/appearance";
@@ -20,7 +21,7 @@ export function AppearanceSettings({ mode, theme, dark, onModeChange, onThemeCha
     <div className="max-w-xs">
       <Field label="Color mode" hint="System follows your device’s light or dark appearance.">
         {(fieldId) => <select id={fieldId} value={mode} onChange={(event) => onModeChange(event.target.value as ColorMode)}
-          className="h-9 w-full rounded-md border border-input bg-card px-3 text-base shadow-xs md:text-sm">
+          className={`${nativeSelect} w-full`}>
           <option value="light">Light</option>
           <option value="dark">Dark</option>
           <option value="system">System</option>

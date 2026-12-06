@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ListFilter, PlusCircle, Search, X } from "lucide-react";
 import { INBOX_QUERY_MAX_LENGTH, INBOX_SEARCH_DEBOUNCE_MS } from "../lib/inbox-filters";
-import { Badge } from "./ui/badge";
+import { cn, controlHover, controlSurface } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { Input } from "./ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { Ordering, type OrderingProps } from "./ordering";
+
 
 export type FilterDefinition<Key extends string> = {
   key: Key;
@@ -80,7 +81,7 @@ export function FilterBar<Key extends string>({ query = "", searchResetKey = 0, 
     <div className="flex min-w-0 flex-wrap items-center gap-2 sm:flex-1">
       {onSearch && <div className="relative w-full sm:w-56">
         <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" aria-hidden="true" />
-        <Input ref={searchInput} aria-label={searchLabel} placeholder={searchPlaceholder} className="h-9 border-border pl-9 pr-9 dark:border-input" value={draft.value} maxLength={INBOX_QUERY_MAX_LENGTH} onChange={(event) => setDraft({ query, searchResetKey, value: event.target.value })} />
+        <Input ref={searchInput} aria-label={searchLabel} placeholder={searchPlaceholder} className="h-9 pl-9 pr-9" value={draft.value} maxLength={INBOX_QUERY_MAX_LENGTH} onChange={(event) => setDraft({ query, searchResetKey, value: event.target.value })} />
         {draft.value && <Button variant="ghost" size="icon" className="absolute right-0 top-0" aria-label="Clear search" tooltip="Clear search" onClick={() => { setDraft({ query, searchResetKey, value: "" }); onSearch(""); searchInput.current?.focus(); }}><X className="size-3.5" /></Button>}
       </div>}
       {filters.length > 0 && <DropdownMenu modal={false}>
@@ -101,23 +102,23 @@ export function FilterBar<Key extends string>({ query = "", searchResetKey = 0, 
         const names = filter.values.map((value) => filter.choices.find((choice) => choice.value === value)?.name ?? value);
         const active = isActive(filter);
         if (!active && open !== filter.key) return null;
-        return <div key={filter.key} className="flex max-w-full min-w-0 items-center rounded-md border bg-background shadow-xs dark:border-input dark:bg-input/30">
+        // An active filter uses the primary tint, like other "on" states in the app.
+        const chipHover = active ? "hover:bg-primary/15 hover:text-primary dark:hover:bg-primary/20" : controlHover;
+        return <div key={filter.key} className={cn("flex h-9 max-w-full min-w-0 items-center", active ? "rounded-lg bg-primary/10 text-primary" : cn(controlSurface, "rounded-lg"))}>
           <Popover open={open === filter.key} onOpenChange={(value) => { setOpen(value ? filter.key : null); setOptionQuery(""); }}>
-            <PopoverTrigger asChild><Button variant="ghost" className={`h-[34px] min-w-0 shrink gap-2 px-3 ${active ? "rounded-r-none" : ""}`} aria-label={`Edit ${filter.label}: ${names.join(", ") || "Any"}`}>
-              <PlusCircle className="size-4 text-muted-foreground" /><span className="shrink-0">{filter.label}</span>
+            <PopoverTrigger asChild><Button variant="ghost" className={cn("h-9 min-w-0 shrink gap-2 px-3", chipHover, active && "rounded-r-none pr-2")} aria-label={`Edit ${filter.label}: ${names.join(", ") || "Any"}`}>
+              {!active && <PlusCircle className="size-4 text-muted-foreground" />}<span className="shrink-0">{filter.label}</span>
               {active && <>
-                <span className="h-4 border-l" aria-hidden="true" />
-                <Badge variant="secondary" className="px-1.5 sm:hidden">{names.length}</Badge>
-                <span className="hidden min-w-0 gap-1 sm:flex">
-                  {names.length > 2 ? <Badge variant="secondary" className="px-1.5">{names.length} selected</Badge> : names.map((name, index) => <Badge key={filter.values[index]} variant="secondary" className="min-w-0 max-w-40 shrink px-1.5"><span className="truncate">{name}</span></Badge>)}
-                </span>
+                <span className="h-4 border-l border-primary/25" aria-hidden="true" />
+                <span className="font-normal tabular-nums sm:hidden">{names.length}</span>
+                <span className="hidden min-w-0 max-w-60 truncate font-normal sm:block">{names.length > 2 ? `${names.length} selected` : names.join(", ")}</span>
               </>}
             </Button></PopoverTrigger>
             <PopoverContent align="start" sideOffset={8} collisionPadding={16} className="max-w-[calc(100vw-2rem)] border-0 p-2 ring-1 ring-border" aria-label={`Filter by ${filter.label}`} onCloseAutoFocus={(event) => { if (!active) { event.preventDefault(); filtersButton.current?.focus(); } }}>
               <p className="px-2 py-2 text-sm font-medium">{filter.label}</p>{options(filter)}
             </PopoverContent>
           </Popover>
-          {active && <Button variant="ghost" size="icon" className="h-[34px] w-8 rounded-l-none" aria-label={`Remove ${filter.label} filter`} tooltip="Remove filter" onClick={() => clear(filter)}><X className="size-3.5 text-muted-foreground" /></Button>}
+          {active && <Button variant="ghost" size="icon" className={cn("h-9 w-8 rounded-l-none", chipHover)} aria-label={`Remove ${filter.label} filter`} tooltip="Remove filter" onClick={() => clear(filter)}><X className="size-3.5" /></Button>}
         </div>;
       })}
       {children}

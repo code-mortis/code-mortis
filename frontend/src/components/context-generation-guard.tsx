@@ -7,14 +7,50 @@ import { ErrorNotice } from "./common";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 
-export function useContextGenerationGuard(repositoryId: number, generationId?: string, onCancelled?: (id: string) => void, summaryOnly = false, onStay?: () => void) {
+// React Router honors only one blocker, so this guard also covers unsaved changes in the form that hosts it.
+const UNSAVED_MESSAGE = "Your changes are not saved. Leaving this page discards them.";
+
+function useUnsavedChangesWarning(active: boolean) {
+  useLayoutEffect(() => {
+    if (!active) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [active]);
+}
+
+/** Asks before leaving a form with unsaved changes. Use useContextGenerationGuard instead where a page already mounts it. */
+export function useUnsavedChangesGuard(unsaved: boolean) {
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => unsaved && currentLocation.pathname !== nextLocation.pathname);
+  useUnsavedChangesWarning(unsaved);
+  return blocker.state === "blocked" && (
+    <Dialog open onOpenChange={(open) => { if (!open) blocker.reset(); }}>
+      <DialogContent showCloseButton={false}>
+        <DialogHeader>
+          <DialogTitle>Leave this page?</DialogTitle>
+          <DialogDescription>{UNSAVED_MESSAGE}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => blocker.reset()}>Stay</Button>
+          <Button type="button" variant="destructive" onClick={() => blocker.proceed()}>Leave</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function useContextGenerationGuard(repositoryId: number, generationId?: string, onCancelled?: (id: string) => void, summaryOnly = false, onStay?: () => void, unsaved = false) {
   const handingOff = useRef(false);
   const previousFocus = useRef<HTMLElement | null>(null);
   const handOff = useCallback(() => { handingOff.current = true; }, []);
   const blocker = useBlocker(({ currentLocation, nextLocation }) =>
-    !!generationId && !handingOff.current
-    && (currentLocation.pathname !== nextLocation.pathname
-      || new URLSearchParams(currentLocation.search).get("tab") !== new URLSearchParams(nextLocation.search).get("tab")));
+    (!!generationId && !handingOff.current
+      && (currentLocation.pathname !== nextLocation.pathname
+        || new URLSearchParams(currentLocation.search).get("tab") !== new URLSearchParams(nextLocation.search).get("tab")))
+    || (unsaved && currentLocation.pathname !== nextLocation.pathname));
   const path = `/repositories/${repositoryId}/background/cancel`;
   const cache = useQueryClient();
   const cancel = useMutation({
@@ -22,6 +58,7 @@ export function useContextGenerationGuard(repositoryId: number, generationId?: s
     onSuccess: () => { void cache.invalidateQueries({ queryKey: activityQueryKey }); },
   });
 
+  useUnsavedChangesWarning(unsaved && !generationId);
   useLayoutEffect(() => {
     if (!generationId) return;
     const warn = (event: BeforeUnloadEvent) => {
@@ -63,8 +100,8 @@ export function useContextGenerationGuard(repositoryId: number, generationId?: s
         <DialogHeader>
           <DialogTitle>{generationId ? "Leave and cancel generation?" : "Leave this page?"}</DialogTitle>
           <DialogDescription>{generationId
-            ? <>{summaryOnly ? "The repository summary" : "Project context"} is being generated. Leaving this page cancels the job.</>
-            : "Generation has ended."}</DialogDescription>
+            ? <>{summaryOnly ? "The repository summary" : "Project context"} is being generated. Leaving this page cancels the job{unsaved && " and discards your unsaved changes"}.</>
+            : unsaved ? UNSAVED_MESSAGE : "Generation has ended."}</DialogDescription>
         </DialogHeader>
         <ErrorNotice error={cancel.error} />
         <DialogFooter>
