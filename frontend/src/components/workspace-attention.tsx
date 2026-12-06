@@ -1,8 +1,12 @@
-import { GitPullRequest, LoaderCircle, ShieldAlert } from "lucide-react";
+import { GitPullRequest, List, LoaderCircle, ShieldAlert } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useApi, type Repository, type Schema } from "../api";
 import { useWorkspaceNavigation } from "../hooks/use-workspace-navigation";
+import { Status } from "./common";
 import { inlineLink, StatusCell, StatusStrip } from "./page-header";
+import { SecurityGrade } from "./security-grade";
+import { Button } from "./ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "./ui/dialog";
 
 const numberFormat = new Intl.NumberFormat();
 const scanActive = (repository: Repository) => ["queued", "running", "blocked"].includes(repository.security?.latest_status ?? "");
@@ -14,13 +18,6 @@ export function securityAttention(repository: Repository) {
   const summary = repository.security;
   return repository.enabled && (!summary || summary.state === "not_scanned" || summary.freshness === "outdated"
     || ["D", "F"].includes(summary.grade ?? ""));
-}
-
-export function securityAttentionReason(repository: Repository) {
-  const summary = repository.security;
-  if (!summary || summary.state === "not_scanned") return "Not scanned";
-  if (["D", "F"].includes(summary.grade ?? "")) return `Grade ${summary.grade}`;
-  return "Outdated scan";
 }
 
 // What needs attention across every repository, above the inbox.
@@ -42,12 +39,29 @@ export function WorkspaceAttention() {
         scanning && `${numberFormat.format(scanning)} scanning`].filter(Boolean).join(" · ") : "Nothing running"}
       action={!!reviewing && <Link className={inlineLink} to="/?review=running&review=queued&review=blocked">Show running reviews</Link>} />
     <StatusCell label="Security attention" icon={ShieldAlert}
-      value={attention.length ? plural(attention.length, "repository", "repositories") : "All scans current"}>
-      {attention.length ? attention.slice(0, 3).map((repository, index) => <span key={repository.id} className="min-w-0 wrap-anywhere">
-        <Link className="underline-offset-2 hover:underline" to={`/security/repositories/${repository.id}`}>{repository.full_name}</Link>
-        {` (${securityAttentionReason(repository)})`}{index < Math.min(attention.length, 3) - 1 && ", "}
-      </span>).concat(attention.length > 3 ? [<span key="more">and {numberFormat.format(attention.length - 3)} more</span>] : [])
-        : "No enabled repository has an outdated scan or a D or F grade."}
-    </StatusCell>
+      value={attention.length ? <>{plural(attention.length, "repository", "repositories")}<SecurityAttentionList repositories={attention} /></> : "All scans current"} />
   </StatusStrip></div>;
+}
+
+function SecurityAttentionList({ repositories }: { repositories: Repository[] }) {
+  return <Dialog>
+    <DialogTrigger asChild>
+      <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label="Show repositories that need security attention" tooltip="Show repositories"><List /></Button>
+    </DialogTrigger>
+    <DialogContent className="max-h-[85dvh] overflow-y-auto">
+      <DialogHeader>
+        <DialogTitle>Security attention</DialogTitle>
+        <DialogDescription>Missing, outdated, or low-grade scans.</DialogDescription>
+      </DialogHeader>
+      <ul aria-label="Repositories that need security attention" className="divide-y divide-border/70">
+        {repositories.map((repository) => <li key={repository.id} className="flex items-center justify-between gap-3 py-3 text-sm">
+          <Link to={`/security/repositories/${repository.id}`} className="min-w-0 font-medium wrap-anywhere hover:text-primary">{repository.full_name}</Link>
+          <span className="flex shrink-0 items-center gap-2">
+            {repository.security?.freshness === "outdated" && <Status value="outdated" label="Outdated" />}
+            <SecurityGrade repositoryId={repository.id} summary={repository.security} />
+          </span>
+        </li>)}
+      </ul>
+    </DialogContent>
+  </Dialog>;
 }

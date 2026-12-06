@@ -167,8 +167,14 @@ test("attention summary counts reviews, running work and security attention abov
   const security = page.getByRole("region", { name: "Security attention", exact: true });
   // Paused repositories are not scanned, so they never need attention.
   await expect(security).toContainText("2 repositories");
-  await expect(security).toContainText("acme/noodle (Grade F), acme/noodle-site (Outdated scan)");
-  await expect(security.getByRole("link", { name: "acme/noodle", exact: true })).toHaveAttribute("href", "/security/repositories/23");
+  await expect(security.getByRole("link")).toHaveCount(0);
+  await security.getByRole("button", { name: "Show repositories that need security attention" }).click();
+  const list = page.getByRole("dialog", { name: "Security attention" }).getByRole("list", { name: "Repositories that need security attention" });
+  await expect(list.getByRole("listitem")).toHaveText([/^acme\/noodle\s*F$/, /^acme\/noodle-site\s*Outdated\s*B$/]);
+  await expect(list.getByRole("link", { name: "acme/noodle", exact: true })).toHaveAttribute("href", "/security/repositories/23");
+  await page.screenshot({ path: `../.impeccable/review/inbox-attention-dialog-${test.info().project.name}.png` });
+  await page.keyboard.press("Escape");
+  await expect(security.getByRole("button", { name: "Show repositories that need security attention" })).toBeFocused();
   await page.screenshot({ path: `../.impeccable/review/inbox-attention-${test.info().project.name}.png`, fullPage: true });
   await expect(security.getByRole("link", { name: "View repositories" })).toHaveCount(0);
   await expect(page.locator('[data-slot="page-title"]').getByRole("link", { name: "View repositories", exact: true })).toHaveAttribute("href", "/repositories");

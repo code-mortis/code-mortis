@@ -29,13 +29,14 @@ export function StatusStrip({ children }: { children: ReactNode }) {
 export function StatusCell({ label, regionLabel, icon: Icon, value, children, action }: {
   label: string; regionLabel?: string; icon: LucideIcon; value: ReactNode; children?: ReactNode; action?: ReactNode;
 }) {
-  // Every cell keeps the same rows (label, value, detail, action) so the three columns line up.
+  // Cells that pass a detail keep the row even when it is empty, so the columns of a strip line up.
+  // Cells without a detail, such as the inbox summary, leave the row out.
   return <section aria-label={regionLabel ?? label} className="flex min-w-0 flex-col px-5 py-4">
     <h2 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
       <Icon aria-hidden="true" className="size-3.5 shrink-0" />{label}
     </h2>
     <div className="mt-2 flex min-h-7 min-w-0 flex-wrap items-center gap-2 text-base font-semibold">{value}</div>
-    <div className="mt-1 flex min-h-5 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">{children}</div>
+    {children !== undefined && <div className="mt-1 flex min-h-5 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">{children}</div>}
     {action && <div className="mt-auto flex flex-wrap items-center gap-3 pt-3 text-sm">{action}</div>}
   </section>;
 }
