@@ -240,7 +240,7 @@ wheels = [
 
 [[package]]
 name = "code-mortis"
-version = "0.1.7"
+version = "0.1.8"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
@@ -278,7 +278,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "jsonschema", specifier = ">=4.23,<5" },
     { name = "mcp", specifier = "==2.3.0" },
-    { name = "mortis-engine", extras = ["graph"], specifier = "==0.1.13" },
+    { name = "mortis-engine", extras = ["graph"], specifier = "==0.1.14" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2,<4" },
     { name = "pydantic-settings", specifier = ">=2.8,<3" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10,<3" },
@@ -776,7 +776,7 @@ wheels = [
 
 [[package]]
 name = "mortis-engine"
-version = "0.1.13"
+version = "0.1.14"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "botocore" },
@@ -787,9 +787,9 @@ dependencies = [
     { name = "rich" },
     { name = "tomli-w" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a0/6e/ce3774531397f7315c644a2a094f8369f0d6c45e889614f0032920256c09/mortis_engine-0.1.13.tar.gz", hash = "sha256:bc9cf2b3b0b9aeb6c7d3d16b1a098e1b92b9a411b0a4bc2da57dec798ed71e52", size = 477507, upload-time = "2026-12-06T12:39:13.272Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/02/fe/2448fd3d801aad22102c5081abb72f33d3c408f443f1e26f543f15926ec5/mortis_engine-0.1.14.tar.gz", hash = "sha256:9eef23a8a6d494acbf539320b7ade81204df2717abe8babb55708aaf48a48d64", size = 481023, upload-time = "2026-12-06T15:32:32.572Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ff/8d/4cf2f18b5d5b3d52d2654ba1127adc7ae53668659625e4ae19c85493a1a6/mortis_engine-0.1.13-py3-none-any.whl", hash = "sha256:04e187332cebb4d253857b2c0ae7f33bf1dcd89b676d56b9c2ffaa27717e7c53", size = 273439, upload-time = "2026-12-06T12:39:12.108Z" },
+    { url = "https://files.pythonhosted.org/packages/ba/11/879477dee47988f71acf7f7de95e7f80d9e1d78236b979aae1e85dc2b82a/mortis_engine-0.1.14-py3-none-any.whl", hash = "sha256:8f98195844f439b02f19e9b03bbb3b0749ea5949cd1439d0474362237697ce62", size = 274753, upload-time = "2026-12-06T15:32:31.28Z" },
 ]
 
 [package.optional-dependencies]

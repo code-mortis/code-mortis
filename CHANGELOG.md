@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 0.1.8
+
+- The App bundles [Mortis Engine 0.1.14](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.14). Pull request reviews, assessments, verification and security scans now work on **Claude** connections (Anthropic API and Amazon Bedrock). Before, Anthropic rejected their response schemas with HTTP 400, because Claude structured outputs do not accept limits such as `minimum`, `maximum` and `maxItems`. The Engine now moves these limits into the field descriptions, and the App still checks each response against the full schema.
+- **Repository chat** answers work on Claude connections. Anthropic cannot compile the large answer schema, so the Engine sends the request once more without the schema constraint and with the schema in the system prompt. This first rejection occurs before generation and uses no tokens. Without the constraint, Claude can return an invalid answer more often, mostly on small models. The App checks each answer and tries one repair, as before.
+- A schema rejection now shows "The selected provider cannot compile this response schema." or "The selected provider rejected a keyword in the response schema." in place of "The provider rejected the inference request."
+
+### Upgrade
+
+Back up PostgreSQL and `CM_ENCRYPTION_KEY`. Drain review, chat and graph work before you replace the workers. Download `compose.yaml` and `manage.py` from the v0.1.8 GitHub Release into your existing Compose project. Keep its `.env` and volumes. Run `docker compose pull` followed by `docker compose up -d --wait --remove-orphans`.
+
+There are no migrations and no new environment variables since v0.1.7. The first incremental review after the upgrade analyzes all eligible files, because the Engine version is part of the comparison.
+
+For Coolify, set the image anchor in `compose.coolify.yaml` to `codemortis/code-mortis:0.1.8` after publication and redeploy the existing resource. [Coolify deployment instructions](https://github.com/code-mortis/code-mortis#deploy-with-coolify)
+
 ## 0.1.7
 
 - The App bundles [Mortis Engine 0.1.13](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.13) and takes its review and assessment rules from the Engine. The App no longer keeps its own copy of these rules. New reviews use PR prompt `mortis-pr-prompt/v3`: the review also reports likely defects on unchanged lines that a changed caller, lock, contract or control flow makes reachable. Assessment confirms a defect when normal operation can trigger it and the supplied source does not rule it out.
