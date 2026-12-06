@@ -35,7 +35,7 @@ from code_mortis.models import (
     ReviewRun,
     User,
 )
-from code_mortis.reviews import comparison, engine, graph_context, mortis, planning
+from code_mortis.reviews import assessment, comparison, engine, graph_context, mortis, planning
 from code_mortis.reviews.service import connection_snapshot, save_analysis
 from code_mortis.schemas.code_graph import EXTRACTOR_VERSION, blob_sha
 from code_mortis.schemas.common import RepoSettings
@@ -87,7 +87,8 @@ def scenario(seed, tmp_path, monkeypatch, request):
         repo.settings, pr.base_sha, pr.head_sha = options, base, head
         db.add(ReviewRun(id="mortis-run", pr_id="pr", actor_id=7, trigger="manual", engine="mortis",
                          dedup_key="mortis-run", base_sha=base, head_sha=head, status="running", started_at=now(),
-                         config={"analysis_engine": "mortis", "settings": options, "connection": snapshot},
+                         config={"analysis_engine": "mortis", "settings": options, "connection": snapshot,
+                                 "assessment_contract": assessment.ASSESSMENT_CONTRACT},
                          progress={"execution": "mortis-job:1"}))
         db.add(Job(id="mortis-job", kind="review", payload={"run_id": "mortis-run"}, status="running",
                    attempts=1, lease_until=now() + timedelta(minutes=10)))
@@ -825,6 +826,34 @@ def test_prompt_version_preserves_frozen_evidence_requests_across_upgrade(scenar
         saved = db.scalar(select(AnalysisPlan)).snapshot
         assert saved["versions"]["prompt"] == ("mortis-pr-prompt/v1" if legacy else engine.PROMPT_VERSION)
     assert review(scenario) == first and len(scenario["wire"]) == 2
+
+
+def test_run_created_before_the_assessment_contract_keeps_the_v2_prompt(scenario):
+    with transaction() as db:
+        run = db.get(ReviewRun, "mortis-run")
+        run.config = {key: value for key, value in run.config.items() if key != "assessment_contract"}
+    assert review(scenario)[0] == "completed"
+    with transaction() as db:
+        assert db.scalar(select(AnalysisPlan)).snapshot["versions"]["prompt"] == engine.LEGACY_PROMPT_VERSION
+    assert planning.native.LEGACY_BUILTIN_RULE in json.dumps(scenario["wire"][-1]["messages"])
+
+
+def test_frozen_v2_prompt_plan_resumes_with_its_review_rule(scenario, monkeypatch):
+    async def interrupt(*args, **kwargs):
+        raise ReviewStopped("Synthetic worker interruption before analysis")
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(engine, "PROMPT_VERSION", "mortis-pr-prompt/v2")
+        patcher.setattr(llm, "execute_task", interrupt)
+        with pytest.raises(ReviewStopped, match="worker interruption"):
+            review(scenario)
+    with transaction() as db:
+        assert db.scalar(select(AnalysisPlan)).snapshot["versions"]["prompt"] == "mortis-pr-prompt/v2"
+    # After the upgrade, re-planning must rebuild the same unit keys from the saved prompt's rule.
+    status, _report, _comments = review(scenario)
+    assert status == "completed" and scenario["wire"]
+    assert planning.native.LEGACY_BUILTIN_RULE in json.dumps(scenario["wire"][-1]["messages"])
+    assert planning.native.BUILTIN_RULE not in json.dumps(scenario["wire"][-1]["messages"])
 
 
 @pytest.mark.parametrize("limited", [False, True])

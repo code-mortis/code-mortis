@@ -61,6 +61,8 @@ def review(full_name, number, base_sha, head_sha, connection, credentials, optio
             raise ValueError("The shared connection credentials changed before analysis")
         secret = current.secret
         immutable_options = dict(run.config["settings"])
+        # A run created before the assessment contract keeps the prompt that matches its assessment rules.
+        new_prompt_version = engine.PROMPT_VERSION if "assessment_contract" in run.config else engine.LEGACY_PROMPT_VERSION
         configured_output_policy = analysis.configured_output_policy(run.config)
         configured_budget_schedule = run.config.get("budget_schedule")
         deadline = (run.started_at + timedelta(seconds=immutable_options["timeout_seconds"])
@@ -115,8 +117,11 @@ def review(full_name, number, base_sha, head_sha, connection, credentials, optio
                 after_review(saved_review, path, env, fetch_env)
             return saved_review
         ceiling = connection.get("options", {}).get("prompt_token_ceiling")
+        # The built-in unit rule follows the prompt version, so a frozen plan keeps its unit keys.
+        prompt_version = frozen_plan["versions"]["prompt"] if frozen_plan else new_prompt_version
         selection = planning.plan_review(path, env, base_sha, head_sha, merge_base, immutable_options, cancelled,
-                                         max_unit_bytes=planning.unit_byte_limit(ceiling), planner_version=planner_version)
+                                         max_unit_bytes=planning.unit_byte_limit(ceiling), planner_version=planner_version,
+                                         prompt_version=prompt_version)
         limited = engine._report(selection, [], {}, tokens=0)[1] if selection.limit_reason else None
         if before_analysis:
             before_analysis(limited)
@@ -142,7 +147,6 @@ def review(full_name, number, base_sha, head_sha, connection, credentials, optio
         budget_schedule = (frozen_plan["versions"].get("budget_schedule") if frozen_plan else
                            configured_budget_schedule if output_token_policy == analysis.WORKFLOW_OUTPUT_POLICY else None)
         source_code_policy = frozen_plan["versions"].get("source_code") if frozen_plan else engine.SOURCE_CODE_POLICY
-        prompt_version = frozen_plan["versions"]["prompt"] if frozen_plan else engine.PROMPT_VERSION
         source_tool_policy = frozen_plan["versions"].get("source_tools") if frozen_plan else engine.SOURCE_TOOL_POLICY
         recovery_policy = frozen_plan["versions"].get("output_recovery") if frozen_plan else analysis.OUTPUT_RECOVERY_POLICY
         if recovery_policy not in {None, "split-units/v1", analysis.OUTPUT_RECOVERY_POLICY}:

@@ -31,8 +31,10 @@ class ExternalEngineAdapterTests(TestCase):
         ]
         for output_policy, tool_policy, fingerprint in cases:
             with self.subTest(output_policy=output_policy, tool_policy=tool_policy):
+                # These identities belong to plans saved with the v2 prompt, before the Engine assessment contract.
                 batch = engine.prepare_batches(plan(), CONNECTION, OPTIONS, CREDENTIALS,
-                    output_token_policy=output_policy, source_tool_policy=tool_policy)[0]
+                    output_token_policy=output_policy, source_tool_policy=tool_policy,
+                    prompt_version=engine.LEGACY_PROMPT_VERSION)[0]
                 self.assertEqual(llm.input_fingerprint(batch.request), fingerprint)
                 recovered = engine._recovery_batches(batch, batch.request, batch.sources, batch.key)[0]
                 self.assertEqual(recovered.request.max_output_tokens, 16384 if output_policy is None else 32768)

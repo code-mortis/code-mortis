@@ -19,7 +19,8 @@ from code_mortis.schemas.inference import Message as Message
 from code_mortis.schemas.inference import ToolCall
 
 VERSION = "mortis-pr/v1"
-PROMPT_VERSION = "mortis-pr-prompt/v2"
+PROMPT_VERSION = native.PROMPT_VERSION
+LEGACY_PROMPT_VERSION = "mortis-pr-prompt/v2"  # Runs created before the Engine assessment contract.
 SCHEMA_VERSION = "mortis-pr-result/v1"
 SOURCE_TOOL_POLICY = "bounded-reads/v2"
 SOURCE_CODE_POLICY = "selected-lines/v1"

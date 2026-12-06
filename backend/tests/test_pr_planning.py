@@ -75,7 +75,7 @@ def test_trusted_base_order_and_merged_rules(repository):
     write(repo, ".opencodereview/rule.json", json.dumps({"rules": [{"path": "**", "rule": "untrusted-head"}]}))
     write(repo, "main.py", "value = 2\n")
     result = plan(repository)
-    assert "base-first" in result.units[0].rule and planning.BUILTIN_RULE in result.units[0].rule
+    assert "base-first" in result.units[0].rule and planning.native.BUILTIN_RULE in result.units[0].rule
     assert "untrusted-head" not in result.units[0].rule
     assert "base-second" not in result.units[0].rule
     custom = planning.load_rules(repo, child_environment(), repository[1], {

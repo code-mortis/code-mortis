@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 from alembic import command
 from alembic.config import Config
+from mortis_engine.review import assessment_policy
 from sqlalchemy import func, select
 from test_review_flow import COMMENT, new_run, perform_review, remote
 
@@ -37,7 +38,6 @@ from code_mortis.models import (
 )
 from code_mortis.reviews import assessment, checks, mortis, verification
 from code_mortis.reviews import pipeline as review_pipeline
-from code_mortis.reviews import policy as review_policy
 from code_mortis.reviews import service as reviews
 from code_mortis.schemas.common import RepoSettings
 
@@ -64,7 +64,7 @@ def pipeline(seed, github_stub, monkeypatch):
     monkeypatch.setattr(review_pipeline.git_source, "review_snapshot",
         lambda *a, **k: nullcontext((Path("/tmp/repo"), {}, {}, "b" * 40)))
     state = {"comments": [copy.deepcopy(COMMENT)], "calls": 0, "reviews": [], "head": "a" * 40,
-             "allowances": [], "native_sizes": [], "native_ids": [], "analysis_calls": 0, "instructions": []}
+             "allowances": [], "native_sizes": [], "native_ids": [], "analysis_calls": 0, "instructions": [], "rounds": []}
     calls_lock = Lock()
 
     def request(method, path, token, **kwargs):
@@ -105,6 +105,7 @@ def pipeline(seed, github_stub, monkeypatch):
     def assess(*args, **kwargs):
         state["allowances"].append(args[3])
         state["instructions"].append(kwargs["instructions"])
+        state["rounds"].append(kwargs.get("round"))
         raw = response(args[2])
         try:
             result = kwargs["validator"](raw, args[2])
@@ -168,16 +169,49 @@ def test_assessment_uses_saved_sensitivity_on_retry(pipeline, client, kind, sens
     response = client.post(f"/api/v1/runs/{identity}/candidates/{candidate_id}/retry")
     assert response.status_code == 202, response.text
     perform_review(identity)
-    assert len(pipeline["instructions"]) == 2
+    refuted = sensitivity == "low_noise"
+    assert len(pipeline["instructions"]) == 2 + refuted
     assert pipeline["instructions"][0] == pipeline["instructions"][1]
+    if refuted:
+        assert pipeline["instructions"][2] == pipeline["instructions"][0] + assessment_policy.refutation(
+            saved["settings"], {"verdict": "confirmed"})
     if sensitivity is None:
         assert pipeline["instructions"][0] == assessment.INSTRUCTIONS
     else:
-        assert review_policy.instructions(saved["settings"]) in pipeline["instructions"][0]
+        assert pipeline["instructions"][0] == assessment.assessment_instructions(
+            saved["settings"], assessment.ASSESSMENT_CONTRACT)
         assert "return rejected and explain" in pipeline["instructions"][0]
     with transaction() as db:
         assert db.get(ReviewRun, identity).config == saved
         assert db.get(ReviewCandidate, candidate_id).result["verdict"] == "confirmed"
+
+
+@pytest.mark.parametrize("contract", [assessment_policy.ASSESSMENT_POLICY, None])
+@pytest.mark.parametrize("refutation", ["rejected", "confirmed"])
+def test_low_noise_confirmation_must_survive_refutation(pipeline, contract, refutation):
+    with transaction() as db:
+        db.get(Repository, 22).settings = {"review_sensitivity": "low_noise"}
+    identity = new_run(assessed=True)
+    with transaction() as db:
+        run = db.get(ReviewRun, identity)
+        assert run.config["assessment_contract"] == assessment_policy.ASSESSMENT_POLICY
+        if contract is None:  # Runs saved before the contract keep the earlier evidence bar and never refute.
+            run.config = {key: value for key, value in run.config.items() if key != "assessment_contract"}
+    refute_text = assessment_policy.refutation({"review_sensitivity": "low_noise"}, {"verdict": "confirmed"})
+    pipeline["respond"] = lambda context: verdict(
+        context, verdict=refutation if pipeline["instructions"][-1].endswith(refute_text) else "confirmed")
+    perform_review(identity)
+    legacy = assessment.assessment_instructions({"review_sensitivity": "low_noise"}, assessment_policy.LEGACY_ASSESSMENT_POLICY)
+    with transaction() as db:
+        candidate = db.scalar(select(ReviewCandidate).where(ReviewCandidate.run_id == identity))
+        if contract is None:
+            assert pipeline["rounds"] == [0] and pipeline["instructions"] == [legacy]
+            assert candidate.result["verdict"] == "confirmed" and candidate.usage["tokens"] == 25
+        else:
+            assert pipeline["rounds"] == [0, "0:refute"]
+            assert pipeline["instructions"][0] != legacy
+            assert pipeline["instructions"][1] == pipeline["instructions"][0] + refute_text
+            assert candidate.result["verdict"] == refutation and candidate.usage["tokens"] == 50
 
 
 def test_sensitivity_change_reassesses_confirmations_without_resolving_findings(pipeline):
@@ -1717,7 +1751,8 @@ def test_assessment_concurrency_uses_saved_limits_and_preserves_model(pipeline, 
     original = verification.mortis_verify
     def api(*args, **kwargs):
         assert args[0]["model"] == "test-model" and args[0]["id"] == "connection"
-        assert kwargs["instructions"].startswith(assessment.INSTRUCTIONS + "\n\n" + review_policy.instructions(args[2]))
+        assert kwargs["instructions"] == assessment.assessment_instructions(
+            {"review_sensitivity": args[2]["review_sensitivity"]}, assessment.ASSESSMENT_CONTRACT)
         assert kwargs["stage"] == "assessment" and kwargs["claim"]
         return original(*args, **kwargs)
     monkeypatch.setattr(verification, "mortis_verify", api)

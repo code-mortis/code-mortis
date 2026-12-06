@@ -19,8 +19,7 @@ from code_mortis.core import process
 from code_mortis.core.db import now, transaction
 from code_mortis.core.errors import ReviewStopped
 from code_mortis.models import Job, PullRequest, Repository, ReviewRun
-from code_mortis.reviews import engine, planning
-from code_mortis.reviews import policy as review_policy
+from code_mortis.reviews import assessment, engine, planning
 from code_mortis.reviews import service as reviews
 from code_mortis.schemas.common import RepoSettings
 
@@ -75,9 +74,7 @@ def test_review_sensitivity_snapshots_preserve_settings_and_legacy_runs(seed, gi
         assert repo.settings["rules"] == second.config["settings"]["rules"] == rules
         assert repo.settings["background"] == second.config["settings"]["background"] == "Project context"
         legacy = {key: value for key, value in original["settings"].items() if key != "review_sensitivity"}
-        assert review_policy.instructions(legacy) == ""
-        assert review_policy.background(legacy) == "Project context"
-        assert review_policy.instructions({}) == review_policy.background({}) == ""
+        assert assessment.assessment_instructions(legacy, assessment.ASSESSMENT_CONTRACT) == assessment.INSTRUCTIONS
 
 
 @pytest.mark.parametrize("language,expected", [("  Mapudungun  ", "Mapudungun"), ("\tEnglish\n", "English"),

@@ -174,7 +174,8 @@ def create_run(
     if ignore_file_limit:
         options["max_files"] = None
     config = {"connection": connection_snapshot(connection, workflow=True), "settings": options,
-              "assessment_policy": assessment.POLICY_VERSION, "pipeline_version": 2,
+              "assessment_policy": assessment.POLICY_VERSION, "assessment_contract": assessment.ASSESSMENT_CONTRACT,
+              "pipeline_version": 2,
               "task_contract": "review-task/v2", "execution_limits": EXECUTION_LIMITS,
               "budget_schedule": ROLLING_BUDGET}
     config.update(engine_snapshot(options))
@@ -197,9 +198,10 @@ def create_run(
         ReviewRun.pr_id == pr.id, ReviewRun.status.in_(ACTIVE),
     ).with_for_update().execution_options(populate_existing=True)).all()
     for run in active:
-        # Reuse active reviews when an upgrade only adds a default or changes the planner or scheduler.
+        # Reuse active reviews when an upgrade only adds a default or changes the planner, scheduler or assessment contract.
         run_options = {key: value for key, value in run.config.items() if key != "head_ref"}
         config_matches = {**run_options, "planner_version": config["planner_version"],
+                          "assessment_contract": config["assessment_contract"],
                           "settings": {"incremental_reviews": False, **run.config.get("settings", {})},
                           "budget_schedule": config["budget_schedule"]} == config
         if run.head_sha == pr.head_sha and run.base_sha == pr.base_sha and config_matches:

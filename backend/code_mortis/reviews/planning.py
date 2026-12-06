@@ -8,8 +8,9 @@ from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 from typing import ClassVar
 
+from mortis_engine.review import assessment_policy, source_lines
+from mortis_engine.review import engine as native_engine
 from mortis_engine.review import planning as native
-from mortis_engine.review import source_lines
 
 from code_mortis.core import file_policy, source
 from code_mortis.core.errors import ReviewStopped
@@ -45,33 +46,8 @@ DEFAULT_PATTERNS = (
     "**/test/**/*.sol", "**/tests/**/*.sol", "**/test/**/*.vy", "**/tests/**/*.vy", "**/.pnp.cjs",
     "**/.pnp.loader.mjs", "**/.terraform.lock.hcl", "**/.yarn/{cache,unplugged,releases,sdks,patches}/**",
 )
-BUILTIN_RULE = (
-    "Check changed behavior against its callers, validation and failure paths. Report only concrete "
-    "introduced defects with a reachable trigger and observable consequence. Verify authorization, "
-    "data integrity, resource bounds and recovery where relevant; support conclusions with source."
-)
-
-BUILTIN_CHECKS = (
-    ("py pyi", "Trace exceptions, mutable defaults, async boundaries and cleanup through actual Python callers."),
-    ("js jsx ts tsx mjs cjs ets", "Check runtime values, promise handling, event lifetimes and state updates; types alone do not validate input."),
-    ("go", "Check returned errors, cancellation, deferred cleanup, shared state and channel lifetimes."),
-    ("c h cpp cc cxx hpp hxx rs zig", "Check bounds, ownership, object lifetimes, integer conversions and concurrent access."),
-    ("java kt kts scala groovy cs vb fs fsi fsx swift m mm dart", "Check nullability, resource ownership, asynchronous work and transaction boundaries."),
-    ("sh bash zsh fish ps1", "Check argument quoting, command status, pipelines and destructive filesystem operations."),
-    ("sql", "Check query cardinality, NULL behavior, constraints, transaction isolation and parameter handling."),
-    ("tf tfvars hcl bicep nix rego", "Check effective permissions, exposed resources, deployment dependencies and upgrade safety."),
-    ("json json5 yaml yml toml ini properties xml gradle cmake", "Check configuration consumers, value types, referenced paths, compatibility and effective deployment behavior."),
-    ("html htm css scss sass less ftl ftlh ftlx hbs mustache jinja2 j2 pug astro vue svelte", "Check rendered values, escaping, conditional behavior, user interaction and accessible controls."),
-    ("sol vy", "Check authority, value transfers, arithmetic, reentrancy and state transitions against reachable transactions."),
-    ("v sv vh vhd vhdl", "Check widths, signedness, clock domains, reset behavior and timing-sensitive state transitions."),
-    ("md markdown mdx rst txt adoc", "Check factual instructions and examples against the changed implementation and supported configuration."),
-)
-
-
-def system_rule(path):
-    suffix = PurePosixPath(path).suffix.lstrip(".").lower()
-    specific = next((text for extensions, text in BUILTIN_CHECKS if suffix in extensions.split()), "")
-    return "\n\n".join(filter(None, (BUILTIN_RULE, specific)))
+def system_rule(path, prompt_version=native_engine.PROMPT_VERSION):
+    return assessment_policy.review_rule(path, prompt_version=prompt_version)
 
 
 def fingerprint(value):
@@ -276,12 +252,12 @@ def matching_custom_rules(path, review_rules, *, check=None):
             if rule["active"] and _target_matches(path, rule, check=check))
 
 
-def resolve_rules(path, legacy, review_rules=(), *, sources=(), check=None):
+def resolve_rules(path, legacy, review_rules=(), *, sources=(), check=None, prompt_version=native_engine.PROMPT_VERSION):
     origin, old = _legacy_match(path, legacy, check=check)
     active = list(matching_custom_rules(path, review_rules, check=check))
     instructions, matches = [], []
     if active or old is None or old["merge_system_rule"]:
-        instructions.append(system_rule(path))
+        instructions.append(system_rule(path, prompt_version))
         matches.append({"name": "Mortis built-in rule", "source": "mortis", "glob": ""})
     if old is not None:
         instructions.append(old["rule"])
@@ -294,8 +270,8 @@ def resolve_rules(path, legacy, review_rules=(), *, sources=(), check=None):
     return "\n\n".join(filter(None, instructions)), matches
 
 
-def rule_for(path, rules, review_rules=()):
-    return resolve_rules(path, rules, review_rules)[0]
+def rule_for(path, rules, review_rules=(), *, prompt_version=native_engine.PROMPT_VERSION):
+    return resolve_rules(path, rules, review_rules, prompt_version=prompt_version)[0]
 
 
 @dataclass
@@ -404,7 +380,7 @@ def split_units(path, old_path, status, sha, text, patch, rule, maximum):
 
 def plan_review(repo, env, base_sha, head_sha, merge_base, options, stopped, *,
                 max_unit_bytes=DEFAULT_UNIT_BYTES, max_batch_bytes=98304, max_source_bytes=20_000_000,
-                planner_version=VERSION):
+                planner_version=VERSION, prompt_version=native_engine.PROMPT_VERSION):
     if planner_version not in (LEGACY_VERSION, VERSION):
         raise ValueError("The saved PR planner version is unsupported.")
     for sha in (base_sha, head_sha, merge_base):
@@ -458,7 +434,7 @@ def plan_review(repo, env, base_sha, head_sha, merge_base, options, stopped, *,
             if used + size > max_source_bytes:
                 raise ValueError("Required source and diff exceed the aggregate PR source admission limit.")
             units = split_units(selected.path, selected.old_path, selected.status, head_sha,
-                                text, patch, rule_for(selected.path, rules, review_rules), max_unit_bytes)
+                                text, patch, rule_for(selected.path, rules, review_rules, prompt_version=prompt_version), max_unit_bytes)
             size = sum(len((unit.source + unit.patch).encode()) for unit in units)
             if used + size > max_source_bytes:
                 raise ValueError("Required split context exceeds the aggregate PR source admission limit.")

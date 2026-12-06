@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+## 0.1.7
+
+- The App bundles [Mortis Engine 0.1.13](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.13) and takes its review and assessment rules from the Engine. The App no longer keeps its own copy of these rules. New reviews use PR prompt `mortis-pr-prompt/v3`: the review also reports likely defects on unchanged lines that a changed caller, lock, contract or control flow makes reachable. Assessment confirms a defect when normal operation can trigger it and the supplied source does not rule it out.
+- With the **Low noise** sensitivity, each confirmed candidate gets a second assessment that tries to refute it. Only a candidate that survives is published. This uses more assessment tokens, so a tight assessment token budget may need to be raised. **Balanced** and **Broad** are unchanged.
+- Each new review records its assessment rules. Reviews started before the upgrade, and their assessment retries, keep the earlier rules. An interrupted review that resumes after the upgrade keeps its saved prompt and built-in review rule.
+- **Repository chat** can propose review rules. Choose **Suggest rules** on a repository's **Custom rules** page, or ask the chat for rules. An answer holds up to 10 new rules, plus edits or deletions of saved repository rules, each with a reason and cited sources. Administrators save the rules. Edits, deletions and **Apply all** ask for confirmation first, and a change is not applied when its saved rule changed after the answer.
+- **Repository chat** can propose three actions: start a pull request review, run a security scan, or change a finding's status. Nothing runs until you confirm it in a dialog, and the App checks your permissions again. A dismissal or a security finding change needs your own reason. A chat about a pull request changes only the review findings of that pull request.
+- In the chat box, type `@` to insert an indexed file or an open pull request. Answers can suggest up to three follow-up questions. Charts and diagrams show inline, with **Copy** and **Open artifact** actions. Finding and file sources open in a side sheet. The chat remembers your last model and reasoning effort in this browser.
+- The pull request page shows the latest review as a stage card. A finished review stays running, with the stage **Publishing to GitHub**, until its comments are sent to GitHub. The inbox, the activity list and the repository status also show it as running.
+- When new commits arrive, the PR summary keeps its earlier text if the model finds that it still describes the complete change. The App reuses an earlier summary only when it has the same language and diagram setting and its review covered every file of the new review.
+- Review summaries and the PR summary on GitHub end with a "Reviewed by Code Mortis" line that links to codemortis.dev.
+- Reviews and security scans list candidates while file analysis still runs, as **Found · awaiting assessment**. The **Resolved** tab of a review run lists fixes as fix verification finishes, with their GitHub state, such as **Fixed · resolving on GitHub** or **Fixed · not resolved on GitHub** with the error. A running security scan shows verified fixes as **Fixed · awaiting scan close**.
+- The **Inbox** has a status strip: **Needs review**, **Running now** and **Security attention**. The **Repositories** page is a board with open pull requests, 30-day review and finding totals, a review activity chart and security grades.
+- Icon-only buttons show their label in a tooltip, also when they are disabled. Repository settings and **Organization settings** ask before you leave with unsaved changes. The browser tab title follows the page. Removing a registered MCP client needs confirmation. Controls and panels share one surface style.
+- API additions: `PUT /api/v1/repositories/{id}/review-rules` accepts a batch of 1 to 30 rule changes, saved completely or not at all (browser administrator sessions only). Review run findings add `resolution_state` and `resolution_error`. Candidate lists can return `status: "found"` rows during analysis. Security findings accept and return the `fixing` outcome, also through MCP `security_list_findings`.
+
+### Upgrade
+
+Back up PostgreSQL and `CM_ENCRYPTION_KEY`. Drain review, chat and graph work before you replace the workers. Download `compose.yaml` and `manage.py` from the v0.1.7 GitHub Release into your existing Compose project. Keep its `.env` and volumes. Run `docker compose pull` followed by `docker compose up -d --wait --remove-orphans`.
+
+There are no migrations and no new environment variables since v0.1.6. The first incremental review after the upgrade analyzes all eligible files, because the Engine version is part of the comparison.
+
+For Coolify, set the image anchor in `compose.coolify.yaml` to `codemortis/code-mortis:0.1.7` after publication and redeploy the existing resource. [Coolify deployment instructions](https://github.com/code-mortis/code-mortis#deploy-with-coolify)
+
 ## 0.1.6
 
 - Administrators set organization defaults in **Organization settings**: the AI connection and model, pull request review behavior, security scan defaults and the chat default. New repositories copy these defaults when they are first synchronized, and their reviews stay off until an administrator turns them on. **Apply to existing repositories** shows a preview first. It skips repositories without GitHub write access, and enabled repositories must keep a usable model. A connection that an organization default uses cannot be deleted.

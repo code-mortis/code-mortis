@@ -113,7 +113,7 @@ def test_preview_matches_engine_assignment_at_default_branch(seed, client, monke
         ("workspace", "Workspace"),
         ("repository", "Every file"), ("repository", "Python"),
     ]
-    assert result["instructions"].count(planning.BUILTIN_RULE) == 1
+    assert result["instructions"].count(planning.native.BUILTIN_RULE) == 1
     assert guide.rstrip() in result["instructions"] and result["instructions"].endswith("\n\nreview-guide.md")
     assert "Ignored" not in result["instructions"] and "provider-secret" not in result["instructions"]
     with transaction() as db:
