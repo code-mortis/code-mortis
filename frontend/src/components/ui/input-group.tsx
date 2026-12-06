@@ -1,5 +1,6 @@
 import * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
+import { controlSurface } from "../../lib/utils";
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
@@ -12,7 +13,8 @@ function InputGroup({ className, ...props }: React.ComponentProps<"div">) {
       data-slot="input-group"
       role="group"
       className={cn(
-        "group/input-group relative flex w-full items-center rounded-md border border-input shadow-xs transition-[color,box-shadow] outline-none dark:bg-input/30",
+        "group/input-group relative flex w-full items-center rounded-lg transition-[color,box-shadow] outline-none",
+        controlSurface,
         "h-9 min-w-0 has-[>textarea]:h-auto",
 
         // Variants based on alignment.

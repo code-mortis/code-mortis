@@ -7,6 +7,7 @@ import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { Empty, ErrorNotice, Loading, Status } from "./common";
+import { panelSurface } from "./page-header";
 
 type Installation = Schema["InstallationOut"];
 const pending = (item: Installation) => ["queued", "running"].includes(item.operation_status ?? "");
@@ -92,7 +93,7 @@ export function GitHubInstallations() {
         </div>
         {(query.error || action.error) && <div className="mb-4"><ErrorNotice error={query.error || action.error} /></div>}
         {query.isPending ? <Loading /> : connected.length ? (
-          <div className="overflow-hidden rounded-lg border bg-card">
+          <div className={`overflow-hidden rounded-xl ${panelSurface}`}>
             <div aria-hidden="true" className="settings-record settings-installation-row settings-list-heading border-b bg-muted/30 px-5 py-3 text-xs font-medium text-muted-foreground">
               <span>Account</span><span>Repository access</span><span>Status</span><span />
             </div>
@@ -157,7 +158,7 @@ export function GitHubInstallations() {
       {!query.isPending && !query.isError && available.length > 0 && <section aria-label="Accounts to connect" className="settings-container">
         <h3 className="mb-2.5 flex items-baseline gap-2 text-sm font-semibold">Accounts to connect<span className="text-xs font-normal tabular-nums text-muted-foreground">{available.length}</span></h3>
         <p className="mb-4 text-xs leading-relaxed text-muted-foreground">Connect a GitHub account to sync its repositories.</p>
-        <div className="overflow-hidden rounded-lg border bg-card">
+        <div className={`overflow-hidden rounded-xl ${panelSurface}`}>
           <div aria-hidden="true" className="settings-record settings-installation-row settings-list-heading border-b bg-muted/30 px-5 py-3 text-xs font-medium text-muted-foreground">
             <span>Account</span><span>Repository access</span><span>Status</span><span />
           </div>

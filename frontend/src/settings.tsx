@@ -30,7 +30,7 @@ import { Textarea } from "./components/ui/textarea";
 import { Switch } from "./components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./components/ui/tabs";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./components/ui/dropdown-menu";
-import { inlineLink, listPanel } from "./components/page-header";
+import { inlineLink, listPanel, panelSurface } from "./components/page-header";
 import {
   Dialog,
   DialogContent,
@@ -1173,7 +1173,7 @@ export function SettingsPage({ user, mode, theme, dark, onModeChange, onThemeCha
                   returnFocus.current = event.currentTarget;
                   setEditing("new");
                 }}>Add API connection</Button>}
-              </div> : <div className="overflow-hidden rounded-lg border bg-card">
+              </div> : <div className={`overflow-hidden rounded-xl ${panelSurface}`}>
                 <div aria-hidden="true" className="settings-record settings-connection-row settings-list-heading border-b bg-muted/30 px-5 py-3 text-xs font-medium text-muted-foreground">
                   <span>Connection</span><span>Default model</span><span>Account status</span><span />
                 </div>
@@ -1250,7 +1250,7 @@ export function SettingsPage({ user, mode, theme, dark, onModeChange, onThemeCha
           </div>
           <section aria-label="GitHub App">
             <h3 className="mb-2.5 text-sm font-semibold">GitHub App</h3>
-            <dl className="divide-y rounded-lg border bg-card text-sm">
+            <dl className={`divide-y divide-border/70 rounded-xl ${panelSurface} text-sm`}>
               <div className="grid gap-2 px-5 py-4 sm:grid-cols-[128px_minmax(0,1fr)]">
                 <dt className="text-xs text-muted-foreground">App identity</dt>
                 <dd className="min-w-0">
@@ -1299,7 +1299,7 @@ export function SettingsPage({ user, mode, theme, dark, onModeChange, onThemeCha
             </Button>
           </div>
           {!member && !removingMember && <ErrorNotice error={memberAction.error} />}
-          <div className="overflow-hidden rounded-lg border bg-card">
+          <div className={`overflow-hidden rounded-xl ${panelSurface}`}>
             <div aria-hidden="true" className="settings-member-row settings-member-heading border-b bg-muted/30 px-4 py-3 text-xs font-medium text-muted-foreground sm:px-5">
               <span>Member</span><span>Role</span><span />
             </div>

@@ -10,6 +10,7 @@ import { Switch } from "./components/ui/switch";
 import { Badge } from "./components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "./components/ui/dialog";
 import { date, Empty, ErrorNotice, Field, Loading, PageTitle, Status } from "./components/common";
+import { panelSurface } from "./components/page-header";
 
 const groupLabels = { reviews: "Reviews", security: "Security", code: "Code", management: "Management" } as const;
 type McpGroup = keyof typeof groupLabels;
@@ -171,7 +172,7 @@ function AdminSettings({ settings, onSaved }: { settings: McpSettings; onSaved: 
         }
       }}
     >
-      <div className="divide-y rounded-lg border bg-card">
+      <div className={`divide-y divide-border/70 rounded-xl ${panelSurface}`}>
         <ToggleRow id="mcp-enabled" label="Enable MCP" hint="Turning MCP off revokes every grant and cancels outstanding MCP work." checked={enabled} onChange={setEnabled} />
         <ToggleRow id="mcp-reviews" label="Reviews" hint="Read and triage findings or start and stop reviews." checked={reviews} onChange={setReviews} />
         <ToggleRow id="mcp-security" label="Security" hint="Read and triage findings, manage GitHub issues, or run scans." checked={security} onChange={setSecurity} />
@@ -220,7 +221,7 @@ function ClientRegistration() {
         <p className="text-sm text-muted-foreground">Includes clients registered automatically when connecting an agent, such as Codex, and clients registered manually. Repository access is managed through connected grants.</p>
         <ErrorNotice error={clients.error} />
         {clients.isPending ? <Loading /> : clients.data?.length ? (
-          <div className="overflow-hidden rounded-lg border bg-card">
+          <div className={`overflow-hidden rounded-xl ${panelSurface}`}>
             <div aria-hidden="true" className="hidden grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-4 border-b bg-muted/30 px-5 py-3 text-xs font-medium text-muted-foreground sm:grid">
               <span>Client</span><span>Redirect URIs</span><span />
             </div>
@@ -278,7 +279,7 @@ function ClientRegistration() {
         </Dialog>
         <form
           aria-labelledby="mcp-client-registration-heading"
-          className="space-y-4 rounded-lg border bg-card p-5"
+          className={`space-y-4 rounded-xl ${panelSurface} p-5`}
           onSubmit={async (event) => {
             event.preventDefault();
             setError(undefined);
@@ -351,7 +352,7 @@ function Grants() {
   const revokedGrants = (grants.data ?? []).filter((grant) => grant.revoked_at);
   const names = new Map((repositories.data ?? []).map((r) => [r.id, r.full_name]));
   const renderGrants = (items: McpGrant[]) => (
-    <div className="overflow-hidden rounded-lg border bg-card">
+    <div className={`overflow-hidden rounded-xl ${panelSurface}`}>
       <div aria-hidden="true" className="settings-record settings-connection-row settings-list-heading border-b bg-muted/30 px-5 py-3 text-xs font-medium text-muted-foreground">
         <span>Connection</span><span>Access</span><span>Status</span><span />
       </div>
@@ -573,7 +574,7 @@ function McpAuthorizeRequest({ requestId }: { requestId: string }) {
       <div className="mt-4"><ErrorNotice error={preview.error} /></div>
       {preview.isPending ? <Loading /> : data ? (
         <div className="mt-6 space-y-6">
-          <dl className="divide-y rounded-lg border bg-card text-sm">
+          <dl className={`divide-y divide-border/70 rounded-xl ${panelSurface} text-sm`}>
             <div className="grid gap-1 px-5 py-4 sm:grid-cols-[160px_minmax(0,1fr)]">
               <dt className="text-muted-foreground">Agent</dt>
               <dd className="min-w-0 break-words font-medium">{data.client_name} <span className="font-mono text-xs font-normal text-muted-foreground">({data.client_id})</span></dd>
@@ -595,7 +596,7 @@ function McpAuthorizeRequest({ requestId }: { requestId: string }) {
             const selected = repos[group] ?? [];
             const otherSelections = selectedGroups.filter((source) => source !== group && repos[source]?.length);
             return (
-              <fieldset key={group} aria-label={groupLabels[group]} disabled={busy} className="min-w-0 space-y-3 rounded-lg border bg-card p-4 sm:p-5">
+              <fieldset key={group} aria-label={groupLabels[group]} disabled={busy} className={`min-w-0 space-y-3 rounded-xl ${panelSurface} p-4 sm:p-5`}>
                 <legend className="px-1 text-base font-semibold">{groupLabels[group]}</legend>
                 {group === "code" && <p className="text-xs leading-relaxed text-muted-foreground">Only repositories with code graphs enabled are offered.</p>}
                 {scopes.map((scope) => (
@@ -695,7 +696,7 @@ function McpApprovalRequest({ id }: { id: string }) {
       <div className="mt-4"><ErrorNotice error={approval.error} /></div>
       {approval.isPending ? <Loading /> : data ? (
         <div className="mt-6 space-y-6">
-          <div className="rounded-lg border bg-card p-5">
+          <div className={`rounded-xl ${panelSurface} p-5`}>
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="outline" className="font-normal">{data.domain}</Badge>
               <span className="font-mono text-xs text-muted-foreground">{data.tool}</span>
