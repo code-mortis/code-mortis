@@ -1004,7 +1004,7 @@ test("home has only Inbox while organization and repository pickers open scoped 
   await organization.fill("other");
   await page.getByRole("option", { name: "other", exact: true }).click();
   await expect(page).toHaveURL("/organizations/other/repositories");
-  await expect(page.getByRole("navigation", { name: "Repositories in other" }).getByRole("link")).toHaveText(["other/service"]);
+  await expect(page.getByRole("region", { name: "Repositories in other" }).getByRole("link", { name: /\// })).toHaveText(["other/service"]);
   await expect(page.getByRole("navigation", { name: "Repository sections" })).toHaveCount(0);
   await page.getByRole("combobox", { name: "Repository: Choose repository", exact: true }).click();
   await page.getByRole("combobox", { name: "Find a repository", exact: true }).fill("service");
@@ -1346,14 +1346,61 @@ test("directory picks up repository changes after the GitHub installation callba
   await expect(page.getByRole("option", { name: "acme", exact: true })).toHaveCount(0);
 });
 
+test("organization overview summarizes its repositories and loads 30-day totals for them only", async ({ page }) => {
+  await mock(page, { role: "member" });
+  const summary = (grade: string | null, state = "complete", freshness = "current") => ({ grade, state, coverage: "complete", freshness, latest_status: "completed", counts: {} });
+  const review = { run_id: "run-9", pull_request_id: "pr-9", number: 9, head_sha: "a".repeat(40), finished_at: "2026-10-04T12:00:00Z" };
+  await page.route("**/api/v1/repositories", (route) => route.fulfill({ json: [
+    { ...repo, id: 22, full_name: "acme/payments", open_prs: 3, has_running_review: true, security: summary("A"), latest_completed_review: review,
+      organization_context: { background: "Payments code handles card data." } },
+    { ...repo, id: 24, full_name: "acme/ledger", open_prs: 2, security: summary("F") },
+    { ...repo, id: 25, full_name: "acme/archive", enabled: false, open_prs: 0, security: summary(null, "not_scanned", "unavailable") },
+    { ...repo, id: 23, full_name: "other/service", open_prs: 7 },
+  ] }));
+  const requested: URLSearchParams[] = [];
+  await page.route("**/api/v1/analytics/overview?**", (route) => {
+    requested.push(new URL(route.request().url()).searchParams);
+    return route.fulfill({ json: {
+      scope: { from_at: "2026-09-05T00:00:00Z", to_at: "2026-10-05T00:00:00Z", timezone: "UTC", bucket: "day", repositories: [] },
+      reviewed_prs: 4, findings: 6, resolved: 2,
+      usage: { known_reports: 0, missing_reports: 0, complete_runs: 0, total_runs: 0, reviewed_pr_samples: 0 },
+      trend: [{ date: "2026-10-04", runs: 2, findings: 3, missing_reports: 0 }], severities: [], categories: [],
+      repositories: [{ id: 22, name: "acme/payments", reviewed_prs: 3, findings: 5, resolved: 2 }, { id: 24, name: "acme/ledger", reviewed_prs: 1, findings: 1, resolved: 0 }],
+    } satisfies Schema["AnalyticsOverview"] });
+  });
+  await page.goto("/organizations/acme/repositories");
+  await expect(page.getByRole("region", { name: "Pull requests", exact: true })).toContainText("5 open");
+  await expect(page.getByRole("region", { name: "Pull requests", exact: true })).toContainText("4 reviewed in the last 30 days");
+  await expect(page.getByRole("region", { name: "Review findings", exact: true })).toContainText("6 found");
+  await expect(page.getByRole("region", { name: "Review findings", exact: true })).toContainText("2 resolved in the last 30 days");
+  // The paused repository is not scanned, so only the F grade needs attention.
+  await expect(page.getByRole("region", { name: "Security", exact: true })).toContainText("1 need attention");
+  await expect(page.getByRole("region", { name: "Security", exact: true })).toContainText("A 1 · F 1 · Unscanned 1");
+  await expect(page.getByRole("region", { name: "Review activity", exact: true })).toBeVisible();
+  expect(requested.map((params) => params.getAll("repo").sort())).toEqual([["22", "24", "25"]]);
+  const table = page.getByRole("region", { name: "Repositories in acme", exact: true });
+  await expect(table.getByRole("row")).toHaveCount(4);
+  const payments = table.getByRole("row").filter({ has: page.getByRole("link", { name: "acme/payments", exact: true }) });
+  await expect(payments.getByRole("cell")).toHaveText(["acme/payments", /A/, "3", /Oct/, "Reviewing"]);
+  await expect(payments.getByRole("link", { name: /Oct/ })).toHaveAttribute("href", "/runs/run-9");
+  await expect(table.getByRole("row").filter({ hasText: "acme/ledger" }).getByRole("link", { name: "F", exact: true })).toHaveAttribute("href", "/security/repositories/24");
+  await expect(table.getByRole("row").filter({ hasText: "acme/archive" }).getByRole("cell").last()).toHaveText("Paused");
+  await page.getByText("Organization context", { exact: true }).click();
+  await expect(page.getByText("Payments code handles card data.", { exact: true })).toBeVisible();
+  await noOverflow(page);
+  await page.screenshot({ path: `../.impeccable/review/organization-overview-${test.info().project.name}.png`, fullPage: true });
+  await table.getByRole("link", { name: "acme/ledger", exact: true }).click();
+  await expect(page).toHaveURL("/repositories/24/overview");
+});
+
 test("organization directory handles long names, empty access and member navigation", async ({ page }) => {
   await mock(page, { role: "member" });
   const owner = "organization-with-a-long-name";
   const name = owner + "/repository-with-a-very-long-name";
   await page.route("**/api/v1/repositories", (route) => route.fulfill({ json: Array.from({ length: 40 }, (_, i) => ({ ...repo, id: i + 22, full_name: `${name}-${i}` })) }));
   await page.goto(`/organizations/${owner}/repositories`);
-  const directory = page.getByRole("navigation", { name: `Repositories in ${owner}` });
-  await expect(directory.getByRole("link")).toHaveCount(40);
+  const directory = page.getByRole("region", { name: `Repositories in ${owner}` });
+  await expect(directory.getByRole("link", { name: /\// })).toHaveCount(40);
   await noOverflow(page);
   await directory.getByRole("link", { name: `${name}-39`, exact: true }).click();
   await expect(page).toHaveURL("/repositories/61/overview");

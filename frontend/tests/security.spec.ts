@@ -3029,9 +3029,13 @@ for (const analysisEngine of [undefined, "ocr"] as const) test(`historical ${ana
 
 test("global security navigation now opens the repository directory", async ({ page }) => {
   const writes = await mock(page);
+  await page.route("**/api/v1/analytics/overview?**", (route) => route.fulfill({ json: {
+    scope: { from_at: at, to_at: at, timezone: "UTC", bucket: "day", repositories: [] }, reviewed_prs: 0, findings: 0, resolved: 0,
+    usage: { known_reports: 0, missing_reports: 0, complete_runs: 0, total_runs: 0, reviewed_pr_samples: 0 }, trend: [], severities: [], categories: [], repositories: [],
+  } satisfies Schema["AnalyticsOverview"] }));
   await page.goto("/security");
   await expect(page).toHaveURL("/repositories");
-  await expect(page.getByRole("navigation", { name: "Repositories", exact: true }).getByRole("link", { name: "acme/payments", exact: true })).toHaveAttribute("href", "/repositories/22/overview");
+  await expect(page.getByRole("region", { name: "Repositories", exact: true }).getByRole("link", { name: "acme/payments", exact: true })).toHaveAttribute("href", "/repositories/22/overview");
   await expect(page.locator('[data-slot="security-repository-row"]')).toHaveCount(0);
   expect(writes).toHaveLength(0);
 });

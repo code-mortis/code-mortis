@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, type Schema } from "./api";
+import { WorkspaceAttention } from "./components/workspace-attention";
 import { Empty, ErrorNotice, Loading, PageTitle } from "./components/common";
 import { PullRequestListHeading, PullRequestRow } from "./components/pull-request-row";
 import { InboxFilters } from "./components/inbox-filters";
@@ -82,6 +83,7 @@ export function Inbox({ admin }: { admin: boolean }) {
       titleMeta={<span role="status" aria-live="polite" className="text-sm tabular-nums text-muted-foreground">{data ? <>{data.total}<span className="sr-only"> pull {data.total === 1 ? "request" : "requests"} · {data.repository_count} {data.repository_count === 1 ? "repository" : "repositories"}</span></> : query.error ? "Pull requests unavailable" : "Loading pull requests…"}{query.isPlaceholderData && <span className="sr-only"> · Updating pull requests…</span>}</span>}>
       Pull requests across your repositories.
     </PageTitle>
+    <WorkspaceAttention />
     <div className="mb-6"><InboxFilters params={params} data={data} onChange={change} onSearch={search} /></div>
     {query.error && !data && <div className="mb-4 space-y-2"><ErrorNotice error={query.error} /><Button variant="outline" onClick={() => query.refetch()}>Retry inbox</Button></div>}
     {query.isPending && <Loading />}
