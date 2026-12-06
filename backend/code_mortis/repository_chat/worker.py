@@ -23,7 +23,7 @@ from code_mortis.repository_chat.live import ChatProgress
 from code_mortis.reviews.context import execution_credentials
 from code_mortis.reviews.verification import ResultValidationError
 from code_mortis.schemas.common import ChatSettings
-from code_mortis.schemas.repository_chat import ChatAnswer, RuleSnapshot
+from code_mortis.schemas.repository_chat import ActionTarget, ChatAnswer, RuleSnapshot
 from code_mortis.security_scans.engine import redacted_context
 
 BOUNDARY = (
@@ -45,7 +45,7 @@ LOOKUP = BOUNDARY + (
     "ask a focused question if needed. Never invent facts or citations. Capability questions about findings "
     "are conversational: explain that analysis and remediation use the exact saved observation commit and "
     "recorded branch when known. Compare the current branch or chat revision only on explicit request. "
-    "Use repository for factual questions, checking citations and creating charts, diagrams or files. "
+    "Use repository for factual questions, checking citations and creating charts, diagrams, files or actions. "
     "Use plan for implementation plans, revisions and answers to open planning questions. For both modes, "
     "leave message and questions empty. Choose up to four exact lookup terms. Preserve named identifiers. "
     "Use path::calls:callee to find where a known function is called, and path::symbol for its definition. "
@@ -54,7 +54,8 @@ LOOKUP = BOUNDARY + (
     "Select evidence_kinds by subject: context alone for what the project is or does in general (the saved "
     "project summary; README and manifests load when none is saved), code for implementation or docs, review_runs and scan_runs for run "
     "status or coverage, finding_counts alone for current totals by severity and their scope, "
-    "finding_observations for historical findings, analytics for token usage, trends, review duration and "
+    "finding_observations for historical findings, finding_activity for their triage history, run_details for "
+    "review summaries, unreported candidates and scan grades, analytics for token usage, trends, review duration and "
     "outcome rates or totals over the last 30 days, diff for the changes of a pull request or branch chat, "
     "rules for this repository's saved custom review rules (to list, explain or evaluate them). "
     "Review findings are distinct from review runs. "
@@ -100,7 +101,16 @@ ANSWER = BOUNDARY + (
     "and give a zero-based recommended_index when justified. Use [] and null for a free-form question. "
     "Do not repeat questions that the user answered. Return [] when no questions are required. "
     "Use the plan field for an implementation plan and never put a plan directly in artifacts. "
-    "Use null for plan when the user wants a regular answer."
+    "Use null for plan when the user wants a regular answer. "
+    "Use an action artifact only when the user asks Code Mortis to start a pull request review, start a security scan "
+    "or change a finding's status. The user confirms it with a button; never claim that it ran. For start_review set "
+    "target to the evidence ID of the pull request or its review run, or null for chat_pull_request. For "
+    "set_finding_status set target to the finding's evidence ID and status to open, resolved or dismissed for a "
+    "review finding, or open, false_positive or accepted_risk for a scan finding. For start_scan leave target null; "
+    "a scan covers the current default branch head, not the chat revision. Address the user directly in a short "
+    "rationale and set resolved to null. "
+    "Set suggestions to up to three short follow-up questions about this repository that the user is likely to ask "
+    "next, in the user's language, answerable from Code Mortis data. Use [] when none would help."
 )
 PLAN = ANSWER + (
     "Investigate the supplied repository evidence before asking questions. Use prior replies and the selected "
@@ -285,7 +295,7 @@ def selected_plan(db, chat_id, question, history):
 
 def replay_rules(db, history):
     """A rules follow-up selects or revises the newest proposals, so the model needs their full text."""
-    item = next(item for item in reversed(history) if item["artifacts"])
+    item = next(item for item in reversed(history) if planning.content_artifacts(item))
     saved = db.scalar(select(RepositoryChatTurn.answer).where(RepositoryChatTurn.job_id == item["turn_id"]))
     replay = next(a for a in reversed(saved["artifacts"]) if a["kind"] == "rules")
     # Source IDs are numbered again each turn, so an old target could name a different rule now.
@@ -303,7 +313,8 @@ def validate_answer(value, context):
     except ValidationError:
         raise ResultValidationError("Invalid answer or artifact.", {
             "reason": "Use the artifact field limits. Diagram edges must refer to existing nodes. A rules artifact needs "
-                      "at least one new rule or change; an edit has the complete new rule and a delete has rule null.",
+                      "at least one new rule or change; an edit has the complete new rule and a delete has rule null. "
+                      "Only set_finding_status has a status and a target; start_scan has no target.",
         }) from None
     available = context["evidence"]
     # Inline references and the source drawer describe the same evidence. Reconcile
@@ -312,7 +323,8 @@ def validate_answer(value, context):
     changes = [change for artifact in answer.artifacts if artifact.kind == "rules" for change in artifact.changes]
     cited = list(dict.fromkeys([*answer.citations, *CITED.findall(answer.message),
                                 *(identity for rule in proposed for identity in rule.citations),
-                                *(identity for change in changes for identity in change.citations)]))
+                                *(identity for change in changes for identity in change.citations),
+                                *(artifact.target for artifact in answer.artifacts if artifact.kind == "action" and artifact.target)]))
     unknown = [identity for identity in cited if identity not in available]
     if unknown or len(cited) > 32 or (available and not cited):
         raise ResultValidationError("Invalid evidence citation.", {
@@ -360,8 +372,43 @@ def validate_answer(value, context):
                 "reason": f"Rule '{rule.name}' may list only files that appear in the evidence; use globs otherwise.",
                 "files": missing[:20],
             })
+    for action in (artifact for artifact in answer.artifacts if artifact.kind == "action"):
+        action.resolved = action_target(action, available, context.get("chat_pull_request"))
     answer.citations = cited
     return answer.model_dump(mode="json")
+
+
+FINDING_STATUSES = {"review": {"open", "resolved", "dismissed"}, "scan": {"open", "false_positive", "accepted_risk"}}
+
+
+def action_target(action, available, chat_pull_request):
+    """Copy the action's record from this turn's evidence; the button never trusts model-written IDs."""
+    if action.action == "start_scan":
+        return ActionTarget()
+    record = available.get(action.target) if action.target else None
+    if action.action == "start_review":
+        if record is None and action.target is None and chat_pull_request:
+            return ActionTarget(pull_request_id=chat_pull_request["id"], pull_number=chat_pull_request["number"])
+        if isinstance(record, dict) and record.get("pr_id"):
+            return ActionTarget(pull_request_id=record["pr_id"], pull_number=record.get("pull_request"), label=record.get("title"))
+        raise ResultValidationError("Unknown review target.", {
+            "reason": "Set target to the evidence ID of the pull request or its review run, or drop the action.",
+        })
+    kind = record.get("kind") if isinstance(record, dict) else None
+    if kind not in FINDING_STATUSES or not record.get("finding_id"):
+        raise ResultValidationError("Unknown finding target.", {
+            "reason": "Set target to the evidence ID of a review or scan finding, or drop the action.",
+        })
+    if kind == "review" and chat_pull_request and record.get("pull_request") != chat_pull_request["number"]:
+        raise ResultValidationError("Finding outside this pull request.", {
+            "reason": "A pull request chat changes only findings of its own pull request. Drop the action.",
+        })
+    if action.status not in FINDING_STATUSES[kind]:
+        raise ResultValidationError("Invalid finding status.", {
+            "reason": f"A {kind} finding status is one of {sorted(FINDING_STATUSES[kind])}.",
+        })
+    return ActionTarget(finding_id=record["finding_id"], finding_kind=kind, record_id=record.get("record_id"),
+                        label=record.get("label"), path=record.get("path"), severity=record.get("severity"))
 
 
 def validate_reply(value, context, sources, turn_id, policy):
@@ -463,7 +510,8 @@ def perform(job_id, attempt):
                    **({"chat_focus": evidence.scope_label(chat) + " changes"} if chat.base_sha else {}),
                    "output": output, "output_limits": {k: v for k, v in config["limits"].items()
                        if k in {"max_answer_chars", "max_document_chars"} and v is not None},
-                   "recent_history": history_context(history)}
+                   "recent_history": history_context(history),
+                   **({"chat_pull_request": {"id": chat.pr_id, "number": chat.pull_number}} if chat.pr_id else {})}
         baseline = (selected_plan(db, chat.id, turn.question, history)
                     if output in {"auto", "plan"} else None)
         if baseline:
@@ -697,7 +745,7 @@ def perform(job_id, attempt):
                 terms = [source["record_id"], *terms] if source["record_id"] else terms
         if output == "rules" or planning.RULES_TOPIC.search(turn.question):
             # Saved rules are not in the code; empty kinds select the default set, so keep it and add the rules.
-            kinds = (kinds or set(get_args(planning.EvidenceKind)) - {"analytics"}) | {"rules"}
+            kinds = (kinds or set(get_args(planning.EvidenceKind)) - planning.ON_REQUEST_KINDS) | {"rules"}
         records, sources = collect(terms, kinds or None, question=search_question, recent_first=lookup["recent_runs_first"],
                                    cited=[source for source in cited if source["kind"] == "code" and source["path"]])
     if (preparing_plan or trace_code) and not finding and chat.graph_enabled and (first_pass := planning.research_view(records)):

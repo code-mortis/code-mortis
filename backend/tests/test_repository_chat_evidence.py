@@ -9,12 +9,16 @@ from test_code_graph_workflow import graph as graph
 from code_mortis.code_graph import service as graphs
 from code_mortis.core.db import now, transaction
 from code_mortis.models import (
+    Activity,
     CustomReviewRule,
     Finding,
     Installation,
     Occurrence,
+    PullRequest,
     Repository,
+    ReviewCandidate,
     ReviewRun,
+    SecurityActivity,
     SecurityFinding,
     SecurityOccurrence,
     SecurityScan,
@@ -402,3 +406,115 @@ def test_rule_evidence_holds_only_saved_repository_rules(seed):
     assert rules == [{"name": "Routes", "instructions": "Check input.", "globs": ["api/*.py"], "files": [], "active": True},
                      {"name": "Paused", "instructions": "Check.", "globs": [], "files": ["app.py"], "active": False}]
     assert not any(r["label"].startswith("Custom review rule") for r in default.values())
+
+
+def test_run_details_and_activity_withhold_excluded_files(seed):
+    selected = [{"item_id": "a", "path": "api.py"}, {"item_id": "b", "path": "excluded.py"}]
+    coverage = {"selected": selected, "completed": selected, "failed": [], "reused": [], "waived": []}
+    summary = {"status": "completed", "result": {"narrative": "Touches excluded-narrative", "groups": [
+        {"title": "API retries", "description": "Retry failed calls.", "paths": ["api.py"]},
+        {"title": "Hidden group", "description": "hidden-group-text", "paths": ["excluded.py"]}]}}
+    with transaction() as db:
+        repo = db.get(Repository, 22)
+        repo.settings = {**repo.settings, "exclusions": "excluded.py"}
+        db.add_all([
+            ReviewRun(id="run", pr_id="pr", trigger="manual", dedup_key="run", base_sha="b" * 40, head_sha="a" * 40,
+                      config={}, status="completed", summary=summary, report={"manifest": {"coverage": coverage}},
+                      progress={"assessment": {"candidates": 3, "rejected_candidates": 2, "note": "text"}}),
+            SecurityScan(id="scan", repository_id=22, actor_id=7, request_key="scan", branch="main",
+                         head_sha="a" * 40, config={}, status="completed", grade="B"),
+        ])
+        db.flush()
+        rejected = {"verdict": "rejected", "explanation": "The input is validated upstream."}
+        db.add_all([
+            ReviewCandidate(run_id="run", position=0, snapshot={"path": "api.py", "content": "Unvalidated input"},
+                            result=rejected, status="completed"),
+            ReviewCandidate(run_id="run", position=1, snapshot={"path": "excluded.py", "content": "hidden-candidate"},
+                            result=rejected, status="completed"),
+            ReviewCandidate(run_id="run", position=2, snapshot={"path": "api.py", "content": "Confirmed issue"},
+                            result={**rejected, "verdict": "confirmed"}, status="completed"),
+            Finding(id="finding", pr_id="pr", fingerprint="finding", status="dismissed", path="api.py",
+                    content="Retry finding", severity="high", start_line=2, end_line=2, last_seen_run_id="run"),
+            SecurityFinding(id="scan-finding", repository_id=22, fingerprint="scan-finding", kind="code",
+                            state="false_positive", title="Open redirect", path="api.py", severity="medium",
+                            first_scan_id="scan", last_scan_id="scan", evidence={}),
+        ])
+        db.flush()
+        db.add_all([
+            Occurrence(run_id="run", finding_id="finding", snapshot={"path": "api.py", "content": "Retry finding"}),
+            SecurityOccurrence(scan_id="scan", finding_id="scan-finding", outcome="present",
+                               snapshot={"path": "api.py", "title": "Open redirect", "severity": "medium"}),
+            Activity(finding_id="finding", action="dismissed", actor="octocat", source="app", reason="Covered by retries."),
+            SecurityActivity(id="activity", finding_id="scan-finding", actor_id=7, action="finding_triaged",
+                             detail={"state": "false_positive", "reason": "Redirects are allow-listed."}),
+        ])
+        db.flush()
+        chat = SimpleNamespace(base_sha=None, pr_id=None, repository_id=22, graph_enabled=False, commit_sha="a" * 40)
+        items, _ = evidence.collect(db, chat, db.get(User, 7), [], "Why was the finding in PR #3 dismissed?",
+                                    kinds={"run_details", "finding_activity"})
+        # Triage history alone still reads the findings of recent runs, not only those a search term matches.
+        history, _ = evidence.collect(db, chat, db.get(User, 7), [], "Who changed these and why?", kinds={"finding_activity"})
+
+    assert {item.get("finding_id") for item in history.values()} >= {"finding", "scan-finding"}
+    pull = next(item for item in items.values() if item["label"] == "Pull request #3")
+    assert pull["pr_id"] == "pr" and pull["pull_request"] == 3
+    details = next(item for item in items.values() if item["label"] == "Review details of PR #3")
+    assert details["record_id"] == "run" and details["pr_id"] == "pr"
+    assert details["change_groups"] == [{"title": "API retries", "description": "Retry failed calls."}]
+    assert "narrative" not in details
+    assert details["assessment_counts"] == {"candidates": 3, "rejected_candidates": 2}
+    assert [c["candidate"] for c in details["unreported_candidates"]] == ["Unvalidated input"]
+    scan = next(item for item in items.values() if item["label"] == "Scan details of main")
+    assert scan["grade"] == "B"
+    review = next(item for item in items.values() if item.get("finding_id") == "finding")
+    assert review["activity"][0] | {"at": None} == {"action": "dismissed", "by": "octocat", "source": "app",
+                                                    "reason": "Covered by retries.", "at": None}
+    triage = next(item for item in items.values() if item.get("finding_id") == "scan-finding")
+    assert triage["activity"][0]["reason"] == "Redirects are allow-listed."
+    serialized = json.dumps(items)
+    for hidden in ("excluded-narrative", "hidden-group-text", "hidden-candidate", "Confirmed issue"):
+        assert hidden not in serialized
+
+
+def test_pull_request_chat_observations_stay_on_its_pull_request(seed):
+    with transaction() as db:
+        db.add(PullRequest(id="other", repository_id=22, number=9, title="Other", author="owner",
+                           url="https://github.com/team/project/pull/9", head_sha="c" * 40, base_sha="b" * 40, head_ref="other"))
+        db.flush()
+        db.add(ReviewRun(id="other-run", pr_id="other", trigger="manual", dedup_key="other-run", base_sha="b" * 40,
+                         head_sha="c" * 40, config={}, status="completed"))
+        db.flush()
+        db.add(Finding(id="other-finding", pr_id="other", fingerprint="other", status="open", path="auth.py",
+                       content="Weak auth check", severity="high", start_line=1, end_line=1, last_seen_run_id="other-run"))
+        db.flush()
+        db.add(Occurrence(run_id="other-run", finding_id="other-finding", snapshot={"path": "auth.py", "content": "Weak auth check"}))
+        db.flush()
+        found = {}
+        for pr_id in (None, "pr"):
+            chat = SimpleNamespace(base_sha=None, pr_id=pr_id, repository_id=22, graph_enabled=False, commit_sha="a" * 40)
+            items, _ = evidence.collect(db, chat, db.get(User, 7), [], "Explain the auth check", kinds={"finding_observations"})
+            found[pr_id] = {item.get("finding_id") for item in items.values()}
+    # The term matches the other pull request's finding, but a pull request chat leaves it out.
+    assert "other-finding" in found[None]
+    assert "other-finding" not in found["pr"]
+
+
+def test_summary_narrative_needs_every_summarized_path_visible(seed):
+    def details(paths, exclusions):
+        selected = [{"item_id": str(index), "path": path} for index, path in enumerate(paths)]
+        coverage = {"selected": selected, "completed": selected, "failed": [], "reused": [], "waived": []}
+        summary = {"status": "completed", "result": {"narrative": "Narrative text", "groups": []}}
+        with transaction() as db:
+            repo = db.get(Repository, 22)
+            repo.settings = {**repo.settings, "exclusions": exclusions}
+            db.query(ReviewRun).delete()
+            db.add(ReviewRun(id="run", pr_id="pr", trigger="manual", dedup_key="run", base_sha="b" * 40, head_sha="a" * 40,
+                             config={}, status="completed", summary=summary, report={"manifest": {"coverage": coverage}}))
+            db.flush()
+            chat = SimpleNamespace(base_sha=None, pr_id=None, repository_id=22, graph_enabled=False, commit_sha="a" * 40)
+            items, _ = evidence.collect(db, chat, db.get(User, 7), [], "Summarize PR #3", kinds={"run_details"})
+        return next(item for item in items.values() if item["label"] == "Review details of PR #3")
+
+    assert details(["api.py"], "")["narrative"] == "Narrative text"
+    # No group lists the hidden file, but the narrative may still describe it.
+    assert "narrative" not in details(["api.py", "config/internal.yaml"], "config/**")

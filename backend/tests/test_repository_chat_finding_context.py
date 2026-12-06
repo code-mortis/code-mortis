@@ -105,7 +105,7 @@ def github_files(monkeypatch, files, *, fork=False, mode="100644"):
 
 
 def chat(**kwargs):
-    return SimpleNamespace(repository_id=22, graph_enabled=False, commit_sha=CURRENT, **kwargs)
+    return SimpleNamespace(repository_id=22, graph_enabled=False, commit_sha=CURRENT, **{"pr_id": None, **kwargs})
 
 
 def test_uses_immutable_finding_revision_and_separately_compares_current_branch(seed, monkeypatch):
@@ -184,6 +184,24 @@ def test_candidate_supports_legacy_links_and_cross_repository_references_stay_hi
     assert all(item["match"] != "explicit" for item in hinted)
 
 
+def test_pull_request_chat_resolves_only_its_own_review_findings(seed, monkeypatch):
+    github_files(monkeypatch, {})
+    with transaction() as db:
+        saved_review(db)
+        saved_scans(db)
+        actor = db.get(User, 7)
+        elsewhere = chat(pr_id="other-pr")
+        named = finding_context.candidates(db, elsewhere, actor, [], "Explain the finding in PR #3")
+        with pytest.raises(LookupError):
+            finding_context.load(db, elsewhere, actor, {"kind": "review", "finding_id": REVIEW_ID})
+        scan, _ = finding_context.load(db, elsewhere, actor, {"kind": "scan", "finding_id": SCAN_ID, "record_id": "latest-scan"})
+        own = finding_context.candidates(db, chat(pr_id="pr"), actor, [], f"Explain {REVIEW_ID}")
+    # The review finding belongs to PR #3, so another pull request's chat does not see it; scan findings stay repository-wide.
+    assert REVIEW_ID not in {item["finding_id"] for item in named}
+    assert next(iter(scan.values()))["finding_id"] == SCAN_ID
+    assert own[0]["finding_id"] == REVIEW_ID and own[0]["match"] == "explicit"
+
+
 @pytest.mark.parametrize("mode,raw,status", [
     ("120000", b"../private.py\n", "unavailable"),
     ("100644", b"a\nb\ngithub-user-token\n", "redacted"),
@@ -218,7 +236,7 @@ def test_prefers_retained_graph_and_keeps_its_opt_in(graph, monkeypatch):
     monkeypatch.setattr(github, "repository_read_token", no_remote)
     with transaction() as db:
         saved_review(db, path="a.py", revision=old, line=1)
-        pinned = SimpleNamespace(repository_id=22, graph_enabled=True, commit_sha=graph["second"])
+        pinned = SimpleNamespace(repository_id=22, pr_id=None, graph_enabled=True, commit_sha=graph["second"])
         records, _ = finding_context.load(db, pinned, db.get(User, 7), {"kind": "review", "finding_id": REVIEW_ID})
     assert any(record.get("origin") == "graph" and record["revision"] == old for record in records.values())
 
@@ -231,7 +249,7 @@ def test_graph_revocation_does_not_fall_back_to_github(graph, monkeypatch):
     calls = github_files(monkeypatch, {})
     with transaction() as db:
         saved_review(db, path="a.py", revision=graph["first"], line=1)
-        pinned = SimpleNamespace(repository_id=22, graph_enabled=True, commit_sha=graph["second"])
+        pinned = SimpleNamespace(repository_id=22, pr_id=None, graph_enabled=True, commit_sha=graph["second"])
         with pytest.raises(graphs.AccessLost):
             finding_context.load(db, pinned, db.get(User, 7), {"kind": "review", "finding_id": REVIEW_ID})
     assert calls == []

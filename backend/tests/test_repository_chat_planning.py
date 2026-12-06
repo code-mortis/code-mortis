@@ -211,3 +211,13 @@ def test_rule_changes_target_saved_rules_and_copy_them_from_evidence():
             validate_answer(reply(*changes), context)
     with pytest.raises(ResultValidationError):
         validate_answer({"message": "Here.", "citations": ["source-1"], "artifacts": [{"kind": "rules", "title": "T", "rules": []}]}, context)
+
+
+def test_a_later_action_does_not_hide_the_saved_rules():
+    from code_mortis.repository_chat import planning
+
+    history = [{"artifacts": [{"kind": "rules", "title": "Proposed rules"}]},
+               {"artifacts": [{"kind": "action", "title": "Run scan"}]}]
+    assert planning.latest_rules(history)
+    assert planning.requested_output("auto", "Which of those rules matter most?", history) == "rules"
+    assert not planning.latest_rules([*history, {"artifacts": [{"kind": "file", "filename": "notes.md"}]}])

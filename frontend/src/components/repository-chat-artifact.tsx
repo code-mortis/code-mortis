@@ -12,7 +12,8 @@ import { storeRepositoryRules } from "./repository-review-rules";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 
-type Artifact = Schema["ChatAnswer"]["artifacts"][number];
+// Proposed actions render as cards in the answer, never as saved artifacts.
+export type Artifact = Exclude<Schema["ChatAnswer"]["artifacts"][number], { kind: "action" }>;
 
 function slug(title: string, fallback: string) {
   return title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 72).replace(/^-|-$/g, "") || fallback;

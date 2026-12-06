@@ -55,6 +55,7 @@ async function mockRepository(page: Page, chatSettings?: Partial<Schema["ChatSet
   const state = {
     saved, submissions: [] as Submission[], detailReads: [] as string[], cancelCalls: 0,
     denied: false, loseNextSend: false, latest: null as string | null, pullSearches: [] as string[],
+    fileSearches: [] as string[],
   };
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
@@ -76,6 +77,12 @@ async function mockRepository(page: Page, chatSettings?: Partial<Schema["ChatSet
         branch: commit === currentRevision ? "main" : null,
         snapshot_id: "snapshot-" + commit, mode: "files", nodes: [], edges: [], total_files: 0, total_links: 0,
         max_connections: 0, truncated: false } });
+    }
+    if (path === repository + "/code-graph/files") {
+      state.fileSearches.push(url.searchParams.get("commit_sha") + ":" + url.searchParams.get("query"));
+      const files = ["backend/app/main.py", "docs/manual.md"].filter((file) => file.includes(url.searchParams.get("query")!))
+        .map((file) => ({ id: file, kind: "file" as const, path: file, language: null, incoming: 0, outgoing: 0, file_count: 1 }));
+      return route.fulfill({ json: { files, truncated: false } satisfies Schema["RepositoryGraphFiles"] });
     }
     if (path === repository + "/code-graph/source") {
       const start = Number(url.searchParams.get("start_byte"));
@@ -116,8 +123,8 @@ async function mockRepository(page: Page, chatSettings?: Partial<Schema["ChatSet
     if (path === repository + "/chat-artifacts") {
       const kind = url.searchParams.get("kind");
       const items = [...saved.values()].flatMap((chat) => chat.turns.flatMap((turn) => (turn.answer?.artifacts ?? [])
-        .map((artifact, index) => ({ id: turn.id + "-" + index, chat_id: chat.id, chat_title: chat.title, turn_id: turn.id, index, kind: artifact.kind,
-          name: "filename" in artifact ? artifact.filename : artifact.title, commit_sha: chat.commit_sha, created_at: createdAt }))))
+        .flatMap((artifact, index) => artifact.kind === "action" ? [] : [{ id: turn.id + "-" + index, chat_id: chat.id, chat_title: chat.title, turn_id: turn.id, index, kind: artifact.kind,
+          name: "filename" in artifact ? artifact.filename : artifact.title, commit_sha: chat.commit_sha, created_at: createdAt }])))
         .filter((item) => !kind || item.kind === kind);
       const page = Number(url.searchParams.get("page") ?? "1");
       return route.fulfill({ json: { items: items.slice((page - 1) * 25, page * 25), total: items.length, page, page_size: 25 } satisfies Schema["ChatArtifactPage"] });
@@ -927,6 +934,44 @@ test("offer a new chat when the repository moved past the chat revision", async 
   expect(server.submissions).toHaveLength(0);
 });
 
+test("mention files and pull requests in the composer without sending", async ({ page }) => {
+  const server = await mockRepository(page);
+  await page.goto(chatPage);
+  const suggestions = page.getByRole("listbox", { name: "Mention suggestions" });
+  await composer(page).pressSequentially("Check @ma");
+  await expect(composer(page)).toHaveAttribute("aria-expanded", "true");
+  const file = suggestions.getByRole("option", { name: "backend/app/main.py" });
+  await expect(file).toHaveAttribute("aria-selected", "true");
+  await expect(composer(page)).toHaveAttribute("aria-activedescendant", (await file.getAttribute("id"))!);
+  await composer(page).press("Enter");
+  await expect(composer(page)).toHaveValue("Check `backend/app/main.py` ");
+  await expect(suggestions).toBeHidden();
+  expect(server.submissions).toHaveLength(0);
+  // A new chat searches the current indexed revision once typing pauses.
+  expect(server.fileSearches).toEqual([currentRevision + ":ma"]);
+
+  await composer(page).pressSequentially("and @#12");
+  await expect(suggestions.getByRole("option")).toHaveText(["#12 Retry failed reviews"]);
+  // Pull requests past the first page are found by a server search.
+  await expect.poll(() => server.pullSearches).toContain("#12");
+  await composer(page).press("Tab");
+  await expect(composer(page)).toHaveValue("Check `backend/app/main.py` and PR #12 ");
+  await composer(page).pressSequentially("@ma");
+  await expect(suggestions).toBeVisible();
+  await composer(page).press("Escape");
+  await expect(suggestions).toBeHidden();
+  await composer(page).press("Enter");
+  await expect.poll(() => server.submissions.length).toBe(1);
+  expect(server.submissions[0].question).toBe("Check `backend/app/main.py` and PR #12 @ma");
+  // A saved chat searches its pinned revision.
+  await expect(cancel(page)).toBeVisible();
+  await expect(composer(page)).toHaveValue("");
+  await expect(composer(page)).not.toHaveAttribute("readonly");
+  await composer(page).pressSequentially("@doc");
+  await expect(page.getByRole("option", { name: "docs/manual.md" })).toBeVisible();
+  expect(server.fileSearches.at(-1)).toBe(revision + ":doc");
+});
+
 test("ask about a pull request and keep its scope in the saved chat", async ({ page }) => {
   const server = await mockRepository(page);
   await page.goto(chatPage + "?pr=pr-12");
@@ -958,6 +1003,10 @@ test("choose a branch scope before the first message", async ({ page }) => {
   await page.getByRole("option", { name: "fix/retries" }).click();
   await expect(page).toHaveURL(/\?branch=fix%2Fretries$/);
   await expect(page.getByRole("heading", { name: "Ask about branch fix/retries" })).toBeVisible();
+  // The branch head is not known yet, so the composer does not suggest default branch files.
+  await composer(page).pressSequentially("@ma");
+  await expect.poll(() => server.pullSearches).toContain("ma");
+  expect(server.fileSearches).toEqual([]);
   await composer(page).fill("What changed?");
   await page.getByRole("button", { name: "Send" }).click();
   await expect.poll(() => server.submissions.length).toBe(1);
@@ -1269,4 +1318,88 @@ test("a cited custom rule links to the repository rules page", async ({ page }) 
   await expect(page.getByRole("link", { name: "source-9" })).toHaveAttribute("href", repository + "/custom-rules");
   await page.getByText("Sources (1)", { exact: true }).click();
   await expect(page.getByRole("link", { name: /Custom review rule 1: SSRF checks.*Custom rule/ })).toHaveAttribute("href", repository + "/custom-rules");
+});
+
+test("confirm a proposed review action and send a suggested follow-up", async ({ page }) => {
+  const server = await mockRepository(page);
+  const action: Schema["ChatAction"] = { kind: "action", action: "start_review", title: "Review PR #12", target: null, status: null,
+    rationale: "This pull request has no review yet.", resolved: { pull_request_id: "pr-12", pull_number: 12 } };
+  server.saved.set(savedId, { ...summary(savedId, "Actions"), turns: [{ ...turn(prompt, "done"),
+    answer: { ...answer, artifacts: [action], suggestions: ["Which files changed?"] } }] });
+  const runs: unknown[] = [];
+  await page.route("**/api/v1/pulls/pr-12/runs", (route) => {
+    runs.push(route.request().postDataJSON());
+    return route.fulfill({ status: 202, json: { id: "run-1" } });
+  });
+  await page.goto(chatPage + "?chat=" + savedId);
+  const card = page.getByRole("region", { name: "Review PR #12" });
+  await expect(card.getByText("This pull request has no review yet.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Artifacts", exact: true })).toBeVisible();
+  await card.getByRole("button", { name: "Start review" }).click();
+  const dialog = page.getByRole("dialog", { name: "Review PR #12" });
+  await dialog.getByRole("button", { name: "Start review" }).click();
+  await expect(dialog).toBeHidden();
+  expect(runs).toEqual([{}]);
+  await expect(page.getByText("Review started")).toBeVisible();
+  await page.getByRole("group", { name: "Suggested follow-up questions" }).getByRole("button", { name: "Which files changed?" }).click();
+  await expect.poll(() => server.submissions.at(-1)?.question).toBe("Which files changed?");
+});
+
+test("triage a security finding from a proposed action with its current version", async ({ page }) => {
+  const server = await mockRepository(page);
+  const action: Schema["ChatAction"] = { kind: "action", action: "set_finding_status", title: "Mark the redirect a false positive",
+    target: "source-3", status: "false_positive", rationale: "Redirects are allow-listed.",
+    resolved: { finding_id: "scan-finding", finding_kind: "scan", record_id: otherId, label: "Open redirect", path: "src/redirect.ts", severity: "high" } };
+  server.saved.set(savedId, { ...summary(savedId, "Triage"), turns: [{ ...turn(prompt, "done"), answer: { ...answer, artifacts: [action] } }] });
+  const patches: unknown[] = [];
+  await page.route("**/api/v1/security/findings/scan-finding", (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { finding: { id: "scan-finding", version: 4, state: "accepted_risk" } } });
+    patches.push(route.request().postDataJSON());
+    return route.fulfill({ json: { id: "scan-finding", version: 5 } });
+  });
+  await page.goto(chatPage + "?chat=" + savedId);
+  await page.getByRole("region", { name: action.title }).getByRole("button", { name: "Mark false positive" }).click();
+  const dialog = page.getByRole("dialog", { name: action.title });
+  // The model's rationale is only a hint; the person writes the reason saved under their name.
+  const reason = dialog.getByRole("textbox", { name: "Reason" });
+  await expect(reason).toHaveValue("");
+  await expect(reason).toHaveAttribute("placeholder", "Redirects are allow-listed.");
+  await reason.fill("Allow-listed in redirect.ts.");
+  // The dialog names the record the server resolved and its live state, not only the model's title.
+  const facts = dialog.getByRole("definition");
+  await expect(facts).toHaveText(["Open redirect", "src/redirect.ts", "high", "accepted risk"]);
+  await expect(dialog.getByRole("link", { name: "Open finding" })).toHaveAttribute("href", "/security/scans/" + otherId + "?finding=scan-finding");
+  await dialog.getByRole("button", { name: "Mark false positive" }).dblclick();
+  await expect(dialog).toBeHidden();
+  expect(patches).toEqual([{ state: "false_positive", reason: "Allow-listed in redirect.ts.", version: 4 }]);
+  await expect(page.getByText("Finding status change requested")).toBeVisible();
+});
+
+
+test("show context citations as plain pills and code-formatted citations as citations", async ({ page }) => {
+  const server = await mockRepository(page);
+  const context: Schema["ChatSource"] = { id: "source-5", label: "Repository and chat revision", kind: "context", revision };
+  server.saved.set(savedId, { ...summary(savedId, "Citations"), turns: [{ ...turn(prompt, "done"), sources: [...sources, context],
+    answer: { ...answer, artifacts: [], citations: ["source-3", "source-5"],
+      message: "Pinned revision [source-5]. The latest scan was cancelled `source-3`." } }] });
+  await page.goto(chatPage + "?chat=" + savedId);
+  const reply = messages(page).getByRole("article");
+  await expect(reply.getByText("source-5", { exact: true })).toBeVisible();
+  await expect(reply.getByRole("link", { name: "source-5" })).toHaveCount(0);
+  await expect(reply.getByRole("link", { name: "source-3" })).toHaveAttribute("href", "/security/scans/" + otherId);
+  await expect(reply.getByText("[source-5]")).toHaveCount(0);
+  await expect(reply.locator("code", { hasText: "source-3" })).toHaveCount(0);
+});
+
+
+test("a scan proposed in a branch chat says it scans the default branch", async ({ page }) => {
+  const server = await mockRepository(page);
+  const action: Schema["ChatAction"] = { kind: "action", action: "start_scan", title: "Run a security scan", target: null, status: null,
+    rationale: "No completed scan covers the current code.", resolved: {} };
+  server.saved.set(savedId, { ...summary(savedId, "Branch"), branch: "fix/retries",
+    turns: [{ ...turn(prompt, "done"), answer: { ...answer, artifacts: [action] } }] });
+  await page.goto(chatPage + "?chat=" + savedId);
+  const card = page.getByRole("region", { name: "Run a security scan" });
+  await expect(card).toContainText("Scans the default branch, not fix/retries.");
+  await expect(card.getByRole("button", { name: "Run scan" })).toBeEnabled();
 });

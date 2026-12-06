@@ -10,6 +10,7 @@ from mortis_engine.llm_http import MAX_REQUEST_BYTES
 from mortis_engine.security_scans.engine import dependency_target_type
 from sqlalchemy import String, any_, case, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.orm import aliased
 
 from code_mortis.code_graph import retrieval, service, store
 from code_mortis.code_graph.explorer import source_redactor
@@ -17,22 +18,25 @@ from code_mortis.core import file_policy
 from code_mortis.core.errors import engine_stopped
 from code_mortis.integrations import comparison, github
 from code_mortis.models import (
+    Activity,
     CodeGraphSymbol,
     Finding,
     Occurrence,
     PullRequest,
     Repository,
+    ReviewCandidate,
     ReviewRun,
+    SecurityActivity,
     SecurityFinding,
     SecurityOccurrence,
     SecurityScan,
 )
-from code_mortis.repository_chat.planning import EvidenceKind
+from code_mortis.repository_chat.planning import ON_REQUEST_KINDS, EvidenceKind
 from code_mortis.reviews import analytics
 from code_mortis.reviews import rules as review_rules
 from code_mortis.schemas.analytics import AnalyticsFilters
 from code_mortis.schemas.code_graph import CodeGraphLimits
-from code_mortis.schemas.common import ChatSettings
+from code_mortis.schemas.common import ChatSettings, SummaryResult
 from code_mortis.schemas.repository_chat import ChatSource
 from code_mortis.security_scans.analytics import security
 
@@ -505,7 +509,7 @@ def recent_scans(db, chat, terms, limit=None, byte_limit=MAX_REQUEST_BYTES, *, r
     match = term_match(terms, SecurityScan.branch) if terms else False
     rank = case((SecurityScan.id.in_(terms), 0), (match, 1), (SecurityScan.head_sha == chat.commit_sha, 2), else_=3)
     query = (select(SecurityScan.id, SecurityScan.head_sha, SecurityScan.status,
-        SecurityScan.created_at, SecurityScan.finished_at, SecurityScan.branch, SecurityScan.stages)
+        SecurityScan.created_at, SecurityScan.finished_at, SecurityScan.branch, SecurityScan.stages, SecurityScan.grade)
         .where(SecurityScan.repository_id == chat.repository_id)
         .order_by(case((SecurityScan.id.in_(terms), 0), else_=1) if recent_first else rank,
                   SecurityScan.created_at.desc(), SecurityScan.id))
@@ -544,7 +548,7 @@ def add_rules(evidence, db, repo):
 
 def add_runs(evidence, chat, reviews, scans, scope):
     for run in reviews:
-        data = {"pull_request": run.number, "title": clean(evidence.redact, run.title, 200),
+        data = {"pull_request": run.number, "pr_id": run.pr_id, "title": clean(evidence.redact, run.title, 200),
                 "status": run.status, "created_at": run.created_at.isoformat(),
                 "finished_at": run.finished_at.isoformat() if run.finished_at else None,
                 "same_revision_as_chat": run.head_sha == chat.commit_sha, "coverage": review_coverage(run.coverage, scope)}
@@ -557,6 +561,92 @@ def add_runs(evidence, chat, reviews, scans, scope):
             "finished_at": scan.finished_at.isoformat() if scan.finished_at else None,
             "same_revision_as_chat": scan.head_sha == chat.commit_sha, "stage_counts": scan_progress(scan.stages)},
             revision=scan.head_sha, record_id=scan.id)
+
+
+def add_pull_requests(evidence, db, chat, question):
+    """Pull requests named in the question, so an answer can cite one without a saved review."""
+    numbers = {int(number) for number in PULL_NUMBERS.findall(question)}
+    if not numbers:
+        return
+    query = select(PullRequest).where(PullRequest.repository_id == chat.repository_id, PullRequest.number.in_(numbers),
+                                      PullRequest.ignored.is_(False))
+    if chat.pr_id:
+        # A pull request chat stays on its own pull request, like its review runs.
+        query = query.where(PullRequest.id == chat.pr_id)
+    for pr in db.scalars(query.order_by(PullRequest.number).limit(5)):
+        evidence.add("context", f"Pull request #{pr.number}", {
+            "pull_request": pr.number, "pr_id": pr.id, "title": clean(evidence.redact, pr.title, 200),
+            "state": pr.state, "draft": pr.draft,
+        }, revision=pr.head_sha)
+
+
+DETAILED_RUNS = 3
+CANDIDATES_PER_RUN = 4
+# Rows read per run before the file policy filter keeps CANDIDATES_PER_RUN.
+CANDIDATE_SAMPLE = 50
+
+
+def summary_details(run, scope, redact):
+    """The saved pull request summary, without groups that describe excluded or masked files."""
+    try:
+        result = SummaryResult.model_validate((run.summary or {}).get("result"))
+    except ValueError:
+        return {}
+    groups = [group for group in result.groups if all(scope(path) for path in group.paths)]
+    details = {"change_groups": [{"title": clean(redact, group.title, 150), "description": clean(redact, group.description, 600)}
+                                 for group in groups]}
+    # The narrative can describe any summarized file, and groups need not list them all. Keep it only when
+    # every path the review selected (the summary input) is visible.
+    selected = validated_coverage(run.coverage)
+    if selected is not None and len(groups) == len(result.groups) and all(scope(path) for path in selected["selected"].values()):
+        details["narrative"] = clean(redact, result.narrative, 1500)
+    return details
+
+
+def add_run_details(db, evidence, reviews, scans, scope):
+    reviews = reviews[:DETAILED_RUNS]
+    # Saved reports can be very large; read only the coverage the summary check needs.
+    runs = {run.id: run for run in db.execute(select(
+        ReviewRun.id, ReviewRun.head_sha, ReviewRun.summary, ReviewRun.progress,
+        ReviewRun.report["manifest"]["coverage"].label("coverage"),
+    ).where(ReviewRun.id.in_([run.id for run in reviews])))}
+    candidates = defaultdict(list)
+    # Read only the shown columns of a bounded sample; candidate context can be very large.
+    verdict = ReviewCandidate.result["verdict"].as_string()
+    position = func.row_number().over(partition_by=ReviewCandidate.run_id, order_by=ReviewCandidate.position)
+    sample = (select(ReviewCandidate.run_id, ReviewCandidate.snapshot, ReviewCandidate.result, position.label("rank"))
+              .where(ReviewCandidate.run_id.in_(list(runs)), verdict.in_(("rejected", "uncertain"))).subquery())
+    query = select(sample.c.run_id, sample.c.snapshot, sample.c.result).where(sample.c.rank <= CANDIDATE_SAMPLE).order_by(
+        sample.c.run_id, sample.c.rank)
+    for row in db.execute(query):
+        verdict = (row.result or {}).get("verdict")
+        path = row.snapshot.get("path") if isinstance(row.snapshot, dict) else None
+        if scope(path) and len(candidates[row.run_id]) < CANDIDATES_PER_RUN:
+            candidates[row.run_id].append({
+                "path": path, "verdict": verdict, "severity": severity(row.snapshot),
+                "candidate": clean(evidence.redact, row.snapshot.get("content"), 400),
+                "assessment": clean(evidence.redact, row.result.get("explanation"), 600),
+            })
+    for brief in reviews:
+        run = runs.get(brief.id)
+        if run is None:
+            continue
+        counts = run.progress.get("assessment") if isinstance(run.progress, dict) else None
+        evidence.add("review", f"Review details of PR #{brief.number}", {
+            "scope": "saved summary and assessment of this review run; candidates are possible findings that the "
+                     "assessment rejected or could not confirm, so they were not reported",
+            "pull_request": brief.number, "pr_id": brief.pr_id,
+            "summary_status": (run.summary or {}).get("status", "not_applicable"),
+            **summary_details(run, scope, evidence.redact),
+            "assessment_counts": {key: value for key, value in counts.items() if type(value) is int} if isinstance(counts, dict) else None,
+            "unreported_candidates": candidates[run.id],
+        }, revision=run.head_sha, record_id=run.id)
+    # The sampled rows already hold these columns, so a scan deleted since sampling cannot break the turn.
+    for scan in scans[:DETAILED_RUNS]:
+        evidence.add("scan", f"Scan details of {scan.branch}", {
+            "scope": "saved grade of this security scan; null when the scan assigned none",
+            "branch": clean(evidence.redact, scan.branch, 150), "status": scan.status, "grade": scan.grade,
+        }, revision=scan.head_sha, record_id=scan.id)
 
 
 def review_observations(db, chat, reviews, terms, limit=None, byte_limit=MAX_REQUEST_BYTES):
@@ -574,6 +664,9 @@ def review_observations(db, chat, reviews, terms, limit=None, byte_limit=MAX_REQ
         .join(PullRequest, PullRequest.id == ReviewRun.pr_id)
         .where(PullRequest.repository_id == chat.repository_id, or_(latest, match))
         .order_by(case((match, 0), (latest, 1), else_=2), ReviewRun.created_at.desc(), Occurrence.id))
+    if chat.pr_id:
+        # A pull request chat stays on its own pull request, even when a search term matches another one.
+        query = query.where(PullRequest.id == chat.pr_id)
     return sampled_rows(db, query, limit, byte_limit)
 
 
@@ -607,7 +700,38 @@ def observation_revision(source_sha, run_head):
     return revision if isinstance(revision, str) and re.fullmatch(r"[a-f0-9]{40}", revision) else None
 
 
-def add_observations(db, evidence, chat, reviews, scan_runs, review_rows, scan_rows, review_scope, scan_scope):
+ACTIVITY_PER_FINDING = 5
+
+
+def finding_activity(db, model, ids):
+    """The newest status changes and triage reasons per finding, oldest first."""
+    if not ids:
+        return {}
+    rank = func.row_number().over(partition_by=model.finding_id, order_by=(model.created_at.desc(), model.id.desc()))
+    rows = select(model, rank.label("rank")).where(model.finding_id.in_(ids)).subquery()
+    entity = aliased(model, rows)
+    history = defaultdict(list)
+    for row in db.scalars(select(entity).where(rows.c.rank <= ACTIVITY_PER_FINDING)
+                          .order_by(entity.created_at, entity.id)):
+        history[row.finding_id].append(row)
+    return history
+
+
+def activity_entries(rows, redact):
+    entries = []
+    for row in rows:
+        if isinstance(row, Activity):
+            entry = {"action": row.action, "by": clean(redact, row.actor, 100), "source": row.source,
+                     "reason": clean(redact, row.reason, 400)}
+        else:
+            detail = row.detail if isinstance(row.detail, dict) else {}
+            entry = {"action": row.action, "state": clean(redact, detail.get("state"), 40),
+                     "reason": clean(redact, detail.get("reason"), 400)}
+        entries.append({**{key: value for key, value in entry.items() if value}, "at": row.created_at.isoformat()})
+    return entries
+
+
+def add_observations(db, evidence, chat, reviews, scan_runs, review_rows, scan_rows, review_scope, scan_scope, *, activity=False):
     review_sample, reviews_truncated = review_rows
     scan_sample, scans_truncated = scan_rows
     reference_reviews = {run.pr_id: run for run in sorted(reviews, key=lambda run: run.created_at)}
@@ -631,6 +755,9 @@ def add_observations(db, evidence, chat, reviews, scan_runs, review_rows, scan_r
     }, revision=chat.commit_sha)
     # Avoid repeating a finding in the evidence window. Historical observations remain in their saved runs.
     representatives = list(unique_findings(reviewed))
+    scan_representatives = list(unique_findings(scanned))
+    review_history = finding_activity(db, Activity, [row.id for row, _ in representatives]) if activity else {}
+    scan_history = finding_activity(db, SecurityActivity, [row.id for row, _ in scan_representatives]) if activity else {}
     references = set(db.execute(select(Occurrence.finding_id, Occurrence.run_id).where(
         Occurrence.finding_id == any_(cast([row.id for row, _ in representatives], ARRAY(String))),
         Occurrence.run_id == any_(cast([run.id for run in reference_reviews.values()], ARRAY(String))))))
@@ -647,7 +774,7 @@ def add_observations(db, evidence, chat, reviews, scan_runs, review_rows, scan_r
         description = clean(evidence.redact, snapshot.get("content"), 1100)
         original = clean(evidence.redact, row.content, 550) if row.content != snapshot.get("content") else None
         evidence.add("review", f"Finding in PR #{row.number} · {path}", {
-            "run_revision": row.head_sha, "current_status": row.status,
+            "run_revision": row.head_sha, "pull_request": row.number, "current_status": row.status,
             "observation_status": "observed",
             "reference_review_id": reference.id if reference else None,
             "reference_review_status": reference.status if reference else None,
@@ -655,9 +782,10 @@ def add_observations(db, evidence, chat, reviews, scan_runs, review_rows, scan_r
             "last_seen_review_id": row.last_seen_run_id, "run_status": row.run_status,
             "severity": severity(snapshot), "category": clean(evidence.redact, snapshot.get("category"), 100),
             "description": description, "original_description": original,
+            **({"activity": activity_entries(review_history.get(row.id, ()), evidence.redact)} if activity else {}),
         }, path=path, revision=observation_revision(snapshot.get("source_sha"), row.head_sha),
             record_id=row.run_id, finding_id=row.id, line=line)
-    for row, path in unique_findings(scanned):
+    for row, path in scan_representatives:
         snapshot = row.snapshot
         scan_evidence = snapshot.get("evidence")
         scan_evidence = scan_evidence if isinstance(scan_evidence, dict) else {}
@@ -674,6 +802,7 @@ def add_observations(db, evidence, chat, reviews, scan_runs, review_rows, scan_r
             "severity": severity(snapshot), "remediation": "Revoke or rotate the exposed credential and remove it from the repository."
             if is_secret else clean(evidence.redact, scan_evidence.get("remediation"), 700),
             **package,
+            **({"activity": activity_entries(scan_history.get(row.id, ()), evidence.redact)} if activity else {}),
         }, path=path, revision=observation_revision(scan_evidence.get("source_sha"), row.head_sha),
             record_id=row.scan_id, finding_id=row.id)
 
@@ -769,7 +898,7 @@ def collect(db, chat, actor, terms, question, *, stopped=lambda: False, settings
             **settings_context,
         })
     # Analytics and saved rules load only on request so default turns keep their evidence budget for code and findings.
-    kinds = set(get_args(EvidenceKind)) - {"analytics", "rules"} if kinds is None else set(kinds)
+    kinds = set(get_args(EvidenceKind)) - ON_REQUEST_KINDS if kinds is None else set(kinds)
     if "context" in kinds and not settings_context:
         # Without a saved summary, an overview question still needs the README and manifests.
         kinds.add("code")
@@ -795,13 +924,18 @@ def collect(db, chat, actor, terms, question, *, stopped=lambda: False, settings
         add_graph(db, evidence, chat, *indexed(db, chat, actor), graph_terms, stopped, cited=cited, passages=passages)
     engine_stopped(stopped)
     capacity = evidence_capacity(settings)
+    if kinds.intersection({"review_runs", "finding_observations", "run_details"}):
+        add_pull_requests(evidence, db, chat, question)
     reviews = (recent_reviews(db, chat, search, question, settings.max_runs, capacity, recent_first=recent_first)
-               if kinds.intersection({"review_runs", "finding_observations"}) else [])
+               if kinds.intersection({"review_runs", "finding_observations", "finding_activity", "run_details"}) else [])
     scans = (recent_scans(db, chat, search, settings.max_runs, capacity, recent_first=recent_first)
-             if kinds.intersection({"scan_runs", "finding_observations"}) else [])
+             if kinds.intersection({"scan_runs", "finding_observations", "finding_activity", "run_details"}) else [])
     add_runs(evidence, chat, reviews, scans, scope)
-    if "finding_observations" in kinds:
+    if "run_details" in kinds:
+        add_run_details(db, evidence, reviews, scans, scope)
+    if kinds.intersection({"finding_observations", "finding_activity"}):
         add_observations(db, evidence, chat, reviews, scans, review_observations(db, chat, reviews, search, settings.max_findings, capacity),
-                         scan_observations(db, chat, scans, search, settings.max_findings, capacity), scope, scan_scope)
+                         scan_observations(db, chat, scans, search, settings.max_findings, capacity), scope, scan_scope,
+                         activity="finding_activity" in kinds)
     engine_stopped(stopped)
     return evidence.items, evidence.sources
