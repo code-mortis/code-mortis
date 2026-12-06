@@ -24,7 +24,7 @@ Back up PostgreSQL and `CM_ENCRYPTION_KEY`. Drain review, chat and graph work be
 
 There are no migrations and no new environment variables since v0.1.6. The first incremental review after the upgrade analyzes all eligible files, because the Engine version is part of the comparison.
 
-For Coolify, set the image anchor in `compose.coolify.yaml` to `codemortis/code-mortis:0.1.7` after publication and redeploy the existing resource. [Coolify deployment instructions](https://github.com/code-mortis/code-mortis#deploy-with-coolify)
+For Coolify, `compose.coolify.yaml` selects `codemortis/code-mortis:0.1.7`. Redeploy the existing resource after the image is published. [Coolify deployment instructions](https://github.com/code-mortis/code-mortis#deploy-with-coolify)
 
 ## 0.1.6
 
