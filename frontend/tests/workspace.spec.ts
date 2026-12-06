@@ -4815,6 +4815,12 @@ test("Overview with a saved summary shows only Edit summary when no job runs", a
   await page.goto("/repositories/22/overview");
   await expect(page.getByRole("link", { name: "Edit summary", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /generat|Check status/i })).toHaveCount(0);
+  const title = page.locator('[data-slot="page-title"]');
+  await expect(title.getByRole("link", { name: "View on GitHub", exact: true })).toHaveAttribute("href", `https://github.com/${repo.full_name}`);
+  await expect(title.getByText(repo.private ? "Private" : "Public", { exact: true })).toBeVisible();
+  // The repository name stays in the header and breadcrumb only.
+  await expect(title.getByText(repo.full_name)).toHaveCount(0);
+  await page.screenshot({ path: `../.impeccable/review/overview-header-${test.info().project.name}.png` });
 });
 
 test("repository summary generation retries and displays the saved paragraph on Overview", async ({ page }) => {

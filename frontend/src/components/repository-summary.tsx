@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle, Pencil, Sparkles } from "lucide-react";
+import { ExternalLink, LoaderCircle, Pencil, Sparkles } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { ApiError, type Repository, type Schema } from "../api";
 import { backgroundFinished, isBackgroundConnectionError, savedBackgroundInputs, useBackgroundStatus, useStartBackground, type BackgroundHandoff } from "../hooks/use-background-generation";
 import { ErrorNotice, Markdown, PageTitle } from "./common";
-import { panel, RepositoryContext } from "./page-header";
+import { panel, RepositoryVisibility } from "./page-header";
 import { useContextGenerationGuard } from "./context-generation-guard";
 import { activityQueryKey, useActivityRead } from "../hooks/use-activity-read";
 import { Button } from "./ui/button";
@@ -20,8 +20,22 @@ export function RepositorySummary({ repository, admin }: { repository: Repositor
   return <>
     <span role="status" className="sr-only">{summary && !initiallySaved.current ? "Repository summary saved." : ""}</span>
     {admin ? <GenerateRepositorySummary repository={repository} /> : (
-      <PageTitle title="Overview" context={<RepositoryContext repository={repository} />}>{summary && <Markdown>{summary}</Markdown>}</PageTitle>
+      <PageTitle title="Overview" titleMeta={<OverviewTitleMeta repository={repository} />} headingProps={{ className: "self-center" }}>{summary && <Markdown>{summary}</Markdown>}</PageTitle>
     )}
+  </>;
+}
+
+// Visibility beside the title; GitHub link and any summary actions at the end of the row, as on Pull requests and Security.
+function OverviewTitleMeta({ repository, children }: { repository: Repository; children?: ReactNode }) {
+  return <>
+    <RepositoryVisibility repository={repository} />
+    <div className="ml-auto flex shrink-0 items-center gap-1 self-center">
+      {children}
+      <Button asChild variant="ghost" size="sm" className={headerActionClass}>
+        {/* Icon only on narrow screens, so the actions stay on the title row. */}
+        <a href={`https://github.com/${repository.full_name}`} target="_blank" rel="noreferrer" aria-label="View on GitHub"><ExternalLink aria-hidden="true" /><span className="hidden sm:inline">View on GitHub</span></a>
+      </Button>
+    </div>
   </>;
 }
 
@@ -136,16 +150,14 @@ function GenerateRepositorySummary({ repository }: { repository: Repository }) {
   // Regenerating lives in Settings beside the summary text; Overview keeps only the way there,
   // plus the way to follow or recover a job already started from here.
   const recovery = !needsSetup && (pending || !!error || lostStatus || !!readyContext);
-  const actions = savedSummary && (
-    <div className="ml-auto flex shrink-0 items-center gap-1 self-center">
-      {recovery && generationAction}
-      <Button asChild variant="ghost" size="sm" className={headerActionClass}>
-        <Link to={`${settings}?tab=context`}><Pencil aria-hidden="true" />Edit summary</Link>
-      </Button>
-    </div>
-  );
+  const actions = <OverviewTitleMeta repository={repository}>
+    {savedSummary && recovery && generationAction}
+    {savedSummary && <Button asChild variant="ghost" size="sm" className={headerActionClass}>
+      <Link to={`${settings}?tab=context`}><Pencil aria-hidden="true" />Edit summary</Link>
+    </Button>}
+  </OverviewTitleMeta>;
   return (
-    <PageTitle title="Overview" context={<RepositoryContext repository={repository} />} titleMeta={actions} headingProps={{ className: "self-center" }}>
+    <PageTitle title="Overview" titleMeta={actions} headingProps={{ className: "self-center" }}>
       <div className="space-y-2">
         {dialog}
         {savedSummary ? <>

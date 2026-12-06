@@ -41,14 +41,10 @@ export function StatusCell({ label, regionLabel, icon: Icon, value, children, ac
   </section>;
 }
 
-// Repository visibility and full name, shown once on the repository Overview.
-export function RepositoryContext({ repository }: { repository: { private: boolean; full_name: string } }) {
-  return <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
-    <span className="inline-flex items-center gap-1.5">
-      {repository.private ? <LockKeyhole aria-hidden="true" className="size-3.5 text-primary" /> : <Globe aria-hidden="true" className="size-3.5 text-primary" />}
-      {repository.private ? "Private repository" : "Public repository"}
-    </span>
-    <span aria-hidden="true">·</span>
-    <span className="wrap-anywhere font-medium text-foreground/80">{repository.full_name}</span>
-  </p>;
+// Repository visibility as a small badge beside the Overview title.
+export function RepositoryVisibility({ repository }: { repository: { private: boolean } }) {
+  const Icon = repository.private ? LockKeyhole : Globe;
+  return <span className="inline-flex items-center gap-1 self-center rounded-md bg-foreground/5 px-1.5 py-0.5 text-xs font-medium text-muted-foreground dark:bg-foreground/[0.07]">
+    <Icon aria-hidden="true" className="size-3" />{repository.private ? "Private" : "Public"}
+  </span>;
 }
