@@ -6402,7 +6402,10 @@ for (const status of [401, 403, 404]) {
     await page.clock.runFor(10_000);
     expect(reads).toBe(deniedReads);
     await page.keyboard.press("Escape");
+    // Focus returns to the card on a timer under the fake clock; a later return would select the Assessment tab again.
+    await expect(page.getByRole("button", { name: /retry loop has no upper bound/ })).toBeFocused();
     await page.getByRole("tab", { name: /^Findings/ }).click();
+    await expect(page.getByRole("tab", { name: /^Findings/ })).toHaveAttribute("aria-selected", "true");
     await page.getByRole("button", { name: /retry loop has no upper bound/ }).click();
     await expect(sheet).toContainText(finding.content);
     await expect(sheet.getByRole("alert")).toHaveCount(0);

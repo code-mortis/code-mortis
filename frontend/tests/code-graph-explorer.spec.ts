@@ -535,9 +535,11 @@ test("diff finding markers preview saved evidence and open the sidebar by mouse,
   await marker.scrollIntoViewIfNeeded();
   await marker.focus();
   await expect(preview).toBeVisible();
-  const box = await preview.boundingBox();
-  expect(box!.x).toBeGreaterThanOrEqual(0);
-  expect(box!.x + box!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  // The tooltip can re-mount while it positions itself, so wait for a settled box inside the viewport.
+  await expect.poll(async () => {
+    const box = await preview.boundingBox();
+    return box !== null && box.x >= 0 && box.x + box.width <= page.viewportSize()!.width;
+  }).toBe(true);
   await mkdir("../.impeccable/review", { recursive: true });
   await page.screenshot({ path: `../.impeccable/review/pr-code-finding-preview-${info.project.name}.png`, fullPage: false });
   await page.keyboard.press("Escape");

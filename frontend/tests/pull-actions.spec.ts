@@ -73,7 +73,8 @@ for (const surface of ["/", "/repositories/22"]) {
     await expect(link).toBeVisible();
     // Click the row padding, outside the title's bounds.
     await row.click({ position: { x: 8, y: 8 } });
-    await expect(page).toHaveURL(/\/pulls\/start$/);
+    // The pull request page adds its default filters to the URL after it loads.
+    await expect(page).toHaveURL(/\/pulls\/start(?:\?.*)?$/);
   });
 
   for (const ignored of [false, true]) {
