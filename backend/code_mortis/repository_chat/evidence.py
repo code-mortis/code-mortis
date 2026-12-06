@@ -509,7 +509,7 @@ def recent_scans(db, chat, terms, limit=None, byte_limit=MAX_REQUEST_BYTES, *, r
     match = term_match(terms, SecurityScan.branch) if terms else False
     rank = case((SecurityScan.id.in_(terms), 0), (match, 1), (SecurityScan.head_sha == chat.commit_sha, 2), else_=3)
     query = (select(SecurityScan.id, SecurityScan.head_sha, SecurityScan.status,
-        SecurityScan.created_at, SecurityScan.finished_at, SecurityScan.branch, SecurityScan.stages)
+        SecurityScan.created_at, SecurityScan.finished_at, SecurityScan.branch, SecurityScan.stages, SecurityScan.grade)
         .where(SecurityScan.repository_id == chat.repository_id)
         .order_by(case((SecurityScan.id.in_(terms), 0), else_=1) if recent_first else rank,
                   SecurityScan.created_at.desc(), SecurityScan.id))
@@ -641,11 +641,11 @@ def add_run_details(db, evidence, reviews, scans, scope):
             "assessment_counts": {key: value for key, value in counts.items() if type(value) is int} if isinstance(counts, dict) else None,
             "unreported_candidates": candidates[run.id],
         }, revision=run.head_sha, record_id=run.id)
-    for brief in scans[:DETAILED_RUNS]:
-        scan = db.get(SecurityScan, brief.id)
-        evidence.add("scan", f"Scan details of {brief.branch}", {
+    # The sampled rows already hold these columns, so a scan deleted since sampling cannot break the turn.
+    for scan in scans[:DETAILED_RUNS]:
+        evidence.add("scan", f"Scan details of {scan.branch}", {
             "scope": "saved grade of this security scan; null when the scan assigned none",
-            "branch": clean(evidence.redact, brief.branch, 150), "status": scan.status, "grade": scan.grade,
+            "branch": clean(evidence.redact, scan.branch, 150), "status": scan.status, "grade": scan.grade,
         }, revision=scan.head_sha, record_id=scan.id)
 
 
