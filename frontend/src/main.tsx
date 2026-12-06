@@ -329,6 +329,7 @@ function App() {
       <AppHeader user={session.data} onLogout={() => { void navigate("/", { state: { signOut: true } }); }} signingOut={action.isPending} dark={dark} onToggleTheme={() => setMode(dark ? "light" : "dark")} />
       <div className="flex min-w-0 flex-1">
       <AppSidebar admin={session.data.role === "admin"} />
+      <DocumentTitle />
       <div className="min-w-0 flex-1">
         <main id="main-content" tabIndex={-1} className="@container/main min-w-0 px-5 py-6 sm:px-8 lg:py-8 has-[[data-slot=breadcrumb]]:pt-4">
           <div className={`mx-auto ${matchPath("/repositories/:repositoryId/overview", route.pathname) ? "max-w-4xl" : "max-w-6xl"}`}>
@@ -427,6 +428,25 @@ class ErrorBoundary extends React.Component<
     );
   }
 }
+// Each page names itself in its h1, so the tab title follows that heading instead of every page setting its own.
+function DocumentTitle() {
+  const repositoryName = useWorkspaceNavigation().repository?.full_name;
+  useEffect(() => {
+    const main = document.getElementById("main-content");
+    if (!main) return;
+    const update = () => {
+      const heading = main.querySelector("h1")?.textContent?.replace(/\s+/g, " ").trim();
+      const title = [heading, repositoryName !== heading && repositoryName, "Code Mortis"].filter(Boolean).join(" · ");
+      if (document.title !== title) document.title = title;
+    };
+    update();
+    const observer = new MutationObserver(update);
+    observer.observe(main, { childList: true, subtree: true, characterData: true });
+    return () => { observer.disconnect(); document.title = "Code Mortis"; };
+  }, [repositoryName]);
+  return null;
+}
+
 const router = createBrowserRouter([{ path: "*", element: <ErrorBoundary><App /></ErrorBoundary> }]);
 
 createRoot(document.getElementById("root")!, {

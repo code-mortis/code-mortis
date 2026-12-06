@@ -208,9 +208,14 @@ function ClientRegistration() {
   const [clientName, setClientName] = useState("");
   const [redirects, setRedirects] = useState("");
   const [error, setError] = useState<unknown>();
+  const removeAction = useAction();
+  const [removing, setRemoving] = useState<McpClient | null>(null);
+  const removeTrigger = useRef<HTMLElement | null>(null);
+  const summary = useRef<HTMLElement>(null);
+  function closeRemoval() { setRemoving(null); removeAction.reset(); }
   return (
     <details>
-      <summary className="cursor-pointer text-base font-semibold">Registered clients</summary>
+      <summary ref={summary} className="cursor-pointer text-base font-semibold">Registered clients</summary>
       <div className="mt-4 space-y-4">
         <p className="text-sm text-muted-foreground">Includes clients registered automatically when connecting an agent, such as Codex, and clients registered manually. Repository access is managed through connected grants.</p>
         <ErrorNotice error={clients.error} />
@@ -232,17 +237,8 @@ function ClientRegistration() {
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={action.isPending}
-                    onClick={async () => {
-                      setError(undefined);
-                      try {
-                        await action.mutateAsync({ path: `/mcp/clients/${encodeURIComponent(client.client_id)}`, method: "DELETE" });
-                        toast.success("Client removed. Its grants were revoked.");
-                        void clients.refetch();
-                      } catch (e) {
-                        setError(e);
-                      }
-                    }}
+                    aria-label={`Remove ${client.client_name}`}
+                    onClick={(event) => { removeTrigger.current = event.currentTarget; removeAction.reset(); setRemoving(client); }}
                   >
                     Remove
                   </Button>
@@ -255,6 +251,31 @@ function ClientRegistration() {
             <p className="text-sm text-muted-foreground">No registered clients. Local clients can register automatically when you connect them.</p>
           </div>
         ) : null}
+        <Dialog open={!!removing} onOpenChange={(open) => { if (!open && !removeAction.isPending) closeRemoval(); }}>
+          <DialogContent onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            (removeTrigger.current?.isConnected ? removeTrigger.current : summary.current)?.focus();
+          }}>
+            <DialogHeader>
+              <DialogTitle>Remove {removing?.client_name}?</DialogTitle>
+              <DialogDescription>This revokes all grants for this client. Its agents lose MCP access until they connect again.</DialogDescription>
+            </DialogHeader>
+            <ErrorNotice error={removeAction.error} />
+            <DialogFooter>
+              <Button variant="outline" disabled={removeAction.isPending} onClick={closeRemoval}>Cancel</Button>
+              <Button variant="destructive" disabled={removeAction.isPending} onClick={() => {
+                if (removing) removeAction.mutate({ path: `/mcp/clients/${encodeURIComponent(removing.client_id)}`, method: "DELETE" }, {
+                  onSuccess: () => {
+                    toast.success("Client removed. Its grants were revoked.");
+                    removeTrigger.current = null; // The row disappears after the refetch, so focus the section.
+                    setRemoving(null);
+                    void clients.refetch();
+                  },
+                });
+              }}>{removeAction.isPending ? "Removing…" : "Remove client"}</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
         <form
           aria-labelledby="mcp-client-registration-heading"
           className="space-y-4 rounded-lg border bg-card p-5"

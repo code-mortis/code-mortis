@@ -742,6 +742,7 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
             </div>}
             <BackgroundField
               repositoryId={repo.id}
+              unsaved={dirty}
               connectionId={connection}
               model={settings.model}
               defaultModel={selectedConnection?.model ?? ""}

@@ -195,6 +195,17 @@ test("admin toggles groups, registers a client, and revokes a grant", async ({ p
   await expect(page.getByText("Client registered.")).toBeVisible();
   await expect(page.getByText("second-agent", { exact: true })).toBeVisible();
   expect(writes.find((w) => w.path === "/mcp/clients" && w.method === "POST")?.body).toMatchObject({ client_id: "second-agent" });
+  await page.getByRole("button", { name: "Remove Second agent", exact: true }).click();
+  const removal = page.getByRole("dialog", { name: "Remove Second agent?" });
+  await removal.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Remove Second agent", exact: true })).toBeFocused();
+  expect(writes.some((w) => w.path === "/mcp/clients/second-agent")).toBe(false);
+  await page.getByRole("button", { name: "Remove Second agent", exact: true }).click();
+  await removal.getByRole("button", { name: "Remove client", exact: true }).click();
+  await expect(page.getByText("Client removed. Its grants were revoked.")).toBeVisible();
+  await expect(page.getByText("second-agent", { exact: true })).toHaveCount(0);
+  await expect(page.locator("summary").filter({ hasText: "Registered clients" })).toBeFocused();
+  expect(writes.some((w) => w.path === "/mcp/clients/second-agent" && w.method === "DELETE")).toBe(true);
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({ path: `/private/tmp/mcp-registered-clients-${info.project.name}.png`, fullPage: true });
   await page.locator("summary").filter({ hasText: "Registered clients" }).click();

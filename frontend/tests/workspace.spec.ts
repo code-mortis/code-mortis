@@ -1667,6 +1667,32 @@ test("repository sensitivity preserves custom rules and saves all three policies
   expect(requests.filter((request) => request.path.includes("/reviews"))).toHaveLength(0);
 });
 
+test("repository settings ask before leaving with unsaved changes and name the browser tab", async ({ page, isMobile }) => {
+  await mock(page);
+  await mockRepositoryPulls(page, 22, () => [pr]);
+  await page.goto("/repositories/22/settings");
+  await expect(page).toHaveTitle(/^Repository settings · .+ · Code Mortis$/);
+  await page.getByRole("switch", { name: "Automatically review new commits", exact: true }).click();
+  // Changing sections keeps the draft in the same form, so it does not ask.
+  await repositorySection(page, "Project context");
+  await expect(page.getByRole("dialog", { name: "Leave this page?" })).toHaveCount(0);
+  const pulls = async () => {
+    if (isMobile) await page.getByRole("button", { name: "Open navigation", exact: true }).click();
+    await page.getByRole("navigation", { name: "Repository sections" }).getByRole("link", { name: "Pull requests", exact: true }).click();
+  };
+  await pulls();
+  const leave = page.getByRole("dialog", { name: "Leave this page?" });
+  await expect(leave).toContainText("Your changes are not saved.");
+  await leave.getByRole("button", { name: "Stay", exact: true }).click();
+  await expect(page).toHaveURL(/repositories\/22\/settings/);
+  await repositorySection(page, "Pull request reviews");
+  await expect(page.getByRole("switch", { name: "Automatically review new commits", exact: true })).not.toBeChecked();
+  await pulls();
+  await leave.getByRole("button", { name: "Leave", exact: true }).click();
+  await expect(page).toHaveURL(/repositories\/22(\?|$)/);
+  await expect(page).toHaveTitle(/^Pull requests · .+ · Code Mortis$/);
+});
+
 test("repository configuration keeps drafts and stays on the selected section after saving", async ({ page }, info) => {
   const requests = await mock(page);
   await mockRepositoryPulls(page, 22, () => Array.from({ length: 11 }, (_, index) => ({ ...pr, id: `retry-${index}` })));
@@ -9955,6 +9981,25 @@ test("organization budget shows monthly usage and saves an optional cap", async 
   expect(saved.monthly_token_cap).toBe(10_000_000);
   await expect(form).toContainText("8,250,000 of 10,000,000 tokens (82%)");
   await noOverflow(page);
+});
+
+test("organization settings ask before leaving with unsaved changes", async ({ page, isMobile }) => {
+  await mock(page);
+  await page.route("**/api/v1/organizations/acme/settings", (route) => route.fulfill({ json: organizationDefaults }));
+  await page.goto("/organizations/acme/settings");
+  const form = page.getByRole("form", { name: "Organization settings" });
+  await form.getByLabel("Include bot pull requests", { exact: true }).click();
+  if (isMobile) await page.getByRole("button", { name: "Open navigation", exact: true }).click();
+  await page.getByRole("navigation", { name: "Organization sections" }).getByRole("link", { name: "Repositories", exact: true }).click();
+  const leave = page.getByRole("dialog", { name: "Leave this page?" });
+  await expect(leave).toContainText("Your changes are not saved.");
+  await leave.getByRole("button", { name: "Stay", exact: true }).click();
+  await expect(page).toHaveURL(/organizations\/acme\/settings$/);
+  await expect(form.getByLabel("Include bot pull requests", { exact: true })).toBeChecked();
+  if (isMobile) await page.getByRole("button", { name: "Open navigation", exact: true }).click();
+  await page.getByRole("navigation", { name: "Organization sections" }).getByRole("link", { name: "Repositories", exact: true }).click();
+  await leave.getByRole("button", { name: "Leave", exact: true }).click();
+  await expect(page).toHaveURL(/organizations\/acme\/repositories$/);
 });
 
 test("organization settings keep a draft on conflict and keep the form after saving", async ({ page }) => {

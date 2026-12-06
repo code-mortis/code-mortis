@@ -16,7 +16,7 @@ const BACKGROUND_MAX_LENGTH = 20_000;
 const SUMMARY_MAX_LENGTH = 600;
 const STALE_MESSAGE = "Your selections or context changed. Generate again to use the current values.";
 
-export function BackgroundField({ repositoryId, connectionId, model, defaultModel, tokenBudget, timeoutSeconds, value, onChange, initialJobId, initialGenerationId, initialSummaryDraft, initialContextChanged, savedSummary }: {
+export function BackgroundField({ repositoryId, connectionId, model, defaultModel, tokenBudget, timeoutSeconds, value, onChange, initialJobId, initialGenerationId, initialSummaryDraft, initialContextChanged, savedSummary, unsaved = false }: {
   repositoryId: number;
   connectionId: string;
   model: string;
@@ -30,6 +30,7 @@ export function BackgroundField({ repositoryId, connectionId, model, defaultMode
   initialSummaryDraft: boolean;
   initialContextChanged: boolean;
   savedSummary: boolean;
+  unsaved?: boolean;
 }) {
   const jobKey = `repository-context-job:${repositoryId}`;
   const [jobId, setJobId] = useState(() => sessionStorage.getItem(jobKey) ?? initialJobId);
@@ -76,7 +77,7 @@ export function BackgroundField({ repositoryId, connectionId, model, defaultMode
     cancelledId.current = id;
     setGenerationId(undefined);
     setJobId(undefined);
-  }, summaryDraft);
+  }, summaryDraft, undefined, unsaved);
   useActivityRead(summaryDraft ? "repository_summary" : "context", result.data?.id, result.data?.finished_at,
     result.isSuccess ? result.dataUpdatedAt : 0);
   const lostStatus = !finished && !!result.error && isBackgroundConnectionError(result.error);
