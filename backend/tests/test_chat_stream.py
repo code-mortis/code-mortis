@@ -149,6 +149,28 @@ def test_native_stream_delivers_text_before_the_provider_finishes(protocol, chun
     assert result.request_id == "request-42" and provider.closed
 
 
+def test_anthropic_stream_recovers_when_the_schema_grammar_is_too_large(monkeypatch):
+    from mortis_engine import llm_http as engine_http
+
+    monkeypatch.setattr(engine_http, "_UNCOMPILABLE", {})
+    seen, bodies = [], []
+    provider = ChunkStream([sse(event) for event in message_chunks()])
+
+    def handler(request):
+        body = json.loads(request.content)
+        bodies.append(body)
+        if "output_config" in body:
+            return httpx.Response(400, json={"type": "error", "error": {
+                "type": "invalid_request_error", "message": "The compiled grammar is too large, which would cause performance issues."}})
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=provider)
+
+    result = invoke("anthropic", handler, seen.append)
+    assert result.output == {"message": "Héllo"} and seen == [FIRST, TEXT]
+    constrained, unconstrained = bodies
+    assert constrained["stream"] is unconstrained["stream"] is True
+    assert "output_config" not in unconstrained and '"required":["message"]' in unconstrained["system"]
+
+
 def test_incomplete_stream_keeps_unknown_usage_and_never_retries():
     seen, calls = [], []
     provider = ChunkStream([sse(event) for event in openai_chunks(with_usage=False)[:-1]])
