@@ -170,6 +170,8 @@ test("attention summary counts reviews, running work and security attention abov
   await expect(security).toContainText("acme/noodle (Grade F), acme/noodle-site (Outdated scan)");
   await expect(security.getByRole("link", { name: "acme/noodle", exact: true })).toHaveAttribute("href", "/security/repositories/23");
   await page.screenshot({ path: `../.impeccable/review/inbox-attention-${test.info().project.name}.png`, fullPage: true });
+  await expect(security.getByRole("link", { name: "View repositories" })).toHaveCount(0);
+  await expect(page.locator('[data-slot="page-title"]').getByRole("link", { name: "View repositories", exact: true })).toHaveAttribute("href", "/repositories");
   await needsReview.getByRole("link", { name: "Show them", exact: true }).click();
   await expect(page).toHaveURL(/review=not_reviewed&review=outdated/);
   await expect(page.getByRole("region", { name: "Pull requests", exact: true }).getByRole("link", { name: /Improve keyboard navigation/ })).toBeVisible();

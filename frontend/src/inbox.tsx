@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
+import { FolderGit2 } from "lucide-react";
 import { ApiError, type Schema } from "./api";
 import { WorkspaceAttention } from "./components/workspace-attention";
 import { Empty, ErrorNotice, Loading, PageTitle } from "./components/common";
@@ -81,7 +82,12 @@ export function Inbox({ admin }: { admin: boolean }) {
   return <>
     <PageTitle title="Inbox" headingProps={{ tabIndex: -1, ...{ "data-pull-list-focus": true } }}
       titleMeta={<span role="status" aria-live="polite" className="text-sm tabular-nums text-muted-foreground">{data ? <>{data.total}<span className="sr-only"> pull {data.total === 1 ? "request" : "requests"} · {data.repository_count} {data.repository_count === 1 ? "repository" : "repositories"}</span></> : query.error ? "Pull requests unavailable" : "Loading pull requests…"}{query.isPlaceholderData && <span className="sr-only"> · Updating pull requests…</span>}</span>}>
-      Pull requests across your repositories.
+      <span className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+        Pull requests across your repositories.
+        <Button asChild variant="ghost" size="sm" className="-my-1 text-foreground pointer-coarse:h-11">
+          <Link to="/repositories"><FolderGit2 aria-hidden="true" />View repositories</Link>
+        </Button>
+      </span>
     </PageTitle>
     <WorkspaceAttention />
     <div className="mb-6"><InboxFilters params={params} data={data} onChange={change} onSearch={search} /></div>

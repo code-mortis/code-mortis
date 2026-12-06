@@ -1,5 +1,5 @@
 import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router-dom";
-import { GitPullRequest, ShieldCheck, TriangleAlert } from "lucide-react";
+import { Bug, GitPullRequest, ShieldCheck } from "lucide-react";
 import { useApi, type Repository, type Schema } from "../api";
 import { useWorkspaceNavigation } from "../hooks/use-workspace-navigation";
 import { DataTable, TrendChart } from "./analytics-charts";
@@ -60,7 +60,7 @@ function RepositoryBoard({ repositories, scoped, label }: { repositories: Reposi
       <StatusCell label="Pull requests" icon={GitPullRequest} value={`${numberFormat.format(openPrs)} open`}>
         {thirtyDays((data) => `${numberFormat.format(data.reviewed_prs)} reviewed in the last 30 days`)}
       </StatusCell>
-      <StatusCell label="Review findings" icon={TriangleAlert}
+      <StatusCell label="Review findings" icon={Bug}
         value={totals ? `${numberFormat.format(totals.findings)} found` : <span className="text-sm font-normal text-muted-foreground">{pending ? "Loading…" : "Unavailable"}</span>}>
         {thirtyDays((data) => `${numberFormat.format(data.resolved)} resolved in the last 30 days`)}
       </StatusCell>
@@ -74,9 +74,9 @@ function RepositoryBoard({ repositories, scoped, label }: { repositories: Reposi
       data={totals.trend} keys={["runs", "findings"]} />}
     <div className={`${panel} rounded-xl px-4 pt-4 pb-1 sm:px-5`}><DataTable label={label} headings={["Repository", "Security", "Open PRs", "Last review", "Status"]} rows={repositories.map((repo) => [
       <Link key="name" to={`/repositories/${repo.id}/overview`} className="font-medium whitespace-nowrap hover:text-primary">{repo.full_name}</Link>,
-      <span key="security" className="inline-flex flex-col items-end gap-1">
+      <span key="security" className="inline-flex flex-wrap items-center justify-end gap-1.5">
+        {repo.security?.grade && repo.security.freshness === "outdated" && <Status value="outdated" label="Outdated" />}
         <SecurityGrade repositoryId={repo.id} summary={repo.security} />
-        {repo.enabled && repo.security?.freshness === "outdated" && <span className="text-xs text-muted-foreground">Outdated scan</span>}
       </span>,
       numberFormat.format(repo.open_prs),
       repo.latest_completed_review
@@ -84,7 +84,7 @@ function RepositoryBoard({ repositories, scoped, label }: { repositories: Reposi
         : <span key="review" className="text-muted-foreground">None</span>,
       repo.has_running_review ? <Status key="status" value="running" label="Reviewing" />
         : ["queued", "running", "blocked"].includes(repo.security?.latest_status ?? "") ? <Status key="status" value="running" label="Scanning" />
-        : repo.enabled ? <span key="status" className="text-muted-foreground">Active</span> : <span key="status" className="text-muted-foreground">Paused</span>,
+        : <Status key="status" value={repo.enabled ? "active" : "paused"} label={repo.enabled ? "Active" : "Paused"} />,
     ])} /></div>
   </>;
 }

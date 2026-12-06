@@ -42,8 +42,7 @@ export function WorkspaceAttention() {
         scanning && `${numberFormat.format(scanning)} scanning`].filter(Boolean).join(" · ") : "Nothing running"}
       action={!!reviewing && <Link className={inlineLink} to="/?review=running&review=queued&review=blocked">Show running reviews</Link>} />
     <StatusCell label="Security attention" icon={ShieldAlert}
-      value={attention.length ? plural(attention.length, "repository", "repositories") : "All scans current"}
-      action={attention.length > 0 && <Link className={inlineLink} to="/repositories">View repositories</Link>}>
+      value={attention.length ? plural(attention.length, "repository", "repositories") : "All scans current"}>
       {attention.length ? attention.slice(0, 3).map((repository, index) => <span key={repository.id} className="min-w-0 wrap-anywhere">
         <Link className="underline-offset-2 hover:underline" to={`/security/repositories/${repository.id}`}>{repository.full_name}</Link>
         {` (${securityAttentionReason(repository)})`}{index < Math.min(attention.length, 3) - 1 && ", "}

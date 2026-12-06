@@ -1353,7 +1353,7 @@ test("organization overview summarizes its repositories and loads 30-day totals 
   await page.route("**/api/v1/repositories", (route) => route.fulfill({ json: [
     { ...repo, id: 22, full_name: "acme/payments", open_prs: 3, has_running_review: true, security: summary("A"), latest_completed_review: review,
       organization_context: { background: "Payments code handles card data." } },
-    { ...repo, id: 24, full_name: "acme/ledger", open_prs: 2, security: summary("F") },
+    { ...repo, id: 24, full_name: "acme/ledger", open_prs: 2, security: summary("F", "complete", "outdated") },
     { ...repo, id: 25, full_name: "acme/archive", enabled: false, open_prs: 0, security: summary(null, "not_scanned", "unavailable") },
     { ...repo, id: 23, full_name: "other/service", open_prs: 7 },
   ] }));
@@ -1384,7 +1384,9 @@ test("organization overview summarizes its repositories and loads 30-day totals 
   await expect(payments.getByRole("cell")).toHaveText(["acme/payments", /A/, "3", /Oct/, "Reviewing"]);
   await expect(payments.getByRole("link", { name: /Oct/ })).toHaveAttribute("href", "/runs/run-9");
   await expect(table.getByRole("row").filter({ hasText: "acme/ledger" }).getByRole("link", { name: "F", exact: true })).toHaveAttribute("href", "/security/repositories/24");
+  await expect(table.getByRole("row").filter({ hasText: "acme/ledger" }).getByRole("cell").nth(1)).toHaveText(/^Outdated\s*F/);
   await expect(table.getByRole("row").filter({ hasText: "acme/archive" }).getByRole("cell").last()).toHaveText("Paused");
+  await expect(table.getByRole("row").filter({ hasText: "acme/ledger" }).getByRole("cell").last()).toHaveText("Active");
   await page.getByText("Organization context", { exact: true }).click();
   await expect(page.getByText("Payments code handles card data.", { exact: true })).toBeVisible();
   await noOverflow(page);
