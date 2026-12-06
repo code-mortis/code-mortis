@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.1.9
+
+- Fixes **Repository chat** on Claude connections after v0.1.8. Some answers failed with "The provider returned a malformed response." because Claude wrote prose before the JSON answer. The App bundles [Mortis Engine 0.1.15](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.15), which asks for only the JSON answer and, if prose still comes first, takes the JSON object at the end of the answer. Every answer is still checked against the full schema.
+
+### Upgrade
+
+Back up PostgreSQL and `CM_ENCRYPTION_KEY`. Drain review, chat and graph work before you replace the workers. Download `compose.yaml` and `manage.py` from the v0.1.9 GitHub Release into your existing Compose project. Keep its `.env` and volumes. Run `docker compose pull` followed by `docker compose up -d --wait --remove-orphans`.
+
+There are no migrations and no new environment variables since v0.1.8. The first incremental review after the upgrade analyzes all eligible files, because the Engine version is part of the comparison.
+
+For Coolify, set the image anchor in `compose.coolify.yaml` to `codemortis/code-mortis:0.1.9` after publication and redeploy the existing resource. [Coolify deployment instructions](https://github.com/code-mortis/code-mortis#deploy-with-coolify)
+
 ## 0.1.8
 
 - The App bundles [Mortis Engine 0.1.14](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.14). Pull request reviews, assessments, verification and security scans now work on **Claude** connections (Anthropic API and Amazon Bedrock). Before, Anthropic rejected their response schemas with HTTP 400, because Claude structured outputs do not accept limits such as `minimum`, `maximum` and `maxItems`. The Engine now moves these limits into the field descriptions, and the App still checks each response against the full schema.
