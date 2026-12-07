@@ -485,7 +485,8 @@ function Findings({ repositoryId, scanId, state, layout }: {
     const next = new URLSearchParams(params);
     next.delete(`${prefix}${key}`);
     for (const value of values) if (value) next.append(`${prefix}${key}`, value);
-    next.delete(`${state}_page`);
+    // The board pages every state with these filters, so a change resets every column.
+    for (const page of board ? boardStates : [state]) next.delete(`${page}_page`);
     setParams(next, { replace: key === "search" });
   }
   const description = scanId && {

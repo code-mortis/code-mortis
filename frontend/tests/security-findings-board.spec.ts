@@ -9,7 +9,7 @@ const summary = { grade: "C", state: "current", coverage: "complete", freshness:
 type Finding = { id: string; state: string; version: number; title: string; path: string; severity: string; kind: string; scan_result: string | null };
 const finding = (id: string, state: string): Finding => ({ id, state, version: 1, title: `Finding ${id}`, path: "src/orders.ts", severity: "high", kind: "code", scan_result: null });
 
-async function mockSecurity(page: Page, options: { write?: boolean; openTotal?: number } = {}) {
+async function mockSecurity(page: Page, options: { write?: boolean; openTotal?: number; acceptedTotal?: number } = {}) {
   const findings = [finding("a", "open"), finding("b", "accepted_risk"), finding("c", "resolved")];
   const patches: { id: string; body: { state: string; reason: string; version: number } }[] = [];
   const controls: { failPatch: boolean; hold: Promise<void> | null } = { failPatch: false, hold: null };
@@ -27,8 +27,9 @@ async function mockSecurity(page: Page, options: { write?: boolean; openTotal?: 
     else if (path === "/security/repositories/22/scans") data = { items: [], total: 0, page: 1, page_size: 10 };
     else if (path === "/security/repositories/22/findings") {
       const items = findings.filter((item) => item.state === url.searchParams.get("state"));
-      const total = url.searchParams.get("state") === "open" && options.openTotal ? options.openTotal : items.length;
-      data = { items, total, page: 1, page_size: 10, registered_total: findings.length, state_counts: counts(),
+      const state = url.searchParams.get("state");
+      const total = state === "open" && options.openTotal ? options.openTotal : state === "accepted_risk" && options.acceptedTotal ? options.acceptedTotal : items.length;
+      data = { items, total, page: Number(url.searchParams.get("page") ?? 1), page_size: 10, registered_total: findings.length, state_counts: counts(),
         severity_counts: { high: findings.length }, kind_counts: { code: findings.length } };
     } else if (path.startsWith("/security/findings/") && request.method() === "PATCH") {
       if (controls.hold) await controls.hold;
@@ -113,4 +114,14 @@ test("security findings board blocks drags for read-only users", async ({ page }
   await card(page, "a").dragTo(column(page, "Accepted risk"));
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(patches).toHaveLength(0);
+});
+
+test("security findings board resets every column page when filters change", async ({ page }) => {
+  await mockSecurity(page, { acceptedTotal: 25 });
+  await page.goto("/security/repositories/22?view=board&accepted_risk_page=2");
+  await expect(column(page, "Accepted risk").getByRole("navigation").getByRole("status")).toHaveText("Page 2 /  of 3");
+  await page.getByRole("textbox", { name: "Search findings" }).fill("Finding");
+  await page.getByRole("textbox", { name: "Search findings" }).press("Enter");
+  await expect(page).toHaveURL(/search=Finding/);
+  await expect(page).not.toHaveURL(/accepted_risk_page/);
 });
