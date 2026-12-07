@@ -67,7 +67,7 @@ async function mockOverview(page: Page, options: Partial<Schema["PullOverview"]>
   return { paths, groupsRequested };
 }
 
-test("PR Overview uses saved diagram navigation and opens the filtered Code tab", async ({ page }, info) => {
+test("PR Overview uses saved diagram navigation and opens the filtered Changes tab", async ({ page }, info) => {
   const screenshots = process.env.PR_OVERVIEW_SCREENSHOT_DIR;
   if (screenshots) {
     if (info.project.name === "desktop") await page.setViewportSize({ width: 1359, height: 900 });
@@ -76,7 +76,7 @@ test("PR Overview uses saved diagram navigation and opens the filtered Code tab"
   const { paths, groupsRequested } = await mockOverview(page);
   await page.goto("/pulls/pr");
   const tabs = page.getByRole("tablist", { name: "Pull request views" });
-  await expect(tabs.getByRole("tab")).toHaveText([/^Findings/, /^Resolved/, /^Dismissed/, "Code", "Overview", /^Run history/]);
+  await expect(tabs.getByRole("tab")).toHaveText([/^Findings/, /^Resolved/, /^Dismissed/, "Overview", "Changes", /^Run history/]);
   await expect(tabs.getByRole("tab", { name: /^Findings/ })).toHaveAttribute("aria-selected", "true");
   await expect.poll(() => paths.includes("/pulls/pr/findings")).toBe(true);
   expect(paths).not.toContain("/pulls/pr/overview");
@@ -140,15 +140,15 @@ test("PR Overview uses saved diagram navigation and opens the filtered Code tab"
   }
 
   const change = panel.getByRole("region", { name: "Grouped changes" });
-  await expect(change.getByRole("link", { name: "Open in Code" })).toBeVisible();
+  await expect(change.getByRole("link", { name: "Open in Changes" })).toBeVisible();
   const groupArticle = change.getByRole("article");
   const groupDescription = groupArticle.getByText(groups[0].description, { exact: true });
   expect((await groupDescription.boundingBox())!.width).toBeCloseTo((await groupArticle.getByRole("list").boundingBox())!.width);
   await change.locator("summary").click();
-  await expect(change.getByRole("link", { name: "Open in Code" })).toBeHidden();
+  await expect(change.getByRole("link", { name: "Open in Changes" })).toBeHidden();
   await panel.getByRole("button", { name: "Saved snapshot" }).press("Enter");
   await expect(change.getByText("backend/code_mortis/code_graph/store.py", { exact: true })).toBeVisible();
-  await expect(change.getByRole("link", { name: "Open in Code" })).toHaveCount(0);
+  await expect(change.getByRole("link", { name: "Open in Changes" })).toHaveCount(0);
   await panel.getByRole("button", { name: "Graph explorer", exact: true }).press("Space");
   await expect(change.getByRole("heading", { name: groups[1].title })).toBeVisible();
   let releaseCode!: () => void;
@@ -160,12 +160,12 @@ test("PR Overview uses saved diagram navigation and opens the filtered Code tab"
   const progress = page.getByRole("banner").getByRole("progressbar", { name: "Loading workspace" });
   await expect(progress).toHaveCount(0);
   try {
-    await change.getByRole("link", { name: "Open in Code" }).click();
+    await change.getByRole("link", { name: "Open in Changes" }).click();
     await expect(progress).toBeVisible();
   } finally {
     releaseCode();
   }
-  await expect(tabs.getByRole("tab", { name: "Code", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(tabs.getByRole("tab", { name: "Changes", exact: true })).toHaveAttribute("aria-selected", "true");
   expect(new URL(page.url()).searchParams.get("code_group")).toBe("run:1");
   await expect.poll(() => groupsRequested[0]).toBe("run:1");
   await expect(page.getByRole("combobox", { name: "Change group" })).toHaveValue(groups[1].title);
@@ -307,7 +307,7 @@ test("PR Overview keeps groups usable if the diagram layout fails", async ({ pag
   const changes = page.getByRole("region", { name: "Grouped changes" });
   await changes.getByRole("button", { name: /PR file navigation/ }).click();
   await expect(changes.getByRole("heading", { name: "PR file navigation" })).toBeVisible();
-  await expect(changes.getByRole("link", { name: "Open in Code" })).toBeVisible();
+  await expect(changes.getByRole("link", { name: "Open in Changes" })).toBeVisible();
 });
 
 test("PR Overview renders a saved self-loop and keeps its node label literal", async ({ page }) => {
@@ -342,7 +342,7 @@ test("PR Overview omits a blank description and selects all groups sharing a dia
   const panel = page.getByRole("tabpanel");
   await expect(panel.getByRole("heading", { name: "PR description" })).toHaveCount(0);
   await expect(panel.getByRole("button", { name: "Graph explorer", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await expect(panel.getByRole("link", { name: "Open in Code" })).toHaveCount(2);
+  await expect(panel.getByRole("link", { name: "Open in Changes" })).toHaveCount(2);
   await expect(panel.getByRole("heading", { name: groups[0].title, exact: true })).toBeVisible();
   await expect(panel.getByRole("heading", { name: groups[1].title, exact: true })).toBeVisible();
 });

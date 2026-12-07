@@ -50,7 +50,7 @@ export function GraphFileDetails({ path, view, setView, onSelect, onRefresh, que
   return <div className="min-w-0">
       <div className="min-w-0" aria-live="polite">
         {query.isPending ? <div className="px-4 sm:px-5"><Loading /></div> : query.error ? <div className="space-y-3 p-4"><ErrorNotice error={query.error} /><Button variant="outline" size="sm" onClick={() => { onRefresh(); }}>Refresh file</Button></div>
-          : !query.data || !usable(query.data.status) ? <Empty className="rounded-none border-0" title="This revision is unavailable">Refresh Code to check indexing. An older snapshot will not replace this revision.</Empty>
+          : !query.data || !usable(query.data.status) ? <Empty className="rounded-none border-0" title="This revision is unavailable">Refresh changes to check indexing. An older snapshot will not replace this revision.</Empty>
             : <>
               <TabsContent value="dependencies" className="min-w-0">
                 {relations.length ? <ul aria-label="File dependencies" className="divide-y">

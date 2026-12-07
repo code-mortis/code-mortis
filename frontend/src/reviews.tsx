@@ -39,6 +39,7 @@ import {
   GitPullRequest,
   Sparkles,
 } from "lucide-react";
+import { cn, controlHover, controlSurface } from "./lib/utils";
 import {
   ApiError,
   api,
@@ -312,7 +313,9 @@ export function PullDetail({ admin }: { admin: boolean }) {
     || ["finding", "q", "severity", "category", "ordering", "open_page"].some((key) => params.has(key));
   const defaultTab = !findingLink && params.has("overview_change") ? "overview" : "findings";
   const [urlTab, setTab] = useUrlTab("tab", ["overview", "findings", "resolved", "dismissed", "history", "code", "impact"], defaultTab);
-  const tab = urlTab === "impact" ? "code" : urlTab;
+  // The board shows every status in one view, so the Resolved and Dismissed tabs fold into Findings.
+  const board = params.get("view") === "board";
+  const tab = urlTab === "impact" ? "code" : board && ["resolved", "dismissed"].includes(urlTab) ? "findings" : urlTab;
   const resolved = tab === "resolved";
   const dismissed = tab === "dismissed";
   const filters = useReviewFilters(resolved ? "resolved" : dismissed ? "dismissed" : "pull", {
@@ -332,7 +335,13 @@ export function PullDetail({ admin }: { admin: boolean }) {
     if (value) next.set("finding", value); else next.delete("finding");
     setParams(next, { state: location.state });
   }
-  const pages = Object.fromEntries([status].map((status) => {
+  function setBoard(value: boolean) {
+    const next = new URLSearchParams(params);
+    if (value) next.set("view", "board"); else next.delete("view");
+    next.delete("tab"); // The toggle only shows on finding tabs; both layouts start on Findings.
+    setParams(next, { state: location.state });
+  }
+  const pages = Object.fromEntries((board ? ["open", "resolved", "dismissed"] : [status]).map((status) => {
     const page = Number(params.get(`${status}_page`) ?? 1);
     return [status, Number.isInteger(page) && page >= 1 && page <= INBOX_MAX_PAGES ? page : 1];
   }));
@@ -343,15 +352,15 @@ export function PullDetail({ admin }: { admin: boolean }) {
   }
   const findingFilters = new URLSearchParams(filters.params);
   findingFilters.delete("status");
-  findingFilters.set("status", status);
+  if (!board) findingFilters.set("status", status);
   const findingsQuery = useQuery<GroupedData<Schema["FindingsOut"]>, ApiError>({
-    queryKey: ["pull-findings", id, status, filters.canonical, pages],
+    queryKey: ["pull-findings", id, board ? "board" : status, filters.canonical, pages],
     queryFn: ({ signal }) => fetchGroupedPages<Schema["FindingsOut"]>(`/pulls/${id}/findings`, findingFilters, pages, signal),
     enabled: ["findings", "resolved", "dismissed"].includes(tab) && !!query.data && !(query.error && [401, 403].includes(query.error.status)),
     staleTime: 0,
     refetchInterval: 5000,
     retry: false,
-    placeholderData: (previous, previousQuery) => previousQuery?.queryKey[1] === id && previousQuery?.queryKey[2] === status ? previous : undefined,
+    placeholderData: (previous, previousQuery) => previousQuery?.queryKey[1] === id && previousQuery?.queryKey[2] === (board ? "board" : status) ? previous : undefined,
   });
   const savedCounts = useRef<{ id: typeof id; counts: Record<string, number> } | null>(null);
   if (findingsQuery.data) savedCounts.current = { id, counts: findingsQuery.data.status_counts };
@@ -477,26 +486,51 @@ export function PullDetail({ admin }: { admin: boolean }) {
     <Tabs value={tab} onValueChange={setTab}>
       <TabsList variant="page" aria-label="Pull request views" className="mb-4">
         <TabsTrigger value="findings" aria-live="polite" aria-atomic="true">Findings <span className="ml-1 text-xs tabular-nums text-muted-foreground">{counts ? count("open") : <span className="sr-only">{findingsQuery.error ? "unavailable" : "loading…"}</span>}</span></TabsTrigger>
-        <TabsTrigger value="resolved">Resolved <span className="ml-1 text-xs tabular-nums text-muted-foreground">{counts ? count("resolved") : "…"}</span></TabsTrigger>
-        <TabsTrigger value="dismissed">Dismissed <span className="ml-1 text-xs tabular-nums text-muted-foreground">{counts ? count("dismissed") : "…"}</span></TabsTrigger>
-        <TabsTrigger value="code">Code</TabsTrigger>
+        {!board && <>
+          <TabsTrigger value="resolved">Resolved <span className="ml-1 text-xs tabular-nums text-muted-foreground">{counts ? count("resolved") : "…"}</span></TabsTrigger>
+          <TabsTrigger value="dismissed">Dismissed <span className="ml-1 text-xs tabular-nums text-muted-foreground">{counts ? count("dismissed") : "…"}</span></TabsTrigger>
+        </>}
         <TabsTrigger value="overview">Overview</TabsTrigger>
+        <TabsTrigger value="code">Changes</TabsTrigger>
         <TabsTrigger value="history">Run history <span className="ml-1 text-xs tabular-nums text-muted-foreground">{run_count}</span></TabsTrigger>
       </TabsList>
       <TabsContent value="overview" className="min-w-0">{tab === "overview" && <PROverview key={`${pr.id}:${pr.base_sha}:${pr.head_sha}`} pr={pr} />}</TabsContent>
       <TabsContent value="code" className="min-w-0">{tab === "code" && <PRCode key={`${pr.id}:${pr.base_sha}:${pr.head_sha}`} prId={pr.id} repositoryId={repository.id} admin={admin} canWrite={can_write} renderFinding={(item) => <FindingPanel key={item.occurrence_id} id={item.finding_id} repositoryId={repository.id} canWrite={can_write} snapshot={item.snapshot} headSha={item.source_sha ?? undefined} runId={item.run_id} />} />}</TabsContent>
       {["findings", "resolved", "dismissed"].map((value) => <TabsContent key={value} value={value} className="min-w-0">
-        <div className="mb-4">
-          <FilterBar query={search} searchResetKey={filters.searchResetKey} ordering={{ value: filters.params.get("ordering"), defaultValue: "-severity", options: findingOrderings, onChange: (value) => filters.change("ordering", [value]) }} searchLabel={resolved ? "Search resolved findings" : dismissed ? "Search dismissed findings" : "Search findings"} searchPlaceholder="Search findings…" searchInputRef={searchInput} onSearch={filters.search}
+        <div className="mb-4 flex flex-wrap items-start gap-3">
+          <div className="min-w-0 flex-1"><FilterBar query={search} searchResetKey={filters.searchResetKey} ordering={{ value: filters.params.get("ordering"), defaultValue: "-severity", options: findingOrderings, onChange: (value) => filters.change("ordering", [value]) }} searchLabel={resolved ? "Search resolved findings" : dismissed ? "Search dismissed findings" : "Search findings"} searchPlaceholder="Search findings…" searchInputRef={searchInput} onSearch={filters.search}
             filters={[
               { key: "severity", label: "Severity", values: severities, choices: findingSeverities.map((value) => ({ value, name: label(value) })) },
               { key: "category", label: "Type", values: categories, choices: findingTypeChoices(findings?.category_counts ?? {}), searchPlaceholder: "Search types…" },
             ]}
-            onChange={filters.change} />
+            onChange={filters.change} /></div>
+          {/* Same segmented surface as the ordering control beside it. */}
+          <div role="group" aria-label="Findings layout" className={cn(controlSurface, "flex h-9 shrink-0 items-center rounded-lg")}>
+            {([["List", false], ["Board", true]] as const).map(([name, value], index) => <Button key={name} variant="ghost" aria-pressed={board === value}
+              className={cn(index ? "rounded-l-none" : "rounded-r-none", controlHover, "text-muted-foreground aria-pressed:bg-foreground/10 aria-pressed:text-foreground")}
+              onClick={() => setBoard(value)}>{name}</Button>)}
+          </div>
         </div>
         {findingsQuery.error && <div className="mb-4 space-y-2"><ErrorNotice error={findingsQuery.error} /><Button variant="outline" size="sm" onClick={() => findingsQuery.refetch()}>Retry findings</Button></div>}
         {findingsQuery.isPending && <Loading />}
-        {findings && (findings.total > 0 ? <section aria-label={resolved ? "Resolved pull request findings" : "Findings"} className="space-y-6" aria-busy={findingsQuery.isPlaceholderData}>
+        {findings && board && <section aria-label="Findings board" className="grid items-start gap-4 lg:grid-cols-3" aria-busy={findingsQuery.isPlaceholderData}>
+          {findings.groups.map(({ group: status, items, page, total: groupTotal }) => {
+            const error = findings.errors[status];
+            return <section key={status} aria-labelledby={`board-${status}`} className="min-w-0">
+              <h2 id={`board-${status}`} className="mb-2 flex items-baseline gap-2 px-1 text-sm font-medium">{label(status)}<span className="text-xs font-normal tabular-nums text-muted-foreground">{groupTotal}</span></h2>
+              <div className={`${listPanel} flex flex-col`}>
+                {items.length ? items.map((item) => <FindingCard key={item.id} evidence={item}
+                  onClick={(event) => { findingTrigger.current = event.currentTarget; setFinding(item.id); }}
+                  state={item.desired_status && <span className="text-xs text-muted-foreground">{item.sync_error ? "Sync needs attention" : "Sync pending"}</span>} />)
+                  : <p className="px-4 py-6 text-center text-xs text-muted-foreground">{count(status) ? "No findings match these filters" : "None"}</p>}
+                <Pagination page={page} pageSize={findings.page_size} total={groupTotal} loading={findingsQuery.isFetching && (findingsQuery.isPlaceholderData || !!error)}
+                  error={error ? new Error(error) : null} onRetry={findingsQuery.refetch} label={`${status} findings`}
+                  onPageChange={(next) => changePage(status, next)} />
+              </div>
+            </section>;
+          })}
+        </section>}
+        {findings && !board && (findings.total > 0 ? <section aria-label={resolved ? "Resolved pull request findings" : "Findings"} className="space-y-6" aria-busy={findingsQuery.isPlaceholderData}>
           {sections.map(({ group: status, items, page, total: groupTotal }) => {
             const error = findings.errors[status];
             return <section key={status} aria-label={`${label(status)} findings`}>
