@@ -3408,7 +3408,7 @@ test("a running review lists found candidates and verified fixes with their GitH
   const candidates = page.getByRole("region", { name: "Candidate assessment", exact: true });
   const card = candidates.locator("[data-slot=finding-card]");
   await expect(card).toContainText("Found while the review runs.");
-  await expect(card).toContainText("Found · awaiting assessment");
+  await expect(card).toContainText("Awaiting assessment");
   await expect(candidates.getByRole("button", { name: /Found while the review runs/ })).toHaveCount(0);
   await page.getByRole("tab", { name: "Resolved 4", exact: true }).click();
   const fixes = page.getByRole("region", { name: "Findings resolved by this run", exact: true });

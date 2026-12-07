@@ -675,7 +675,7 @@ test("a running scan lists found candidates and fixes that wait for the scan to 
   const list = page.getByRole("region", { name: "Security assessments", exact: true });
   const card = list.locator('[data-slot="finding-card"]');
   await expect(card).toContainText("Security candidate found:a1b2:0");
-  await expect(card).toContainText("Found · awaiting assessment");
+  await expect(card).toContainText("Awaiting assessment");
   await expect(list.getByRole("button", { name: /Security candidate found/ })).toHaveCount(0);
   await page.goto("/security/scans/scan?tab=findings");
   await expect(page.getByText("While the scan runs, verified fixes stay here until the scan closes and confirms them.", { exact: false })).toBeVisible();
