@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ExternalLink, LoaderCircle, Pencil, Sparkles } from "lucide-react";
+import { Github, LoaderCircle, Pencil, Sparkles } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { ApiError, type Repository, type Schema } from "../api";
@@ -33,7 +33,7 @@ function OverviewTitleMeta({ repository, children }: { repository: Repository; c
       {children}
       <Button asChild variant="ghost" size="sm" className={headerActionClass}>
         {/* Icon only on narrow screens, so the actions stay on the title row. */}
-        <a href={`https://github.com/${repository.full_name}`} target="_blank" rel="noreferrer" aria-label="View on GitHub"><ExternalLink aria-hidden="true" /><span className="hidden sm:inline">View on GitHub</span></a>
+        <a href={`https://github.com/${repository.full_name}`} target="_blank" rel="noreferrer" aria-label="View on GitHub"><Github aria-hidden="true" /><span className="hidden sm:inline">View</span></a>
       </Button>
     </div>
   </>;
@@ -153,7 +153,7 @@ function GenerateRepositorySummary({ repository }: { repository: Repository }) {
   const actions = <OverviewTitleMeta repository={repository}>
     {savedSummary && recovery && generationAction}
     {savedSummary && <Button asChild variant="ghost" size="sm" className={headerActionClass}>
-      <Link to={`${settings}?tab=context`}><Pencil aria-hidden="true" />Edit summary</Link>
+      <Link to={`${settings}?tab=context`} aria-label="Edit summary"><Pencil aria-hidden="true" />Edit</Link>
     </Button>}
   </OverviewTitleMeta>;
   return (

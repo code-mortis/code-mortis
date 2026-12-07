@@ -13,8 +13,8 @@ export function FindingChatLink(findingChat: FindingChatMetadata) {
   return <Button asChild size="sm" variant="ghost" className="min-h-11 whitespace-normal sm:min-h-8">
     <Link to={findingChatPath(findingChat.repositoryId, findingChat.finding)} state={{
       inbox: getInboxReturn(location.state), repository: getRepositoryReturn(location.state), findingChat,
-    }}>
-      <Sparkles aria-hidden="true" />Ask about this finding
+    }} aria-label="Ask about this finding">
+      <Sparkles aria-hidden="true" />Ask
     </Link>
   </Button>;
 }

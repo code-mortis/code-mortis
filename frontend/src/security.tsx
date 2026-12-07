@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { usePagedList } from "./hooks/use-paged-list";
 import { useActivityRead } from "./hooks/use-activity-read";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ArrowUpRight, ChevronDown, ChevronRight, Circle, CircleCheck, CircleDot, CircleSlash, CircleX, ClipboardCheck, Download, ExternalLink as ExternalLinkIcon, FileCode2, ListPlus, Square, RotateCcw, GitBranch, GitCommitHorizontal, Globe, History, LockKeyhole, MoreHorizontal, Pause, Play, RefreshCw, Settings2, Shield, ShieldCheck, TriangleAlert } from "lucide-react";
+import { ArrowUpRight, ChevronDown, ChevronRight, Circle, CircleCheck, CircleDot, CircleSlash, CircleX, ClipboardCheck, Download, Github, FileCode2, ListPlus, Square, RotateCcw, GitBranch, GitCommitHorizontal, Globe, History, LockKeyhole, MoreHorizontal, Pause, Play, RefreshCw, Settings2, Shield, ShieldCheck, TriangleAlert } from "lucide-react";
 import { api, ApiError, useAction, useApi, type Connection, type Schema } from "./api";
 import { Code } from "./components/code";
 import { CoverageGroup } from "./components/coverage-group";
@@ -336,10 +336,10 @@ export function SecurityRepository({ user }: { user: User }) {
         <h1 className="min-w-0 flex-1 basis-64 text-2xl font-semibold tracking-tight sm:text-3xl">Security</h1>
         <PageActions>
           {user.role === "admin" && <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
-            <Link to={`/repositories/${repo.id}/settings?tab=scan-limits`}><Settings2 aria-hidden="true" />Scan settings</Link>
+            <Link to={`/repositories/${repo.id}/settings?tab=scan-limits`} aria-label="Scan settings"><Settings2 aria-hidden="true" />Settings</Link>
           </Button>}
           <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
-            <a href={`https://github.com/${repo.full_name}`} target="_blank" rel="noreferrer"><ExternalLinkIcon aria-hidden="true" />View on GitHub</a>
+            <a href={`https://github.com/${repo.full_name}`} target="_blank" rel="noreferrer" aria-label="View on GitHub"><Github aria-hidden="true" />View</a>
           </Button>
         </PageActions>
       </div>
@@ -584,7 +584,7 @@ export function SecurityScan({ user }: { user: User }) {
             <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
               <Link to={`/security/repositories/${repo.id}`}><Shield aria-hidden="true" />Repository security</Link>
             </Button>
-            <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="sm" className="pointer-coarse:h-11" disabled={!Object.keys(report).length}><Download aria-hidden="true" />Download report<ChevronDown aria-hidden="true" className="size-3.5" /></Button></DropdownMenuTrigger>
+            <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="sm" className="pointer-coarse:h-11" disabled={!Object.keys(report).length} aria-label="Download report"><Download aria-hidden="true" />Download<ChevronDown aria-hidden="true" className="size-3.5" /></Button></DropdownMenuTrigger>
               <DropdownMenuContent align="end">{(["markdown", "json"] as const).map((format) => <DropdownMenuItem asChild key={format}><a href={`/api/v1/security/scans/${scan.id}/report?format=${format}`} download>Download {format === "json" ? "JSON" : "Markdown"}</a></DropdownMenuItem>)}</DropdownMenuContent>
             </DropdownMenu>
             {canWrite && active(scan.status) && <Button variant="outline" size="sm" className={toolbarAction} disabled={action.isPending} onClick={() => action.mutate({ path: `/security/scans/${scan.id}/cancel` })}>

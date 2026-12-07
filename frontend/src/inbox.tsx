@@ -85,7 +85,7 @@ export function Inbox({ admin }: { admin: boolean }) {
       <span className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
         Pull requests across your repositories.
         <Button asChild variant="ghost" size="sm" className="-my-1 text-foreground pointer-coarse:h-11">
-          <Link to="/repositories"><FolderGit2 aria-hidden="true" />View repositories</Link>
+          <Link to="/repositories" aria-label="View repositories"><FolderGit2 aria-hidden="true" />Repositories</Link>
         </Button>
       </span>
     </PageTitle>
