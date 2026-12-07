@@ -1,7 +1,7 @@
 import { AssessmentStatus as CandidateStatus } from "./components/assessment-status";
-import { useEffect, useRef, useState, type ComponentProps, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { toast } from "sonner";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useWorkspaceNavigation } from "./hooks/use-workspace-navigation";
 import { useRunPages, useRunResource } from "./hooks/use-run-resource";
 import { useActivityRead } from "./hooks/use-activity-read";
@@ -40,7 +40,7 @@ import {
   TriangleAlert,
   Github,
 } from "lucide-react";
-import { cn, controlHover, controlSurface } from "./lib/utils";
+import { FindingsBoard, LayoutToggle, SyncFrame, useFindingsLayout } from "./components/findings-board";
 import {
   ApiError,
   api,
@@ -297,16 +297,6 @@ function findingTypeChoices(counts: Record<string, number>) {
     .map(([value, count]) => ({ value, name: label(value), count }));
 }
 
-const findingsLayoutKey = "findings-layout";
-
-function savedFindingsLayout() {
-  try { return localStorage.getItem(findingsLayoutKey) ?? "list"; } catch { return "list"; }
-}
-
-function saveFindingsLayout(value: "list" | "board") {
-  try { localStorage.setItem(findingsLayoutKey, value); } catch { /* The choice still applies to this page. */ }
-}
-
 export function PullDetail({ admin }: { admin: boolean }) {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -325,7 +315,7 @@ export function PullDetail({ admin }: { admin: boolean }) {
   const defaultTab = !findingLink && params.has("overview_change") ? "overview" : "findings";
   const [urlTab, setTab] = useUrlTab("tab", ["overview", "findings", "resolved", "dismissed", "history", "code", "impact"], defaultTab);
   // The board shows every status in one view, so the Resolved and Dismissed tabs fold into Findings.
-  const board = (params.get("view") ?? savedFindingsLayout()) === "board";
+  const [board, setBoard] = useFindingsLayout();
   const tab = urlTab === "impact" ? "code" : board && ["resolved", "dismissed"].includes(urlTab) ? "findings" : urlTab;
   const resolved = tab === "resolved";
   const dismissed = tab === "dismissed";
@@ -344,13 +334,6 @@ export function PullDetail({ admin }: { admin: boolean }) {
     const next = new URLSearchParams(params);
     next.delete("finding_tab");
     if (value) next.set("finding", value); else next.delete("finding");
-    setParams(next, { state: location.state });
-  }
-  function setBoard(value: boolean) {
-    const next = new URLSearchParams(params);
-    saveFindingsLayout(value ? "board" : "list");
-    if (value) next.set("view", "board"); else next.delete("view");
-    next.delete("tab"); // The toggle only shows on finding tabs; both layouts start on Findings.
     setParams(next, { state: location.state });
   }
   const pages = Object.fromEntries((board ? ["open", "resolved", "dismissed"] : [status]).map((status) => {
@@ -516,18 +499,24 @@ export function PullDetail({ admin }: { admin: boolean }) {
               { key: "category", label: "Type", values: categories, choices: findingTypeChoices(findings?.category_counts ?? {}), searchPlaceholder: "Search types…" },
             ]}
             onChange={filters.change} /></div>
-          {/* Same segmented surface as the ordering control beside it. */}
-          <div role="group" aria-label="Findings layout" className={cn(controlSurface, "flex h-9 shrink-0 items-center rounded-lg")}>
-            {([["List", false], ["Board", true]] as const).map(([name, value], index) => <Button key={name} variant="ghost" aria-pressed={board === value}
-              className={cn(index ? "rounded-l-none" : "rounded-r-none", controlHover, "text-muted-foreground aria-pressed:bg-foreground/10 aria-pressed:text-foreground")}
-              onClick={() => setBoard(value)}>{name}</Button>)}
-          </div>
+          <LayoutToggle board={board} onChange={setBoard} />
         </div>
         {findingsQuery.error && <div className="mb-4 space-y-2"><ErrorNotice error={findingsQuery.error} /><Button variant="outline" size="sm" onClick={() => findingsQuery.refetch()}>Retry findings</Button></div>}
         {findingsQuery.isPending && <Loading />}
-        {findings && board && <FindingsBoard findings={findings} busy={findingsQuery.isPlaceholderData} fetching={findingsQuery.isFetching}
-          canWrite={can_write} count={count} onRetry={findingsQuery.refetch} onPageChange={changePage}
-          onOpen={(item, trigger) => { findingTrigger.current = trigger; setFinding(item.id); }} />}
+        {findings && board && <FindingsBoard
+          columns={findings.groups.map(({ group: status, items, page, total: groupTotal }) => ({
+            status, items, total: groupTotal, empty: count(status) ? "No findings match these filters" : "None",
+            footer: <Pagination page={page} pageSize={findings.page_size} total={groupTotal} loading={findingsQuery.isFetching && (findingsQuery.isPlaceholderData || !!findings.errors[status])}
+              error={findings.errors[status] ? new Error(findings.errors[status]) : null} onRetry={findingsQuery.refetch} label={`${status} findings`}
+              onPageChange={(next) => changePage(status, next)} compact />,
+          }))}
+          status={(item) => item.status} syncTarget={(item) => syncing(item) ? item.desired_status! : null}
+          // A GitHub-backed change waits for confirmation; another move would race it.
+          canDrag={(item) => can_write && !item.desired_status} allowed={boardMoveAllowed}
+          reason={(item, to) => to === "dismissed" ? { title: "Dismiss finding?", label: "Why dismiss this finding?", confirm: "Confirm dismissal", description: item.content.replaceAll(/[*`#]/g, "") } : null}
+          move={(item, status, reason) => api(`/findings/${item.id}`, "PATCH", { status, reason })}
+          renderCard={(item) => <FindingCard evidence={item} showPath={false} onClick={(event) => { findingTrigger.current = event.currentTarget; setFinding(item.id); }}
+            state={<FindingSyncState finding={item} />} />} />}
         {findings && !board && (findings.total > 0 ? <section aria-label={resolved ? "Resolved pull request findings" : "Findings"} className="space-y-6" aria-busy={findingsQuery.isPlaceholderData}>
           {sections.map(({ group: status, items, page, total: groupTotal }) => {
             const error = findings.errors[status];
@@ -569,108 +558,9 @@ function FindingSyncState({ finding }: { finding: Schema["FindingOut"] }) {
   return finding.desired_status && finding.sync_error ? <Badge variant="destructive"><TriangleAlert aria-hidden="true" />Sync needs attention</Badge> : null;
 }
 
-function SyncFrame({ pending, children, className, ...props }: ComponentProps<"div"> & { pending: boolean }) {
-  return <div {...props} aria-busy={pending || undefined} className={cn(pending && "bg-primary/5 motion-safe:animate-pulse", className)}>
-    {children}{pending && <span className="sr-only">Syncing</span>}
-  </div>;
-}
-
 // Same transitions as the finding panel: open findings resolve or dismiss; closed findings only reopen.
 function boardMoveAllowed(from: string, to: string) {
   return from === "open" ? to !== "open" : to === "open";
-}
-
-function FindingsBoard({ findings, busy, fetching, canWrite, count, onRetry, onPageChange, onOpen }: {
-  findings: GroupedData<Schema["FindingsOut"]>; busy: boolean; fetching: boolean; canWrite: boolean;
-  count: (status: string) => number; onRetry: () => void; onPageChange: (status: string, page: number) => void;
-  onOpen: (item: Schema["FindingOut"], trigger: HTMLButtonElement) => void;
-}) {
-  const action = useAction();
-  const cache = useQueryClient();
-  const [moving, setMoving] = useState<{ id: string; status: string } | null>(null);
-  const [dragging, setDragging] = useState<Schema["FindingOut"] | null>(null);
-  const [over, setOver] = useState<string | null>(null);
-  const [dismissing, setDismissing] = useState<Schema["FindingOut"] | null>(null);
-  const [reason, setReason] = useState("");
-  async function move(item: Schema["FindingOut"], status: string, reason = "") {
-    setMoving({ id: item.id, status });
-    try {
-      await action.mutateAsync({ path: `/findings/${item.id}`, method: "PATCH", body: { status, reason } });
-      // Hold the card in its new column until the columns reload, so it does not jump back first.
-      await cache.refetchQueries({ queryKey: ["pull-findings"] }).catch(() => undefined);
-      return true;
-    } catch {
-      return false;
-    } finally {
-      setMoving(null);
-    }
-  }
-  // Cards show where they will end: an in-flight move or a GitHub-pending status sits in its target column.
-  const target = (item: Schema["FindingOut"]) => moving?.id === item.id ? moving.status : syncing(item) ? item.desired_status! : item.status;
-  const all = findings.groups.flatMap((group) => group.items);
-  function closeDismissal() {
-    setDismissing(null);
-    action.reset();
-  }
-  function drop(status: string) {
-    const item = dragging;
-    setDragging(null);
-    setOver(null);
-    if (!item || !boardMoveAllowed(item.status, status)) return;
-    if (status === "dismissed") { action.reset(); setReason(""); setDismissing(item); } else void move(item, status);
-  }
-  return <>
-    {!dismissing && <ErrorNotice error={action.error} />}
-    <section aria-label="Findings board" className="grid items-start gap-4 lg:grid-cols-3" aria-busy={busy || action.isPending}>
-      {findings.groups.map(({ group: status, items: loaded, page, total: saved }) => {
-        const error = findings.errors[status];
-        const items = all.filter((item) => target(item) === status);
-        const total = saved + items.filter((item) => item.status !== status).length - loaded.filter((item) => target(item) !== status).length;
-        const accepts = !!dragging && boardMoveAllowed(dragging.status, status);
-        return <section key={status} aria-labelledby={`board-${status}`} className={cn("min-w-0 rounded-xl transition-opacity", dragging && !accepts && dragging.status !== status && "opacity-50")}
-          onDragOver={(event) => { if (!accepts) return; event.preventDefault(); event.dataTransfer.dropEffect = "move"; setOver(status); }}
-          onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(null); }}
-          onDrop={(event) => { event.preventDefault(); drop(status); }}>
-          <h2 id={`board-${status}`} className="mb-2 flex items-baseline gap-2 px-1 text-sm font-medium">{label(status)}<span className="text-xs font-normal tabular-nums text-muted-foreground">{total}</span></h2>
-          <div className={cn(listPanel, "flex flex-col", accepts && "outline-2 outline-offset-2 outline-dashed outline-primary/40", over === status && "outline-primary")}>
-            {items.length ? items.map((item) => {
-              // A GitHub-backed change waits for confirmation; another move would race it.
-              const draggable = canWrite && !item.desired_status && !action.isPending;
-              return <SyncFrame key={item.id} data-testid="board-card" pending={moving?.id === item.id || syncing(item)} draggable={draggable}
-                className={cn(draggable && "cursor-grab active:cursor-grabbing", dragging?.id === item.id && "opacity-40")}
-                onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", item.id); setDragging(item); }}
-                onDragEnd={() => { setDragging(null); setOver(null); }}>
-                <FindingCard evidence={item} onClick={(event) => onOpen(item, event.currentTarget)}
-                  state={<FindingSyncState finding={item} />} />
-              </SyncFrame>;
-            }) : <p className="px-4 py-6 text-center text-xs text-muted-foreground">{accepts ? "Drop here" : count(status) ? "No findings match these filters" : "None"}</p>}
-            <Pagination page={page} pageSize={findings.page_size} total={saved} loading={fetching && (busy || !!error)}
-              error={error ? new Error(error) : null} onRetry={onRetry} label={`${status} findings`}
-              onPageChange={(next) => onPageChange(status, next)} />
-          </div>
-        </section>;
-      })}
-    </section>
-    <Dialog open={!!dismissing} onOpenChange={(open) => { if (!open && !action.isPending) closeDismissal(); }}>
-      <DialogContent showCloseButton={!action.isPending}>
-        <form className="space-y-4" onSubmit={async (event) => {
-          event.preventDefault();
-          if (dismissing && await move(dismissing, "dismissed", reason)) setDismissing(null);
-        }}>
-          <DialogHeader>
-            <DialogTitle>Dismiss finding?</DialogTitle>
-            <DialogDescription className="line-clamp-2">{dismissing?.content.replaceAll(/[*`#]/g, "")}</DialogDescription>
-          </DialogHeader>
-          <Field label="Why dismiss this finding?">{(id) => <Textarea id={id} autoFocus required maxLength={2000} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="For example, this is intentional and covered by…" />}</Field>
-          <ErrorNotice error={action.error} />
-          <DialogFooter>
-            <Button type="button" variant="outline" disabled={action.isPending} onClick={closeDismissal}>Cancel</Button>
-            <Button disabled={!reason.trim() || action.isPending}>{action.isPending ? "Dismissing…" : "Confirm dismissal"}</Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  </>;
 }
 
 export function ReviewFindingSheet({ id, repositoryId, onClose }: { id: string | null; repositoryId: number; onClose: () => void }) {
@@ -1227,8 +1117,8 @@ function RunWorkspace({ detail, user, error, tick }: { detail: Schema["RunDetail
             {can_write && !pr.ignored && <>
               {run.engine === "mortis" && run.status === "blocked" && (run.owner_id == null || run.owner_id === user.id) && <Button size="sm" className={toolbarAction} disabled={action.isPending} onClick={() => action.mutate({ path: `/runs/${run.id}/retry` })}>
                 <Play aria-hidden="true" className="size-3.5 fill-current" />Resume review</Button>}
-              {(active(run.status) || run.status === "blocked") && <Button size="sm" variant="outline" className={toolbarAction} disabled={action.isPending} onClick={() => action.mutate({ path: `/runs/${run.id}/cancel` })}>
-                <Square aria-hidden="true" className="size-3 fill-current" />Cancel review</Button>}
+              {(active(run.status) || run.status === "blocked") && <Button size="sm" variant="outline" className={toolbarAction} disabled={action.isPending} onClick={() => action.mutate({ path: `/runs/${run.id}/cancel` })} aria-label="Cancel review">
+                <Square aria-hidden="true" className="size-3 fill-current" />Cancel</Button>}
               {["failed", "partially_published"].includes(run.publication) && <Button size="sm" className={toolbarAction} disabled={action.isPending} onClick={() => action.mutate({ path: `/runs/${run.id}/publish` })}>
                 <RotateCcw aria-hidden="true" className="size-3.5" />Retry GitHub publication</Button>}
             </>}
@@ -1270,12 +1160,10 @@ function RunWorkspace({ detail, user, error, tick }: { detail: Schema["RunDetail
         <TabsTrigger value="activity">Activity <span className="text-xs font-normal tabular-nums text-muted-foreground">{activityEvents.length}</span></TabsTrigger>
       </TabsList>
       <TabsContent value="findings" className="min-w-0">
-        <p className="mb-4 text-xs leading-relaxed text-muted-foreground">Findings recorded in this run, with their saved evidence. Later status changes do not change this list.</p>
         {!assessment && !active(run.status) && <p className="mb-4 text-xs text-muted-foreground">This run predates candidate assessment. Its findings have not been assessed by this policy.</p>}
         <RunFindings runId={run.id} state="open" running={active(run.status)} revision={findings_revision} tick={tick} searchInput={searchInput} onOpen={(item, trigger) => { findingTrigger.current = trigger; setFindingSeed({ item, tab }); showSheet("finding", item.finding_id); }} />
       </TabsContent>
       <TabsContent value="resolved" className="min-w-0">
-        <p className="mb-4 text-xs leading-relaxed text-muted-foreground">Findings this run verified as fixed. Each one shows whether GitHub resolution is done, in progress, waiting for the review to end, or did not happen. Later status changes do not change this list.</p>
         <RunFindings runId={run.id} state="resolved" running={active(run.status)} revision={findings_revision} tick={tick} searchInput={searchInput} onOpen={(item, trigger) => { findingTrigger.current = trigger; setFindingSeed({ item, tab }); showSheet("finding", item.finding_id); }} />
       </TabsContent>
       <TabsContent value="coverage" className="min-w-0">
@@ -1286,7 +1174,6 @@ function RunWorkspace({ detail, user, error, tick }: { detail: Schema["RunDetail
       </TabsContent>
       <TabsContent value="assessment" className="min-w-0">
         <section aria-label="Candidate assessment">
-          <p className="text-xs leading-relaxed text-muted-foreground">Proposed findings are checked against evidence and earlier reviews before becoming new comments.</p>
           {assessment ? <>
             <dl className="mt-3 flex flex-wrap gap-x-6 gap-y-2">{[
               ["validated findings", assessment.new_findings],
