@@ -1,4 +1,4 @@
-import { useState, type ComponentProps, type ReactNode } from "react";
+import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Kanban, List } from "lucide-react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -66,9 +66,17 @@ export function FindingsBoard<T extends { id: string }>({ columns, status, syncT
   const [error, setError] = useState<unknown>(null);
   const [dragging, setDragging] = useState<T | null>(null);
   const [over, setOver] = useState<string | null>(null);
-  const [asking, setAsking] = useState<{ item: T; to: string; prompt: BoardReason } | null>(null);
+  const [asking, setAsking] = useState<{ id: string; to: string; prompt: BoardReason } | null>(null);
   const [text, setText] = useState("");
+  // State updates land after the next render, so a ref stops a quick double submit from saving twice.
+  const saving = useRef(false);
+  const all = columns.flatMap((column) => column.items);
+  // Moves use the latest loaded row, so a refetch while dragging or in the dialog is not overwritten.
+  const current = (id: string) => all.find((item) => item.id === id);
+  const movable = (item: T | undefined, to: string): item is T => !!item && canDrag(item) && allowed(status(item), to);
   async function save(item: T, to: string, reason = "") {
+    if (saving.current) return false;
+    saving.current = true;
     setError(null);
     setMoving({ id: item.id, status: to });
     try {
@@ -80,17 +88,24 @@ export function FindingsBoard<T extends { id: string }>({ columns, status, syncT
       setError(failure);
       return false;
     } finally {
+      saving.current = false;
       setMoving(null);
     }
   }
   function drop(to: string) {
-    const item = dragging;
+    const item = dragging ? current(dragging.id) : undefined;
     setDragging(null);
     setOver(null);
     // Draggable already blocks these; recheck at drop so a stale drag cannot race a pending move.
-    if (!item || moving || asking || !canDrag(item) || !allowed(status(item), to)) return;
+    if (moving || asking || !movable(item, to)) return;
     const prompt = reason(item, to);
-    if (prompt) { setError(null); setText(""); setAsking({ item, to, prompt }); } else void save(item, to);
+    if (prompt) { setError(null); setText(""); setAsking({ id: item.id, to, prompt }); } else void save(item, to);
+  }
+  async function confirm() {
+    if (!asking) return;
+    const item = current(asking.id);
+    if (!movable(item, asking.to)) { setError(new Error("This finding changed. Close this dialog and try again.")); return; }
+    if (await save(item, asking.to, text.trim())) setAsking(null);
   }
   function closeAsking() {
     setAsking(null);
@@ -98,7 +113,6 @@ export function FindingsBoard<T extends { id: string }>({ columns, status, syncT
   }
   // Cards show where they will end: an in-flight move or a pending sync sits in its target column.
   const target = (item: T) => moving?.id === item.id ? moving.status : syncTarget?.(item) ?? status(item);
-  const all = columns.flatMap((column) => column.items);
   return <>
     {!asking && <ErrorNotice error={error as Error | null} />}
     <section aria-label="Findings board" className={cn("grid items-start gap-4", columns.length > 3 ? "lg:grid-cols-2 xl:grid-cols-4" : "lg:grid-cols-3")} aria-busy={!!moving}>
@@ -128,10 +142,7 @@ export function FindingsBoard<T extends { id: string }>({ columns, status, syncT
     </section>
     <Dialog open={!!asking} onOpenChange={(open) => { if (!open && !moving) closeAsking(); }}>
       <DialogContent showCloseButton={!moving}>
-        <form className="space-y-4" onSubmit={async (event) => {
-          event.preventDefault();
-          if (asking && await save(asking.item, asking.to, text.trim())) setAsking(null);
-        }}>
+        <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void confirm(); }}>
           <DialogHeader>
             <DialogTitle>{asking?.prompt.title}</DialogTitle>
             {asking?.prompt.description && <DialogDescription className="line-clamp-2">{asking.prompt.description}</DialogDescription>}

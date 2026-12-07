@@ -43,7 +43,7 @@ async function mockSecurity(page: Page, options: { write?: boolean; openTotal?: 
     }
     await route.fulfill({ json: data });
   });
-  return { patches, controls };
+  return { patches, controls, findings };
 }
 
 const column = (page: Page, name: string) => page.getByRole("region", { name: "Findings board" }).getByRole("region", { name: new RegExp(`^${name}`) });
@@ -127,4 +127,34 @@ test("security findings board resets every column page when filters change", asy
   await page.getByRole("textbox", { name: "Search findings" }).press("Enter");
   await expect(page).toHaveURL(/search=Finding/);
   await expect(page).not.toHaveURL(/accepted_risk_page/);
+});
+
+test("security findings board saves once on a double submit and rechecks a row that changed in the dialog", async ({ page }) => {
+  await page.clock.install();
+  const { patches, controls, findings } = await mockSecurity(page);
+  await page.goto("/security/repositories/22?view=board");
+  const dialog = page.getByRole("dialog", { name: "Mark as false positive?" });
+
+  await card(page, "a").dragTo(column(page, "False positive"));
+  await dialog.getByRole("textbox", { name: "Reason" }).fill("Input is validated upstream.");
+  let release = () => {};
+  controls.hold = new Promise((resolve) => { release = resolve; });
+  await dialog.getByRole("button", { name: "Mark false positive" }).dblclick();
+  release();
+  controls.hold = null;
+  await expect(dialog).toHaveCount(0);
+  expect(patches).toHaveLength(1);
+
+  // Another user resolves the finding while the dialog is open; the refetched row blocks the move.
+  await card(page, "b").dragTo(column(page, "Open"));
+  const reopen = page.getByRole("dialog", { name: "Reopen finding?" });
+  await reopen.getByRole("textbox", { name: "Reason" }).fill("The control was removed.");
+  Object.assign(findings.find((item) => item.id === "b")!, { state: "resolved", version: 2 });
+  await page.clock.fastForward(20_000);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.locator("#board-resolved + div")).toContainText("Finding b");
+  await reopen.getByRole("button", { name: "Reopen finding" }).click();
+  await expect(reopen).toContainText("This finding changed. Close this dialog and try again.");
+  expect(patches).toHaveLength(1);
 });
