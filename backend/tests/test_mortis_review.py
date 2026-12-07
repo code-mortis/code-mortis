@@ -1058,3 +1058,55 @@ def test_graph_context_reaches_the_actual_shared_provider_payload(scenario, opti
     assert all(source["text"] == graph["text"] for source in supporting)
     assert {unit["path"] for unit in payload["assigned_units"]} == {"app.py", "guide.md"}
     assert all(unit["source"] and unit["diff"] for unit in payload["assigned_units"])
+
+
+def test_second_pass_persists_its_own_task_shares_the_budget_and_replays(scenario):
+    settings(scenario, second_pass="candidates", incremental_reviews=True)
+    with transaction() as db:
+        run = db.get(ReviewRun, "mortis-run")
+        run.config = {**run.config, "planner_version": planning.VERSION}
+    first = review(scenario)
+    status, report, comments = first
+    # app.py and guide.md are separate batches; only app.py nominated a candidate.
+    assert status == "completed" and len(scenario["wire"]) == 3
+    second_requests = [body for body in scenario["wire"]
+                       if any('"discovery_pass": 2' in (message["content"] or "") for message in body["messages"])]
+    assert len(second_requests) == 1
+    assert report["second_pass"]["selection"] == "candidates"
+    assert [unit["path"] for unit in report["second_pass"]["units"]] == ["app.py"]
+    # The fixture provider repeats the first allegation, which the merge drops.
+    assert report["second_pass"]["added_candidates"] == 0 and len(comments) == 1
+    assert report["summary"]["total_tokens"] == 36 and "comparison" not in report
+    with transaction() as db:
+        plan = db.scalar(select(AnalysisPlan))
+        assert plan.snapshot["settings"]["second_pass"] == "candidates"
+        assert not plan.snapshot["settings"].get("comparison")
+        second = [task for task in db.scalars(select(AnalysisTask)) if task.key.endswith(analysis.SECOND_PASS_SUFFIX)]
+        assert len(second) == 1 and second[0].status == "completed" and second[0].dependencies == []
+        assert db.get(AnalysisBudget, (plan.id, "analysis")).charged_tokens == 36
+    assert review(scenario) == first and len(scenario["wire"]) == 3
+
+
+def test_second_pass_output_limit_recovery_never_replaces_first_pass_coverage(scenario, monkeypatch):
+    settings(scenario, second_pass="all")
+    original = scenario["handler"]
+
+    def handler(request):
+        valid = original(request)
+        # The first pass completes; the second pass and both of its split units reach the output limit.
+        if len(scenario["wire"]) >= 2:
+            return httpx.Response(200, json=wire_result("openai", stop="length"))
+        return valid
+
+    monkeypatch.setattr(llm, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False))
+    first = review(scenario)
+    status, report, comments = first
+    assert len(scenario["wire"]) == 4 and status == "partial"
+    assert len(report["manifest"]["coverage"]["completed"]) == 2 and not report["manifest"]["coverage"]["failed"]
+    assert len(comments) == 1 and comments[0]["path"] == "app.py"
+    assert {unit["error"] for unit in report["second_pass"]["units"]} == {"output_limit"}
+    with transaction() as db:
+        children = [task for task in db.scalars(select(AnalysisTask))
+                    if task.key.endswith(":unit:" + task.key.rsplit(":unit:", 1)[-1]) and ":discovery:2:unit:" in task.key]
+        assert len(children) == 2
+    assert review(scenario) == first and len(scenario["wire"]) == 4

@@ -134,6 +134,14 @@ export const reviewSensitivities = [
   { value: "broad", label: "Broad", description: "Also minor bugs and rare cases." },
 ] as const;
 
+export const secondPassOptions = [
+  { value: "off", label: "Off" },
+  { value: "candidates", label: "Files with first-pass findings" },
+  { value: "all", label: "All reviewed files" },
+] as const;
+export type SecondPass = (typeof secondPassOptions)[number]["value"];
+export const secondPassHint = "Runs a second discovery pass that looks for issues the first pass missed. It uses the same token budget, uses more tokens, and turns off incremental reviews.";
+
 export function ExecutionLimitField({ id, label, hint, min, max, value, fallback, unsetLabel = "Unlimited", onChange, onInvalidDraft }: {
   id: string;
   label: string;
@@ -523,6 +531,13 @@ export function RepositorySettings({ repository: repo }: { repository: Repositor
                         placeholder="Choose review effort"
                       />
                     )}
+                  </Field>
+                </div>
+                <div className="p-5">
+                  <Field label="Second pass" hint={secondPassHint}>
+                    {(fieldId) => <SearchSelect id={fieldId} required value={settings.second_pass ?? "off"}
+                      onChange={(value) => change("second_pass", value as SecondPass)}
+                      options={[...secondPassOptions]} placeholder="Choose second pass" />}
                   </Field>
                 </div>
                 <div className="flex items-start justify-between gap-4 p-5">

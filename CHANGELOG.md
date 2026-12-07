@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The App bundles [Mortis Engine 0.1.16](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.16).
+- New **Second pass** review setting, for each repository and in the organization review defaults. The organization value is copied to new repositories and to existing repositories when an administrator applies the template. `Files with first-pass findings` revisits only review units where the first pass nominated a candidate. `All reviewed files` revisits every unit that the first pass completed. The pass asks for additional defects only, drops exact repeats, and sends new candidates to the normal assessment. It uses the same analysis token budget and deadline, so it uses more tokens. When it is on, incremental reviews analyze the full diff. If the second pass fails, the first-pass findings and coverage stay and the review is partial. The default is `Off`.
+- New reviews include test files as review targets, for example `test_*.py`, `*.test.ts` and files under `__tests__/`. A pull request that changes tests therefore uses more tokens. Fixtures, snapshots, `testdata` and generated files stay excluded. To exclude tests again, add their globs to the repository or organization exclusions, for example `tests/**, **/test_*.py, **/*.test.ts`. Runs started before the upgrade keep their saved scope.
+
 ## 0.1.9
 
 - Fixes **Repository chat** on Claude connections after v0.1.8. Some answers failed with "The provider returned a malformed response." because Claude wrote prose before the JSON answer. The App bundles [Mortis Engine 0.1.15](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.15), which asks for only the JSON answer and, if prose still comes first, takes the JSON object at the end of the answer. Every answer is still checked against the full schema.

@@ -33,7 +33,7 @@ from code_mortis.models import (
     SecurityOccurrence,
     SecurityScan,
 )
-from code_mortis.reviews import background, inbox, rules, rules_preview
+from code_mortis.reviews import background, inbox, planning, rules, rules_preview
 from code_mortis.reviews.context import execution_credentials
 from code_mortis.reviews.service import enqueue
 from code_mortis.schemas.analytics import (
@@ -294,7 +294,8 @@ def preview_review_rules(repository_id: int, body: ReviewRulesPreviewInput, db: 
     credentials = execution_credentials(db, repo.id, secret, token)
     records, sources = rules.effective(db, repo.id, repository_draft=body.rules)
     # Preview the same organization-merged exclusions that real runs apply.
-    options = {**file_policy.effective_settings(repo), "review_rules": [rule.for_execution() for rule in records]}
+    options = {**file_policy.effective_settings(repo), "review_rules": [rule.for_execution() for rule in records],
+               "_test_target_policy": planning.TEST_TARGET_POLICY}
     ceiling = shared.options.get("prompt_token_ceiling") if shared else None
     try:
         return rules_preview.preview(repo.full_name, remote.get("default_branch"), token, body.path, options, credentials,

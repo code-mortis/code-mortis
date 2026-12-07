@@ -158,6 +158,7 @@ def create_run(
     options = RepoSettings.for_execution(repo.settings)
     # Organization exclusions and background join the repository values after per-source validation.
     options.update(execution_context(repo))
+    options["_test_target_policy"] = planning.TEST_TARGET_POLICY
     if original_rules_from is not None:
         original_rule_settings = original_rules_from.config["settings"]
         options["rules"] = original_rule_settings.get("rules")
@@ -202,7 +203,9 @@ def create_run(
         run_options = {key: value for key, value in run.config.items() if key != "head_ref"}
         config_matches = {**run_options, "planner_version": config["planner_version"],
                           "assessment_contract": config["assessment_contract"],
-                          "settings": {"incremental_reviews": False, **run.config.get("settings", {})},
+                          # A run without the test target marker has a narrower scope; it is not reused.
+                          "settings": {"incremental_reviews": False, "second_pass": "off",
+                                       **run.config.get("settings", {})},
                           "budget_schedule": config["budget_schedule"]} == config
         if run.head_sha == pr.head_sha and run.base_sha == pr.base_sha and config_matches:
             if request_key:

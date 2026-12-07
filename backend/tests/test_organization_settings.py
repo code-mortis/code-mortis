@@ -12,7 +12,7 @@ SETTINGS = "/api/v1/organizations/team/settings"
 TEMPLATE = {
     "connection_id": "connection",
     "review": {"model": " gpt-template ", "automatic": False, "include_bot_prs": True, "auto_resolve": False,
-               "effort": "high", "review_sensitivity": "broad", "language": "Spanish"},
+               "effort": "high", "review_sensitivity": "broad", "second_pass": "candidates", "language": "Spanish"},
     "scan": {"effort": "low", "concurrency": 2, "exclusions": "fixtures/**"},
     "chat": {"enabled": False},
 }
@@ -34,7 +34,7 @@ def test_settings_default_to_new_repository_values_and_save_with_a_concurrency_f
     assert initial.json() == {
         "account": "team", "connection_id": None, "updated_at": None,
         "review": {"model": "", "automatic": True, "include_bot_prs": False, "auto_resolve": False,
-                   "effort": "medium", "review_sensitivity": "balanced", "language": "English"},
+                   "effort": "medium", "review_sensitivity": "balanced", "second_pass": "off", "language": "English"},
         "scan": {"effort": "high", "concurrency": 4, "exclusions": ""},
         "chat": {"enabled": True},
         "context": {"exclusions": "", "background": ""},
@@ -117,6 +117,7 @@ def test_apply_previews_and_overwrites_existing_repositories_with_write_access(o
     with transaction() as db:
         repo = db.get(Repository, 22)
         assert repo.enabled and repo.settings["effort"] == "high" and repo.settings["model"] == "gpt-template"
+        assert repo.settings["second_pass"] == "candidates"
         assert repo.settings["timeout_seconds"] == 900  # Fields outside the template keep their values.
         assert repo.scan_settings["exclusions"] == "fixtures/**" and repo.chat_settings["enabled"] is False
         assert db.get(Repository, 23).settings == {} and db.get(Repository, 24).settings == {}

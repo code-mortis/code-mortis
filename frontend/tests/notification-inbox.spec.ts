@@ -95,7 +95,11 @@ test("notification inbox keeps recent read updates, opens and dismisses by keybo
   await expect(inbox.getByRole("tab", { name: "In progress 1" })).toBeFocused();
   const panel = inbox.getByRole("tabpanel", { name: "In progress 1" });
   const row = panel.getByRole("link");
-  expect(await row.boundingBox()).toEqual(await panel.boundingBox());
+  // The dialog scales in, so compare the row with its panel in one frame instead of two separate reads.
+  expect(await row.evaluate((element) => {
+    const own = element.getBoundingClientRect(), panel = element.closest("[role=tabpanel]")!.getBoundingClientRect();
+    return [own.x - panel.x, own.y - panel.y, own.width - panel.width, own.height - panel.height].every((value) => Math.abs(value) < 0.5);
+  })).toBe(true);
   if (info.project.name === "desktop") {
     await row.hover({ position: { x: 1, y: 1 } });
     await expect(row).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");

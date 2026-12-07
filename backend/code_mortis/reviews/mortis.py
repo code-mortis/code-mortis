@@ -162,7 +162,9 @@ def review(full_name, number, base_sha, head_sha, connection, credentials, optio
                               "workflow_contract": "mortis-workflow/v1"}
         if frozen_plan is not None:
             selection.comparison = frozen_plan["settings"].get("comparison", {})
-        elif immutable_options.get("incremental_reviews") and not graph_options and planner_version == planning.VERSION:
+        elif (immutable_options.get("incremental_reviews") and not graph_options and planner_version == planning.VERSION
+              and immutable_options.get("second_pass", "off") == "off"):
+            # Like the Engine, a second pass needs the full diff as context.
             signature = comparison.signature(selection, execution_settings, versions, connection, secret,
                                              credentials.get("redaction_rules", ()))
             selection.comparison = comparison.select_baseline(run_id, signature, selection, path, env, cancelled)
@@ -305,12 +307,23 @@ def review(full_name, number, base_sha, head_sha, connection, credentials, optio
                 analysis.split_task(db, job_id, job_attempt, parent.id, specifications)
             requests.update({batch.key: batch.request for batch in batches})
 
+        def register_second_pass(batches):
+            authorize()
+            accepted = []
+            with transaction() as db:
+                for batch in batches:
+                    if analysis.second_pass_task(db, job_id, job_attempt, plan_id, batch.spec):
+                        accepted.append(batch)
+            requests.update({batch.key: batch.request for batch in accepted})
+            return accepted
+
         result = engine.review(path, env, selection, prepared, job_id=job_id, job_attempt=job_attempt,
             credentials=credentials, authorize=authorize, register_task=register_task, load_task=load_task,
             stopped=cancelled, progress=progress, check_admission=check_admission,
             limit_source_tools=source_tool_policy is not None,
             register_recovery=register_recovery if recovery_policy else None, recovery_policy=recovery_policy,
-            rolling_budget=budget_schedule == analysis.ROLLING_BUDGET and immutable_options.get("token_budget") is not None)
+            rolling_budget=budget_schedule == analysis.ROLLING_BUDGET and immutable_options.get("token_budget") is not None,
+            second_pass=immutable_options.get("second_pass", "off"), register_second_pass=register_second_pass)
         authorize(check_deadline=False)
         if after_review:
             after_review(result, path, env, fetch_env)

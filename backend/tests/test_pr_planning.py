@@ -306,3 +306,27 @@ def test_supporting_rename_policy_uses_merge_base_when_trusted_base_advances(rep
     assert any(item["path"] == "allowed.py" and item["reason"] == "excluded" for item in result.exclusions)
     assert not planning.allowed_context(repo, env, base, head, ["allowed.py"], policy,
                                         lambda: False, rules=result.rules)
+
+
+@pytest.mark.parametrize("path", ["tests/test_orders.py", "src/orders_test.go", "web/cart.test.ts",
+                                  "web/__tests__/cart.ts", "src/test/java/OrderTest.java"])
+def test_new_runs_review_tests_and_saved_runs_keep_default_test_omissions(path):
+    rules = {"layers": [{"rules": [], "include": [], "exclude": []}]}
+    current = {"_test_target_policy": planning.TEST_TARGET_POLICY}
+    assert planning.allowed_path(path, current, rules)
+    assert not planning.allowed_path(path, {}, rules)
+    assert not planning.allowed_path(path, {**current, "exclusions": "tests/**, **/*_test.go, **/*.test.ts, "
+                                            "**/__tests__/**, **/src/test/**"}, rules)
+
+
+@pytest.mark.parametrize("path", ["web/__snapshots__/cart.ts", "pkg/testdata/case.go", "tests/fixtures/data.py",
+                                  "web/cart.snap", "api/types.generated.ts", "proto/order.pb.go"])
+def test_fixtures_snapshots_and_generated_files_stay_excluded_with_test_review(path):
+    rules = {"layers": [{"rules": [], "include": [], "exclude": []}]}
+    assert not planning.allowed_path(path, {"_test_target_policy": planning.TEST_TARGET_POLICY}, rules)
+
+
+def test_unknown_test_target_policy_is_rejected():
+    with pytest.raises(ValueError, match="test target policy"):
+        planning.allowed_path("src/a.py", {"_test_target_policy": "review-tests/v9"},
+                              {"layers": [{"rules": [], "include": [], "exclude": []}]})
