@@ -11,7 +11,7 @@ type Finding = { id: string; status: string; content: string; path: string; star
 const finding = (id: string, status: string, extra: Partial<Finding> = {}): Finding => ({ id, status, content: `Finding ${id}`, path: "src/app.ts",
   start_line: 3, end_line: 3, severity: "high", category: "bug", desired_status: null, sync_error: null, ...extra });
 
-async function mockBoard(page: Page, options: { write?: boolean; findings?: Finding[] } = {}) {
+async function mockBoard(page: Page, options: { write?: boolean; findings?: Finding[]; resolvedTotal?: number } = {}) {
   const statuses: (string | null)[] = [];
   const patches: { id: string; body: { status: string; reason: string } }[] = [];
   const controls: { failPatch: boolean; hold: Promise<void> | null } = { failPatch: false, hold: null };
@@ -33,7 +33,9 @@ async function mockBoard(page: Page, options: { write?: boolean; findings?: Find
       data = {
         groups: ["open", "resolved", "dismissed"].filter((group) => !status || group === status).map((group) => {
           const items = findings.filter((item) => item.status === group);
-          return { group, items, total: items.length, page: 1, has_more: false };
+          const total = group === "resolved" && options.resolvedTotal ? options.resolvedTotal : items.length;
+          const pageNumber = url.searchParams.get("group") === group ? Number(url.searchParams.get("page") ?? 1) : 1;
+          return { group, items, total, page: pageNumber, has_more: pageNumber * 10 < total };
         }),
         total: findings.length, registered_total: findings.length, status_counts: counts(), category_counts: { bug: findings.length }, page_size: 10,
       };
@@ -164,4 +166,14 @@ test("PR findings board blocks drags for read-only users and pending GitHub sync
   await card(page, "a").dragTo(column(page, "Resolved"));
   await expect(column(page, "Open")).toContainText("Finding a");
   expect(patches).toHaveLength(0);
+});
+
+test("PR findings board resets every column page when filters change", async ({ page }) => {
+  await mockBoard(page, { resolvedTotal: 25 });
+  await page.goto("/pulls/pr?view=board&resolved_page=2");
+  await expect(column(page, "Resolved").getByRole("navigation").getByRole("status")).toHaveText("Page 2 /  of 3");
+  await page.getByRole("textbox", { name: "Search findings" }).fill("Finding");
+  await page.getByRole("textbox", { name: "Search findings" }).press("Enter");
+  await expect(page).toHaveURL(/q=Finding/);
+  await expect(page).not.toHaveURL(/resolved_page/);
 });

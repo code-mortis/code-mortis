@@ -322,6 +322,7 @@ export function PullDetail({ admin }: { admin: boolean }) {
   const filters = useReviewFilters(resolved ? "resolved" : dismissed ? "dismissed" : "pull", {
     enabled: tab !== "overview",
     legacyTab: tab === "findings" && findingLink ? "findings" : undefined,
+    allPages: board,
   });
   const status = resolved ? "resolved" : dismissed ? "dismissed" : "open";
   const severities = filters.params.getAll("severity");
