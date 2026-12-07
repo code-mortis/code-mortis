@@ -58,6 +58,8 @@ test("security findings board folds the state tabs and keeps Resolved locked", a
   const board = page.getByRole("region", { name: "Findings board" });
   await expect(board.getByRole("heading")).toHaveText(["Open25", "Accepted risk1", "False positive0", "Resolved1"]);
   await expect(card(page, "c")).toHaveAttribute("draggable", "false");
+  // The screen reader count covers every column, not only Open.
+  await expect(page.getByRole("status").filter({ hasText: /findings$/ })).toHaveText("27 of 3 findings");
   // Board cards leave out the file path, and column pagination is compact.
   await expect(card(page, "a")).not.toContainText("src/orders.ts");
   const pages = column(page, "Open").getByRole("navigation", { name: "open findings pagination" });
@@ -71,9 +73,10 @@ test("security findings board folds the state tabs and keeps Resolved locked", a
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(patches).toHaveLength(0);
 
-  // The choice is shared with the PR board and kept for later visits.
+  // The choice is kept for later security visits and does not change the PR pages.
   await page.goto("/security/repositories/22");
   await expect(board).toBeVisible();
+  expect(await page.evaluate(() => [localStorage.getItem("findings-layout:security"), localStorage.getItem("findings-layout:pulls")])).toEqual(["board", null]);
 });
 
 test("security findings board asks for a reason, sends the version, and rolls back on conflict", async ({ page }) => {

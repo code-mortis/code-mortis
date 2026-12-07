@@ -64,6 +64,9 @@ test("PR findings board shows every status as a column and folds the status tabs
   await expect(tabs.getByRole("tab", { name: /^Resolved/ })).toHaveAttribute("aria-selected", "true");
   const layout = page.getByRole("group", { name: "Findings layout" });
   await expect(layout.getByRole("button", { name: "List" })).toHaveAttribute("aria-pressed", "true");
+  // Clicking the active layout keeps the current tab.
+  await layout.getByRole("button", { name: "List" }).click();
+  await expect(tabs.getByRole("tab", { name: /^Resolved/ })).toHaveAttribute("aria-selected", "true");
 
   await layout.getByRole("button", { name: "Board" }).click();
   await expect(page).toHaveURL(/view=board/);
@@ -92,6 +95,7 @@ test("PR findings board shows every status as a column and folds the status tabs
   await page.goto("/pulls/pr");
   await expect(page.getByRole("region", { name: "Findings board" })).toBeVisible();
   await expect(layout.getByRole("button", { name: "Board" })).toHaveAttribute("aria-pressed", "true");
+  expect(await page.evaluate(() => [localStorage.getItem("findings-layout:pulls"), localStorage.getItem("findings-layout:security")])).toEqual(["board", null]);
 });
 
 test("PR findings board moves cards with the finding panel's transitions", async ({ page }) => {

@@ -315,7 +315,7 @@ export function PullDetail({ admin }: { admin: boolean }) {
   const defaultTab = !findingLink && params.has("overview_change") ? "overview" : "findings";
   const [urlTab, setTab] = useUrlTab("tab", ["overview", "findings", "resolved", "dismissed", "history", "code", "impact"], defaultTab);
   // The board shows every status in one view, so the Resolved and Dismissed tabs fold into Findings.
-  const [board, setBoard] = useFindingsLayout();
+  const [board, setBoard] = useFindingsLayout("pulls");
   const tab = urlTab === "impact" ? "code" : board && ["resolved", "dismissed"].includes(urlTab) ? "findings" : urlTab;
   const resolved = tab === "resolved";
   const dismissed = tab === "dismissed";

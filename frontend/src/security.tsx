@@ -320,7 +320,7 @@ export function SecurityRepository({ user }: { user: User }) {
   useLegacyFindingTabs();
   const [urlTab, setTab] = useUrlTab("tab", [...findingTabValues, "history"], "findings");
   // The board shows every state, so the other state tabs fold into Findings.
-  const [board, setBoard] = useFindingsLayout();
+  const [board, setBoard] = useFindingsLayout("security");
   const tab = board && urlTab !== "history" ? "findings" : urlTab;
   const [scanning, setScanning] = useState(false);
   const [creatingIssues, setCreatingIssues] = useState(false);
@@ -503,7 +503,7 @@ function Findings({ repositoryId, scanId, state, layout }: {
         ...(scanId ? [{ key: "outcome", label: "Result", values: filters.getAll("outcome"), choices: Object.entries(scanFindingResults).map(([value, name]) => ({ value, name, count: counts?.result_counts?.[value] ?? 0 })) }] : []),
         { key: "severity", label: "Severity", values: filters.getAll("severity"), choices: ["critical", "high", "medium", "low", "unknown"].map((value) => ({ value, name: label(value), count: counts?.severity_counts?.[value] ?? 0 })) },
         { key: "kind", label: "Type", values: filters.getAll("kind"), choices: ["code", "dependency", "secret", "infrastructure"].map((value) => ({ value, name: label(value), count: counts?.kind_counts?.[value] ?? 0 })) },
-      ]}><span role="status" className="sr-only">{total} of {registeredTotal} findings</span></FilterBar></div>
+      ]}><span role="status" className="sr-only">{total} of {board ? registered : registeredTotal} findings</span></FilterBar></div>
       {layout && <LayoutToggle board={board} onChange={layout.setBoard} />}
     </div>
     {query.error && <div className="mb-4 space-y-2"><ErrorNotice error={query.error} />{!denied && <Button variant="outline" size="sm" onClick={() => query.refetch()}>Retry findings</Button>}</div>}

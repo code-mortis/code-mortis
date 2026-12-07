@@ -10,18 +10,18 @@ import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Textarea } from "./ui/textarea";
 
-const layoutKey = "findings-layout";
-
-function savedLayout() {
-  try { return localStorage.getItem(layoutKey) ?? "list"; } catch { return "list"; }
+function savedLayout(key: string) {
+  try { return localStorage.getItem(key) ?? "list"; } catch { return "list"; }
 }
 
-// The board replaces the status tabs, so switching layouts returns to the Findings tab.
-export function useFindingsLayout() {
+// Each area keeps its own choice. The board replaces the status tabs, so switching layouts returns to the Findings tab.
+export function useFindingsLayout(area: "pulls" | "security") {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
-  const board = (params.get("view") ?? savedLayout()) === "board";
+  const layoutKey = `findings-layout:${area}`;
+  const board = (params.get("view") ?? savedLayout(layoutKey)) === "board";
   function setBoard(value: boolean) {
+    if (value === board) return;
     try { localStorage.setItem(layoutKey, value ? "board" : "list"); } catch { /* The choice still applies to this page. */ }
     const next = new URLSearchParams(params);
     if (value) next.set("view", "board"); else next.delete("view");
