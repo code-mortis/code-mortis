@@ -1748,6 +1748,9 @@ test("repository configuration keeps drafts and stays on the selected section af
   const effort = page.getByRole("combobox", { name: "Review effort", exact: true });
   await expect(effort).toHaveValue("medium");
   await chooseOption(page, effort, "high");
+  const secondPass = page.getByRole("combobox", { name: "Second pass", exact: true });
+  await expect(secondPass).toHaveValue("Off");
+  await chooseOption(page, secondPass, "Files with first-pass findings");
   await page.getByRole("switch", { name: "Automatically review new commits", exact: true }).uncheck();
   await repositorySection(page, "Project context");
   await page.getByRole("textbox", { name: "Project context", exact: true }).fill("Keep this draft while changing sections.");
@@ -1768,7 +1771,7 @@ test("repository configuration keeps drafts and stays on the selected section af
   await noOverflow(page);
   await page.screenshot({ path: `../.impeccable/review/repository-save-toast-${info.project.name}.png` });
   expect(requests.find((request) => request.path === "/repositories/22")?.body).toMatchObject({
-    settings: { automatic: false, effort: "high", background: "Keep this draft while changing sections.", max_files: 75 },
+    settings: { automatic: false, effort: "high", second_pass: "candidates", background: "Keep this draft while changing sections.", max_files: 75 },
   });
 });
 
@@ -9941,6 +9944,7 @@ test("organization settings save templates and apply them after a preview", asyn
     applies.push(body);
     return route.fulfill({ json: { applied: !body.dry_run, repositories: [
       { id: 22, full_name: "acme/payments", changes: [{ field: "settings.effort", before: "medium", after: "high" },
+        { field: "settings.second_pass", before: "off", after: "all" },
         { field: "connection_id", before: null, after: "connection" }] },
       { id: 24, full_name: "acme/locked", changes: [], skipped_reason: "You need write access to this repository on GitHub." },
     ] } });
@@ -9959,6 +9963,8 @@ test("organization settings save templates and apply them after a preview", asyn
   await expect(form.getByRole("button", { name: "Apply to existing repositories" })).toBeDisabled();
   await form.getByLabel("Review effort", { exact: true }).click();
   await page.getByRole("option", { name: "high", exact: true }).click();
+  await form.getByLabel("Second pass", { exact: true }).click();
+  await page.getByRole("option", { name: "All reviewed files", exact: true }).click();
   await page.getByRole("navigation", { name: "Organization settings sections" }).getByRole("link", { name: "AI defaults" }).click();
   await form.getByLabel("Default AI connection", { exact: true }).click();
   await page.getByRole("option", { name: "Team reviews", exact: true }).click();
@@ -9967,13 +9973,14 @@ test("organization settings save templates and apply them after a preview", asyn
   // On phones the toast covers the footer; it closes once the pointer leaves it.
   await page.mouse.move(0, 0);
   await expect(page.locator("[data-sonner-toast]")).toHaveCount(0, { timeout: 10_000 });
-  expect(puts).toEqual([{ connection_id: "connection", review: { ...defaults.review, effort: "high" },
+  expect(puts).toEqual([{ connection_id: "connection", review: { ...defaults.review, effort: "high", second_pass: "all" },
     scan: defaults.scan, chat: defaults.chat, context: defaults.context, monthly_token_cap: null, expected_updated_at: null }]);
 
   await form.getByRole("button", { name: "Apply to existing repositories" }).click();
   const dialog = page.getByRole("dialog", { name: "Apply to existing repositories?" });
   await expect(dialog).toContainText("acme/payments");
   await expect(dialog).toContainText("Review effort: medium → high");
+  await expect(dialog).toContainText("Second pass: Off → All reviewed files");
   await expect(dialog).toContainText("AI connection: No connection → Team reviews");
   await expect(dialog).toContainText("Skipped: You need write access to this repository on GitHub.");
   await dialog.getByRole("button", { name: "Apply to 1 repository", exact: true }).click();

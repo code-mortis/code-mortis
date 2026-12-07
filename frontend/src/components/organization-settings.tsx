@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { FolderGit2, Gauge, GitPullRequest, Plug, Shield, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, useApi, type Connection, type Schema } from "../api";
-import { ExecutionLimitField, languages, reviewSensitivities } from "../settings";
+import { ExecutionLimitField, languages, reviewSensitivities, secondPassHint, secondPassOptions, type SecondPass } from "../settings";
 import { ErrorNotice, Field, Loading, PageTitle } from "./common";
 import { useUnsavedChangesGuard } from "./context-generation-guard";
 import { ModelPicker } from "./model-picker";
@@ -29,6 +29,7 @@ const fieldLabels: Record<string, string> = {
   "settings.auto_resolve": "Resolve verified fixes",
   "settings.effort": "Review effort",
   "settings.review_sensitivity": "Finding sensitivity",
+  "settings.second_pass": "Second pass",
   "settings.language": "Review language",
   "scan_settings.effort": "Scan reasoning effort",
   "scan_settings.concurrency": "Parallel scan tasks",
@@ -147,6 +148,7 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
   function display(field: string, value: unknown) {
     if (field === "connection_id") return sharedConnections.find((item) => item.id === value)?.name ?? (value ? "Unavailable connection" : "No connection");
     if (typeof value === "boolean") return value ? "On" : "Off";
+    if (field === "settings.second_pass") return secondPassOptions.find((item) => item.value === value)?.label ?? String(value);
     if (value === "" || value === null || value === undefined) return field === "settings.model" ? "Connection model" : "None";
     return String(value);
   }
@@ -225,6 +227,13 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
                   {(fieldId) => <SearchSelect id={fieldId} required value={draft.review.effort ?? "medium"}
                     onChange={(value) => review("effort", value as "low" | "medium" | "high")}
                     options={["low", "medium", "high"].map((value) => ({ value, label: value }))} placeholder="Choose review effort" />}
+                </Field>
+              </div>
+              <div className="p-5">
+                <Field label="Second pass" hint={secondPassHint}>
+                  {(fieldId) => <SearchSelect id={fieldId} required value={draft.review.second_pass ?? "off"}
+                    onChange={(value) => review("second_pass", value as SecondPass)}
+                    options={[...secondPassOptions]} placeholder="Choose second pass" />}
                 </Field>
               </div>
               <SwitchRow id={`${id}-resolve`} label="Automatically resolve verified fixes"
