@@ -35,17 +35,11 @@ DEFAULT_DIRS = set((
     ".pnpm-store .svelte-kit .astro .angular .parcel-cache .docusaurus .bundle .gradle "
     "site-packages .tox Pods Carthage .build obj .dart_tool .terraform .stack-work kitex_gen"
 ).lower().split())
-DEFAULT_PATTERNS = (
-    "**/*_test.{go,py,rs,zig}", "**/test_*.py", "**/*.test.{js,jsx,ts,tsx,ets}",
-    "**/*.spec.{js,jsx,ts,tsx}", "**/*_spec.rb", "**/*Test.java", "**/*Tests.java", "**/*Test.fs",
-    "**/*Test.swift", "**/*Tests.swift", "**/*Spec.hs", "**/*Spec.lhs", "**/*.snap", "**/*.generated.*",
-    "**/*.gen.go", "**/*.pb.{go,cc,h}", "**/*.capnp.{h,go,ts}", "**/*_capnp.{rs,py}",
-    "**/src/test/java/**", "**/src/test/**/*.{kt,kts}", "**/Tests/**/*.swift", "**/test/**/*.{jl,hs,lhs}",
-    "**/tests/**/*.nim", "**/tests/**/*.R", "**/tests/**/*.elm", "**/test/**/*.zig", "**/test/**/*.ml",
-    "**/tb_*.{v,sv,vhd,vhdl}", "**/*_tb.{v,sv,vhd,vhdl}", "lib/**/*.sol", "**/*.t.sol",
-    "**/test/**/*.sol", "**/tests/**/*.sol", "**/test/**/*.vy", "**/tests/**/*.vy", "**/.pnp.cjs",
-    "**/.pnp.loader.mjs", "**/.terraform.lock.hcl", "**/.yarn/{cache,unplugged,releases,sdks,patches}/**",
-)
+# Engine 0.1.16 review-tests/v1: new runs pin this marker in their settings and review test files.
+# Runs without it keep the default test omissions below.
+TEST_TARGET_POLICY = native.TEST_TARGET_POLICY
+DEFAULT_TEST_PATTERNS = native.DEFAULT_TEST_PATTERNS
+DEFAULT_PATTERNS = native.DEFAULT_PATTERNS
 def system_rule(path, prompt_version=native_engine.PROMPT_VERSION):
     return assessment_policy.review_rule(path, prompt_version=prompt_version)
 
@@ -211,8 +205,18 @@ def allowed_path(path, options, rules, *, check=None):
     suffix = PurePosixPath(path).suffix.lstrip(".").lower()
     if suffix and suffix not in CODE_SUFFIXES:
         return False
-    return not (any(part.lower() in DEFAULT_DIRS for part in PurePosixPath(path).parts)
-                or any(rule_matches(path, pattern, check=check) for pattern in DEFAULT_PATTERNS))
+    tests = reviews_tests(options)
+    directories = DEFAULT_DIRS - {"__tests__"} if tests else DEFAULT_DIRS
+    patterns = [pattern for pattern in DEFAULT_PATTERNS if not (tests and pattern in DEFAULT_TEST_PATTERNS)]
+    return not (any(part.lower() in directories for part in PurePosixPath(path).parts)
+                or any(rule_matches(path, pattern, check=check) for pattern in patterns))
+
+
+def reviews_tests(options):
+    policy = options.get("_test_target_policy")
+    if policy not in {None, TEST_TARGET_POLICY}:
+        raise ValueError("The saved test target policy is unsupported.")
+    return policy == TEST_TARGET_POLICY
 
 
 def allowed_context(repo, env, base_sha, head_sha, paths, options, stopped, *, rules=None):

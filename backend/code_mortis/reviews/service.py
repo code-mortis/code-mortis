@@ -158,6 +158,7 @@ def create_run(
     options = RepoSettings.for_execution(repo.settings)
     # Organization exclusions and background join the repository values after per-source validation.
     options.update(execution_context(repo))
+    options["_test_target_policy"] = planning.TEST_TARGET_POLICY
     if original_rules_from is not None:
         original_rule_settings = original_rules_from.config["settings"]
         options["rules"] = original_rule_settings.get("rules")
