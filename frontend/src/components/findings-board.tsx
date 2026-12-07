@@ -64,7 +64,7 @@ export function FindingsBoard<T extends { id: string }>({ columns, status, syncT
   const cache = useQueryClient();
   const [moving, setMoving] = useState<{ id: string; status: string } | null>(null);
   const [error, setError] = useState<unknown>(null);
-  const [dragging, setDragging] = useState<T | null>(null);
+  const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const [asking, setAsking] = useState<{ id: string; to: string; prompt: BoardReason } | null>(null);
   const [text, setText] = useState("");
@@ -93,7 +93,7 @@ export function FindingsBoard<T extends { id: string }>({ columns, status, syncT
     }
   }
   function drop(to: string) {
-    const item = dragging ? current(dragging.id) : undefined;
+    const item = dragging ? current(dragging) : undefined;
     setDragging(null);
     setOver(null);
     // Draggable already blocks these; recheck at drop so a stale drag cannot race a pending move.
@@ -112,6 +112,8 @@ export function FindingsBoard<T extends { id: string }>({ columns, status, syncT
     setError(null);
   }
   // Cards show where they will end: an in-flight move or a pending sync sits in its target column.
+  // Highlights follow the latest loaded row, the same row a drop checks.
+  const dragged = dragging ? current(dragging) : undefined;
   const target = (item: T) => moving?.id === item.id ? moving.status : syncTarget?.(item) ?? status(item);
   return <>
     {!asking && <ErrorNotice error={error as Error | null} />}
@@ -119,8 +121,8 @@ export function FindingsBoard<T extends { id: string }>({ columns, status, syncT
       {columns.map(({ status: column, items: loaded, total: saved, empty, footer }) => {
         const items = all.filter((item) => target(item) === column);
         const total = saved + items.filter((item) => status(item) !== column).length - loaded.filter((item) => target(item) !== column).length;
-        const accepts = !!dragging && allowed(status(dragging), column);
-        return <section key={column} aria-labelledby={`board-${column}`} className={cn("min-w-0 rounded-xl transition-opacity", dragging && !accepts && status(dragging) !== column && "opacity-50")}
+        const accepts = movable(dragged, column);
+        return <section key={column} aria-labelledby={`board-${column}`} className={cn("min-w-0 rounded-xl transition-opacity", dragged && !accepts && status(dragged) !== column && "opacity-50")}
           onDragOver={(event) => { if (!accepts) return; event.preventDefault(); event.dataTransfer.dropEffect = "move"; setOver(column); }}
           onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(null); }}
           onDrop={(event) => { event.preventDefault(); drop(column); }}>
@@ -129,8 +131,8 @@ export function FindingsBoard<T extends { id: string }>({ columns, status, syncT
             {items.length ? items.map((item) => {
               const draggable = canDrag(item) && !moving;
               return <SyncFrame key={item.id} data-testid="board-card" pending={moving?.id === item.id || syncTarget?.(item) != null} draggable={draggable}
-                className={cn(draggable && "cursor-grab active:cursor-grabbing", dragging?.id === item.id && "opacity-40")}
-                onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", item.id); setDragging(item); }}
+                className={cn(draggable && "cursor-grab active:cursor-grabbing", dragging === item.id && "opacity-40")}
+                onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", item.id); setDragging(item.id); }}
                 onDragEnd={() => { setDragging(null); setOver(null); }}>
                 {renderCard(item)}
               </SyncFrame>;
