@@ -87,7 +87,8 @@ export function FindingsBoard<T extends { id: string }>({ columns, status, syncT
     const item = dragging;
     setDragging(null);
     setOver(null);
-    if (!item || !allowed(status(item), to)) return;
+    // Draggable already blocks these; recheck at drop so a stale drag cannot race a pending move.
+    if (!item || moving || asking || !canDrag(item) || !allowed(status(item), to)) return;
     const prompt = reason(item, to);
     if (prompt) { setError(null); setText(""); setAsking({ item, to, prompt }); } else void save(item, to);
   }

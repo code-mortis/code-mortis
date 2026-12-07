@@ -972,7 +972,8 @@ function SyncApprovalDialog({ finding, repository, onClose }: { finding: Finding
       action.mutate({ path: `/security/findings/${finding.id}/github-issue/reapprove`, body }, { onSuccess: onClose });
     }}>
       <div className="space-y-2 text-sm"><p className="break-words">Repository: <strong>{repository}</strong></p>
-        <a href={text(issue.url)} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-1 text-primary underline underline-offset-4">View issue #{count(issue.number)}<ArrowUpRight aria-hidden="true" className="size-3.5" /></a>
+        {text(issue.url) ? <a href={text(issue.url)} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-1 text-primary underline underline-offset-4">View issue #{count(issue.number)}<ArrowUpRight aria-hidden="true" className="size-3.5" /></a>
+          : <p className="text-muted-foreground">The issue link is not available yet.</p>}
         <p className="text-muted-foreground">Original publication approved by member #{count(issue.actor_id)}. Current synchronization approval: member #{count(approval.actor_id ?? issue.actor_id)}.</p></div>
       <p className="text-sm leading-relaxed">Your current repository write access will authorize synchronization. Code Mortis can close this issue after a verified fix and reopen it after a verified recurrence. Human closure overrides and current-branch verification still apply.</p>
       {text(issue.desired_state) && <p className="text-sm">Pending issue state: <strong>{text(issue.desired_state)}</strong>.</p>}

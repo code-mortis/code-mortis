@@ -25,7 +25,8 @@ export function useReviewFilters(scope: ReviewFilterScope, { enabled = true, leg
     if (enabled && needsNormalization) setParams(normalizedQuery, { replace: true, state: location.state });
   }, [enabled, needsNormalization, normalizedQuery, setParams, location.state]);
   function resetPages(params: URLSearchParams) {
-    for (const status of scope === "pull" || scope === "run" ? ["open"] : scope === "resolved" || scope === "dismissed" ? [scope] : []) params.delete(`${status}_page`);
+    // The PR board pages every status with the "pull" filters, so reset all of them.
+    for (const status of scope === "pull" ? ["open", "resolved", "dismissed"] : scope === "run" ? ["open"] : scope === "resolved" || scope === "dismissed" ? [scope] : []) params.delete(`${status}_page`);
     return params;
   }
   const search = useCallback((value: string) => {
