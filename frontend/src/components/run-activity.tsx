@@ -30,7 +30,6 @@ export function runActivityEvents(run: Run): ActivityEvent[] {
 
 export function RunActivity({ events }: { events: ActivityEvent[] }) {
   return <section aria-label="Review activity" className="space-y-4">
-    <p className="text-xs leading-relaxed text-muted-foreground">Saved run and stage milestones, newest first. Only recorded timestamps are shown; earlier retry attempts are not retained.</p>
     <ActivityTimeline events={events} />
   </section>;
 }

@@ -4,8 +4,9 @@ import { useQuery } from "@tanstack/react-query";
 import { usePagedList } from "./hooks/use-paged-list";
 import { useActivityRead } from "./hooks/use-activity-read";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ArrowUpRight, ChevronDown, ChevronRight, Circle, CircleCheck, CircleDot, CircleSlash, CircleX, ClipboardCheck, Download, ExternalLink as ExternalLinkIcon, FileCode2, ListPlus, Square, RotateCcw, GitBranch, GitCommitHorizontal, Globe, History, LockKeyhole, MoreHorizontal, Pause, Play, RefreshCw, Settings2, Shield, ShieldCheck, TriangleAlert } from "lucide-react";
+import { ArrowUpRight, ChevronDown, ChevronRight, Circle, CircleCheck, CircleDot, CircleSlash, CircleX, ClipboardCheck, Download, Github, FileCode2, ListPlus, Square, RotateCcw, GitBranch, GitCommitHorizontal, Globe, History, LockKeyhole, MoreHorizontal, Pause, Play, RefreshCw, Settings2, Shield, ShieldCheck, TriangleAlert } from "lucide-react";
 import { api, ApiError, useAction, useApi, type Connection, type Schema } from "./api";
+import { FindingsBoard, LayoutToggle, useFindingsLayout, type BoardReason } from "./components/findings-board";
 import { Code } from "./components/code";
 import { CoverageGroup } from "./components/coverage-group";
 import { ActivityTimeline } from "./components/activity-timeline";
@@ -317,7 +318,10 @@ export function SecurityRepository({ user }: { user: User }) {
   const { id } = useParams();
   const query = useApi<SecurityRepo>(`/security/repositories/${id}`, true);
   useLegacyFindingTabs();
-  const [tab, setTab] = useUrlTab("tab", [...findingTabValues, "history"], "findings");
+  const [urlTab, setTab] = useUrlTab("tab", [...findingTabValues, "history"], "findings");
+  // The board shows every state, so the other state tabs fold into Findings.
+  const [board, setBoard] = useFindingsLayout("security");
+  const tab = board && urlTab !== "history" ? "findings" : urlTab;
   const [scanning, setScanning] = useState(false);
   const [creatingIssues, setCreatingIssues] = useState(false);
   const [queuedIssues, setQueuedIssues] = useState(0);
@@ -336,10 +340,10 @@ export function SecurityRepository({ user }: { user: User }) {
         <h1 className="min-w-0 flex-1 basis-64 text-2xl font-semibold tracking-tight sm:text-3xl">Security</h1>
         <PageActions>
           {user.role === "admin" && <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
-            <Link to={`/repositories/${repo.id}/settings?tab=scan-limits`}><Settings2 aria-hidden="true" />Scan settings</Link>
+            <Link to={`/repositories/${repo.id}/settings?tab=scan-limits`} aria-label="Scan settings"><Settings2 aria-hidden="true" />Settings</Link>
           </Button>}
           <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
-            <a href={`https://github.com/${repo.full_name}`} target="_blank" rel="noreferrer"><ExternalLinkIcon aria-hidden="true" />View on GitHub</a>
+            <a href={`https://github.com/${repo.full_name}`} target="_blank" rel="noreferrer" aria-label="View on GitHub"><Github aria-hidden="true" />View</a>
           </Button>
         </PageActions>
       </div>
@@ -369,9 +373,10 @@ export function SecurityRepository({ user }: { user: User }) {
     </header>
     {queuedIssues > 0 && <p role="status" className="mb-4 text-sm">{queuedIssues} GitHub {queuedIssues === 1 ? "issue" : "issues"} queued. Publication status is shown on each finding.</p>}
     <Tabs value={tab} onValueChange={setTab}><TabsList variant="page" aria-label="Repository security">
-      {findingViews.map((view) => <TabsTrigger key={view.value} value={view.value}>{view.name} <span className="text-xs font-normal tabular-nums text-muted-foreground">{stateCounts?.[view.state] ?? 0}</span></TabsTrigger>)}
+      {findingViews.filter((view) => !board || view.value === "findings").map((view) => <TabsTrigger key={view.value} value={view.value}>{view.name} <span className="text-xs font-normal tabular-nums text-muted-foreground">{stateCounts?.[view.state] ?? 0}</span></TabsTrigger>)}
       <TabsTrigger value="history">Scan history <span className="text-xs font-normal tabular-nums text-muted-foreground">{query.data.scan_count ?? "…"}</span></TabsTrigger></TabsList>
-      {findingViews.map((view) => <TabsContent key={view.value} value={view.value}><Findings repositoryId={repo.id} state={view.state} /></TabsContent>)}
+      {findingViews.map((view) => <TabsContent key={view.value} value={view.value}><Findings repositoryId={repo.id} state={view.state}
+        layout={{ board, setBoard, canWrite: query.data.can_write !== false }} /></TabsContent>)}
       <TabsContent value="history"><ScanHistory repositoryId={repo.id} /></TabsContent>
     </Tabs>
     {scanning && <ScanDialog repositoryId={repo.id} user={user} onClose={() => setScanning(false)} />}
@@ -448,7 +453,21 @@ function useFindingGroups<T extends { id?: string; finding_id?: unknown }>(path:
   };
 }
 
-function Findings({ repositoryId, scanId, state }: { repositoryId: number; scanId?: string; state: FindingState }) {
+const boardStates = ["open", "accepted_risk", "false_positive", "resolved"];
+// Only a new scan resolves a finding, so Resolved neither accepts nor releases cards.
+const securityMoveAllowed = (from: string, to: string) => from !== to && from !== "resolved" && to !== "resolved";
+const triagePrompts: Record<string, Pick<BoardReason, "title" | "confirm">> = {
+  open: { title: "Reopen finding?", confirm: "Reopen finding" },
+  accepted_risk: { title: "Accept risk?", confirm: "Accept risk" },
+  false_positive: { title: "Mark as false positive?", confirm: "Mark false positive" },
+};
+
+/** `layout` turns on the List/Board toggle; only the repository page passes it, not the saved scan page. */
+function Findings({ repositoryId, scanId, state, layout }: {
+  repositoryId: number; scanId?: string; state: FindingState;
+  layout?: { board: boolean; setBoard: (board: boolean) => void; canWrite: boolean };
+}) {
+  const board = !!layout?.board;
   const { params, change, setParams } = useFilters();
   const searchInput = useRef<HTMLInputElement>(null);
   const prefix = state === "open" ? "" : `${state}_`;
@@ -459,14 +478,15 @@ function Findings({ repositoryId, scanId, state }: { repositoryId: number; scanI
   const queryParams = new URLSearchParams(filters);
   queryParams.set("ordering", ordering);
   const path = scanId ? `/security/scans/${scanId}/findings` : `/security/repositories/${repositoryId}/findings`;
-  const { query, denied, groups, total, counts, registered, pagination } = useFindingGroups<Finding>(`${path}?${queryParams}`, [state]);
+  const { query, denied, groups, total, counts, registered, pagination } = useFindingGroups<Finding>(`${path}?${queryParams}`, board ? boardStates : [state]);
   const registeredTotal = counts?.state_counts ? counts.state_counts[state] ?? 0 : registered;
   const onlyResolved = !scanId && state === "open" && !registeredTotal && (counts?.state_counts?.resolved ?? 0) > 0;
   function changeFilter(key: string, values: string[]) {
     const next = new URLSearchParams(params);
     next.delete(`${prefix}${key}`);
     for (const value of values) if (value) next.append(`${prefix}${key}`, value);
-    next.delete(`${state}_page`);
+    // The board pages every state with these filters, so a change resets every column.
+    for (const page of board ? boardStates : [state]) next.delete(`${page}_page`);
     setParams(next, { replace: key === "search" });
   }
   const description = scanId && {
@@ -477,15 +497,29 @@ function Findings({ repositoryId, scanId, state }: { repositoryId: number; scanI
   }[state];
   return <div className={scanId ? "pt-4" : "pt-2"}>
     {description && <p className="mb-4 text-xs leading-relaxed text-muted-foreground">{description}</p>}
-    <div className="mb-4"><FilterBar query={filters.get("search") ?? ""} searchLabel={state === "open" ? scanId ? "Search scan findings" : "Search findings" : `Search ${label(state).toLowerCase()} findings`} searchPlaceholder="Search findings…" searchInputRef={searchInput}
+    <div className="mb-4 flex flex-wrap items-start gap-3"><div className="min-w-0 flex-1"><FilterBar query={filters.get("search") ?? ""} searchLabel={state === "open" ? scanId ? "Search scan findings" : "Search findings" : `Search ${label(state).toLowerCase()} findings`} searchPlaceholder="Search findings…" searchInputRef={searchInput}
       ordering={{ value: ordering, defaultValue: "-severity", options: orderings, onChange: (value) => changeFilter("ordering", [value]) }}
       onSearch={(value) => changeFilter("search", [value])} onChange={changeFilter} filters={[
         ...(scanId ? [{ key: "outcome", label: "Result", values: filters.getAll("outcome"), choices: Object.entries(scanFindingResults).map(([value, name]) => ({ value, name, count: counts?.result_counts?.[value] ?? 0 })) }] : []),
         { key: "severity", label: "Severity", values: filters.getAll("severity"), choices: ["critical", "high", "medium", "low", "unknown"].map((value) => ({ value, name: label(value), count: counts?.severity_counts?.[value] ?? 0 })) },
         { key: "kind", label: "Type", values: filters.getAll("kind"), choices: ["code", "dependency", "secret", "infrastructure"].map((value) => ({ value, name: label(value), count: counts?.kind_counts?.[value] ?? 0 })) },
-      ]}><span role="status" className="sr-only">{total} of {registeredTotal} findings</span></FilterBar></div>
+      ]}><span role="status" className="sr-only">{total} of {board ? registered : registeredTotal} findings</span></FilterBar></div>
+      {layout && <LayoutToggle board={board} onChange={layout.setBoard} />}
+    </div>
     {query.error && <div className="mb-4 space-y-2"><ErrorNotice error={query.error} />{!denied && <Button variant="outline" size="sm" onClick={() => query.refetch()}>Retry findings</Button>}</div>}
-    {query.isPending ? <Loading /> : !denied && (total ? <section aria-label={scanId ? "Findings recorded in this scan" : "Repository findings"} aria-busy={query.isPlaceholderData}>
+    {query.isPending ? <Loading /> : !denied && board ? <FindingsBoard
+      columns={groups.map((group) => ({ status: group.state, items: group.items, total: group.total,
+        empty: counts?.state_counts?.[group.state] ? "No findings match these filters" : "None",
+        footer: <Pagination {...pagination(group)} label={`${group.state} findings`} compact /> }))}
+      status={(finding) => finding.state} allowed={securityMoveAllowed}
+      canDrag={(finding) => !!layout?.canWrite && finding.state !== "resolved"}
+      reason={(finding, to) => ({ ...triagePrompts[to], label: "Reason", description: finding.title,
+        note: "False positives do not affect the current grade; accepted risks still count. Changing status updates the repository grade immediately. Saved scan grades stay unchanged." })}
+      move={(finding, to, reason) => api(`/security/findings/${finding.id}`, "PATCH", { state: to, reason, version: finding.version })}
+      renderCard={(finding) => <FindingCard evidence={{ path: finding.path, content: finding.title, severity: finding.severity, category: finding.kind }} showPath={false}
+        state={finding.scan_result === "fixing" && <Status value="queued" label="Fixed · awaiting scan close" showSpinner={false} />}
+        onClick={() => change("finding", finding.id)} />} />
+      : !denied && (total ? <section aria-label={scanId ? "Findings recorded in this scan" : "Repository findings"} aria-busy={query.isPlaceholderData}>
       {groups.filter((group) => group.total > 0).map((group) => <section key={group.state} aria-label={`${label(group.state)} findings`}>
         <div className={`${listPanel} flex flex-col`}>
           {group.items.map((finding) => <FindingCard key={finding.id} evidence={{ path: finding.path, content: finding.title, severity: finding.severity, category: finding.kind }}
@@ -584,7 +618,7 @@ export function SecurityScan({ user }: { user: User }) {
             <Button asChild variant="ghost" size="sm" className="pointer-coarse:h-11">
               <Link to={`/security/repositories/${repo.id}`}><Shield aria-hidden="true" />Repository security</Link>
             </Button>
-            <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="sm" className="pointer-coarse:h-11" disabled={!Object.keys(report).length}><Download aria-hidden="true" />Download report<ChevronDown aria-hidden="true" className="size-3.5" /></Button></DropdownMenuTrigger>
+            <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="sm" className="pointer-coarse:h-11" disabled={!Object.keys(report).length} aria-label="Download report"><Download aria-hidden="true" />Download<ChevronDown aria-hidden="true" className="size-3.5" /></Button></DropdownMenuTrigger>
               <DropdownMenuContent align="end">{(["markdown", "json"] as const).map((format) => <DropdownMenuItem asChild key={format}><a href={`/api/v1/security/scans/${scan.id}/report?format=${format}`} download>Download {format === "json" ? "JSON" : "Markdown"}</a></DropdownMenuItem>)}</DropdownMenuContent>
             </DropdownMenu>
             {canWrite && active(scan.status) && <Button variant="outline" size="sm" className={toolbarAction} disabled={action.isPending} onClick={() => action.mutate({ path: `/security/scans/${scan.id}/cancel` })}>
@@ -939,7 +973,8 @@ function SyncApprovalDialog({ finding, repository, onClose }: { finding: Finding
       action.mutate({ path: `/security/findings/${finding.id}/github-issue/reapprove`, body }, { onSuccess: onClose });
     }}>
       <div className="space-y-2 text-sm"><p className="break-words">Repository: <strong>{repository}</strong></p>
-        <a href={text(issue.url)} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-1 text-primary underline underline-offset-4">View issue #{count(issue.number)}<ArrowUpRight aria-hidden="true" className="size-3.5" /></a>
+        {text(issue.url) ? <a href={text(issue.url)} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-1 text-primary underline underline-offset-4">View issue #{count(issue.number)}<ArrowUpRight aria-hidden="true" className="size-3.5" /></a>
+          : <p className="text-muted-foreground">The issue link is not available yet.</p>}
         <p className="text-muted-foreground">Original publication approved by member #{count(issue.actor_id)}. Current synchronization approval: member #{count(approval.actor_id ?? issue.actor_id)}.</p></div>
       <p className="text-sm leading-relaxed">Your current repository write access will authorize synchronization. Code Mortis can close this issue after a verified fix and reopen it after a verified recurrence. Human closure overrides and current-branch verification still apply.</p>
       {text(issue.desired_state) && <p className="text-sm">Pending issue state: <strong>{text(issue.desired_state)}</strong>.</p>}

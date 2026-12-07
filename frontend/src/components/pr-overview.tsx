@@ -192,7 +192,7 @@ function SavedOverview({ summary }: { summary: Schema["PullOverviewSummary"] }) 
               <h3 className="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]">{group.title}</h3>
               <Link to={codeLink(location.search, group.id)} state={location.state}
                 className={cn(repositoryActivityLink, "shrink-0 gap-0.5 font-[650] sm:min-h-9")}>
-                Open in Code<ChevronRight aria-hidden="true" className="size-3.5" />
+                Open in Changes<ChevronRight aria-hidden="true" className="size-3.5" />
               </Link>
             </div>
             <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">{group.description}</p>

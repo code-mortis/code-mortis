@@ -218,7 +218,7 @@ test("status tooltips explain coverage without pushing down the files", async ({
   await page.keyboard.press("Escape");
   await expect(page.getByRole("tooltip")).toHaveCount(0);
   state.status = "ready";
-  await page.getByRole("button", { name: "Refresh Code" }).click();
+  await page.getByRole("button", { name: "Refresh changes" }).click();
   await page.getByRole("button", { name: "Indexed", exact: true }).click();
   await expect(page.getByRole("tooltip")).toContainText("72 files use formats without structural support");
   await expect(page.getByRole("tooltip")).not.toContainText("partly parsed");
@@ -326,7 +326,7 @@ test("graph views share revision controls beside their bounded-result notice", a
     await file.screenshot({ path: `../.impeccable/review/pr-code-flat-${view.toLowerCase()}-${info.project.name}.png` });
   }
   state.graphTruncated = false;
-  await page.getByRole("button", { name: "Refresh Code", exact: true }).click();
+  await page.getByRole("button", { name: "Refresh changes", exact: true }).click();
   await expect(notice).toHaveCount(0);
   await expect(header).toContainText("File contents at the selected revision.");
   await page.getByRole("tab", { name: "Diff", exact: true }).click();
@@ -348,7 +348,7 @@ test("Code filtering keeps refresh beside search with groups and active filters"
     await expect(page.getByRole("button", { name: "Remove Findings filter" })).toBeVisible();
     await expect(page.getByRole("combobox", { name: "Change group" })).toHaveValue("All changes");
     const search = await page.getByRole("textbox", { name: "Filter changed files" }).boundingBox();
-    const refresh = await page.getByRole("button", { name: "Refresh Code", exact: true }).boundingBox();
+    const refresh = await page.getByRole("button", { name: "Refresh changes", exact: true }).boundingBox();
     expect(Math.abs(search!.y - refresh!.y)).toBeLessThanOrEqual(1);
     expect(refresh!.x).toBeGreaterThanOrEqual(search!.x + search!.width);
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -374,10 +374,10 @@ test("explicit indexing, paused and disabled configuration do not admit hidden j
   await expect(page.getByRole("button", { name: "Index selected revision" })).toBeDisabled();
   expect(calls.filter((call) => call.path.endsWith("/index"))).toHaveLength(1);
   state.paused = true;
-  await page.getByRole("button", { name: "Refresh Code" }).click();
+  await page.getByRole("button", { name: "Refresh changes" }).click();
   await expect(page.getByRole("button", { name: "Index selected revision" })).toHaveCount(0);
   state.enabled = false;
-  await page.getByRole("button", { name: "Refresh Code" }).click();
+  await page.getByRole("button", { name: "Refresh changes" }).click();
   await expect(page.getByRole("link", { name: "Enable it in Code graph settings" })).toHaveAttribute("href", "/repositories/22/settings?tab=code-graph");
 });
 
@@ -388,7 +388,7 @@ test("members cannot index; empty and missing source remain explicit", async ({ 
   await expect(page.getByText("This revision is not ready", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Index selected revision" })).toHaveCount(0);
   state.status = "ready"; state.empty = true;
-  await page.getByRole("button", { name: "Refresh Code" }).click();
+  await page.getByRole("button", { name: "Refresh changes" }).click();
   await expect(page.getByText("No supported dependencies returned", { exact: true })).toBeVisible();
   state.missingSource = true;
   await page.getByRole("tab", { name: "Source", exact: true }).click();
@@ -447,7 +447,7 @@ test("Code opens a diff with graph disabled and no graph or inference requests",
   const { state, calls } = await mockGraph(page);
   state.enabled = false;
   await page.goto("/pulls/pr?tab=code");
-  await expect(page.getByRole("tab", { name: "Code", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "Changes", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("region", { name: "File diff" })).toContainText("mañana 😀");
   const diffTab = page.getByRole("tab", { name: "Diff", exact: true });
   const comparison = `Changes from merge base ${mergeBase} to PR head ${head}.`;
@@ -474,12 +474,12 @@ test("diff reserves the findings column only when inline markers exist", async (
   await diff.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `../.impeccable/review/pr-code-no-markers-${info.project.name}.png` });
   state.groups = true;
-  await page.getByRole("button", { name: "Refresh Code" }).click();
+  await page.getByRole("button", { name: "Refresh changes" }).click();
   await expect(diff.getByRole("button")).toHaveCount(1);
   await expect(diff.getByRole("columnheader")).toHaveText(["Findings", "Original line", "New line", "Change"]);
   await expect.poll(() => diff.locator("tbody tr").evaluateAll((rows) => rows.map((row) => row.children.length))).toEqual([4, 4, 4]);
   state.historicalOnly = true;
-  await page.getByRole("button", { name: "Refresh Code" }).click();
+  await page.getByRole("button", { name: "Refresh changes" }).click();
   await expect(diff.getByRole("button")).toHaveCount(0);
   await expect(diff.getByRole("columnheader")).toHaveText(["Original line", "New line", "Change"]);
   await expect.poll(() => diff.locator("tbody tr").evaluateAll((rows) => rows.map((row) => row.children.length))).toEqual([3, 3, 3]);
@@ -805,7 +805,7 @@ test("one bootstrap, cached file/view revisits and eviction on leaving Code", as
   expect(reads()).toHaveLength(5);
   expect(calls.some((call) => call.path === "/pulls/pr/code-graph" || call.path.endsWith("/code-graph/query"))).toBe(false);
   await page.getByRole("tab", { name: "Findings 0", exact: true }).click();
-  await page.getByRole("tab", { name: "Code", exact: true }).click();
+  await page.getByRole("tab", { name: "Changes", exact: true }).click();
   await expect(diff).toContainText("mañana");
   expect(reads()).toHaveLength(6);
 });
@@ -877,7 +877,7 @@ for (const initialFilter of [true, false]) test(`empty findings filter refreshes
   }
   const empty = page.getByText("No returned files match these filters.", { exact: true });
   await expect(empty).toBeVisible();
-  await expect(page.getByRole("button", { name: "Refresh Code", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Refresh changes", exact: true })).toBeEnabled();
   const reads = () => calls.filter((call) => call.path.endsWith("/workspace"));
   const before = reads().length;
   for (const query of ["src", "src/service"]) {
@@ -909,7 +909,7 @@ test("permission loss purges other cached views before retry", async ({ page }) 
   await page.getByRole("tab", { name: "Source", exact: true }).click();
   await expect(page.getByLabel("Indexed source", { exact: true })).toBeVisible();
   state.fileError = 403;
-  await page.getByRole("button", { name: "Refresh Code" }).click();
+  await page.getByRole("button", { name: "Refresh changes" }).click();
   await expect(page.getByRole("button", { name: "Retry Code" })).toBeVisible();
   await expect(page.getByLabel("Indexed source", { exact: true })).toHaveCount(0);
   state.fileError = 0;
@@ -929,7 +929,7 @@ test("policy changes invalidate cached diffs and graph views", async ({ page }) 
   await page.getByRole("tab", { name: "Source", exact: true }).click();
   await expect(page.getByLabel("Indexed source", { exact: true })).toBeVisible();
   state.policy = "changed";
-  await page.getByRole("button", { name: "Refresh Code" }).click();
+  await page.getByRole("button", { name: "Refresh changes" }).click();
   await expect.poll(() => calls.filter((call) => call.path.endsWith("/code/workspace")).length).toBe(3);
   await expect(page.getByLabel("Indexed source", { exact: true })).toBeVisible();
   await page.getByRole("tab", { name: "Diff", exact: true }).click();
@@ -1144,7 +1144,7 @@ test("dismissed and without-findings filters match row counts and preserve unkno
   await page.reload();
   await expect(page.getByRole("heading", { name: "Selected file details" })).toContainText("src/added.ts");
   state.countComplete = false;
-  await page.getByRole("button", { name: "Refresh Code", exact: true }).click();
+  await page.getByRole("button", { name: "Refresh changes", exact: true }).click();
   await expect(page.getByText("No returned files match these filters.", { exact: true })).toBeVisible();
 });
 

@@ -832,7 +832,6 @@ test("review activity shows saved milestones in order and follows stage retries"
   ]);
   await expect(timeline.getByText("Assessment completed", { exact: true })).toHaveCount(0);
   await expect(timeline.getByText("Fix verification skipped", { exact: true })).toHaveCount(0);
-  await expect(page.getByText(/earlier retry attempts are not retained/)).toBeVisible();
   const failure = "AI result delivery failed. Technical details: saved provider response " + "detail".repeat(120);
   Object.assign(saved, { status: "partial", finished_at: "2026-10-05T13:22:00Z",
     stages: { ...saved.stages, assessment: { tokens: 0, status: "failed", started_at: "2026-10-05T13:21:00Z", finished_at: "2026-10-05T13:21:50Z", error: failure } } });
@@ -1946,7 +1945,8 @@ test("review stage animation follows execution, visibility and reduced motion", 
   expect((await card.boundingBox())!.height).toBe(height);
   await page.emulateMedia({ reducedMotion: "no-preference" });
   const viewport = page.viewportSize()!;
-  await page.setViewportSize({ ...viewport, height: 300 });
+  // Short enough that scrolling to the bottom moves the stage card off screen.
+  await page.setViewportSize({ ...viewport, height: 200 });
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
   await expect(card).toHaveAttribute("data-motion", "paused");
   expect((await animation()).state).toBe("paused");
@@ -2853,7 +2853,7 @@ test("page tabs retain themed text, underlines and keyboard selection", async ({
       expect(rendered.underline).toBe("1");
       expect(contrast(rendered.count, rendered.background), `${theme.label} ${mode} count`).toBeGreaterThanOrEqual(4.5);
       const tabs = [findings, page.getByRole("tab", { name: /^Resolved/ }), page.getByRole("tab", { name: /^Dismissed/ }),
-        page.getByRole("tab", { name: "Code", exact: true }), page.getByRole("tab", { name: "Overview", exact: true }), history];
+        page.getByRole("tab", { name: "Overview", exact: true }), page.getByRole("tab", { name: "Changes", exact: true }), history];
       for (let index = 1; index < tabs.length; index++) {
         await tabs[index - 1].press("ArrowRight");
         await expect(tabs[index]).toHaveAttribute("aria-selected", "true");
@@ -3408,7 +3408,7 @@ test("a running review lists found candidates and verified fixes with their GitH
   const candidates = page.getByRole("region", { name: "Candidate assessment", exact: true });
   const card = candidates.locator("[data-slot=finding-card]");
   await expect(card).toContainText("Found while the review runs.");
-  await expect(card).toContainText("Found · awaiting assessment");
+  await expect(card).toContainText("Awaiting assessment");
   await expect(candidates.getByRole("button", { name: /Found while the review runs/ })).toHaveCount(0);
   await page.getByRole("tab", { name: "Resolved 4", exact: true }).click();
   const fixes = page.getByRole("region", { name: "Findings resolved by this run", exact: true });
@@ -3950,7 +3950,6 @@ test("run coverage shows compact file rows and reveals the remaining saved scope
   await expect(coverage.getByRole("link", { name: "baseline review" })).toHaveAttribute("href", "/runs/baseline?tab=coverage");
   const reviewed = coverage.getByRole("region", { name: "Reviewed files", exact: true });
   const gaps = coverage.getByRole("region", { name: "Files not reviewed", exact: true });
-  await expect(coverage.getByText("See which files were reviewed or reused from earlier runs, and why others were left unreviewed.", { exact: true })).toBeVisible();
   await expect(coverage.getByRole("heading", { name: "Coverage", exact: true })).toHaveCount(0);
   await expect(coverage.getByRole("textbox")).toHaveCount(0);
   await expect(coverage.getByRole("button", { name: "Filters", exact: true })).toHaveCount(0);
@@ -6513,7 +6512,6 @@ test("assessments paginate on the backend and reset pages when filters change", 
   const cards = list.locator("[data-slot=finding-card]");
   await expect(cards).toHaveCount(10);
   await expect(list.getByRole("heading", { name: "Candidate assessment", exact: true })).toHaveCount(0);
-  await expect(list).toContainText("Proposed findings are checked against evidence and earlier reviews before becoming new comments.");
   await expect(list.getByText("23 of 23 assessments", { exact: true })).toHaveClass("sr-only");
   await list.getByRole("button", { name: "Next assessments" }).scrollIntoViewIfNeeded();
   await page.screenshot({ path: `../.impeccable/review/assessment-pagination-${info.project.name}.png`, animations: "disabled" });

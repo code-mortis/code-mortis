@@ -2,8 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from "react-router-dom";
 import { normalizeReviewFilters, reviewFilterKeys, reviewFilterPrefixes, withReviewFilters, type ReviewFilterKey, type ReviewFilterScope } from "../lib/review-filters";
 
-export function useReviewFilters(scope: ReviewFilterScope, { enabled = true, legacyTab }: {
-  enabled?: boolean; legacyTab?: "findings";
+export function useReviewFilters(scope: ReviewFilterScope, { enabled = true, legacyTab, allPages = false }: {
+  /** allPages: the PR board pages every status with the "pull" filters, so a change resets all of them. */
+  enabled?: boolean; legacyTab?: "findings"; allPages?: boolean;
 } = {}) {
   const [raw, setParams] = useSearchParams();
   const navigate = useNavigate();
@@ -25,7 +26,7 @@ export function useReviewFilters(scope: ReviewFilterScope, { enabled = true, leg
     if (enabled && needsNormalization) setParams(normalizedQuery, { replace: true, state: location.state });
   }, [enabled, needsNormalization, normalizedQuery, setParams, location.state]);
   function resetPages(params: URLSearchParams) {
-    for (const status of scope === "pull" || scope === "run" ? ["open"] : scope === "resolved" || scope === "dismissed" ? [scope] : []) params.delete(`${status}_page`);
+    for (const status of allPages ? ["open", "resolved", "dismissed"] : scope === "pull" || scope === "run" ? ["open"] : scope === "resolved" || scope === "dismissed" ? [scope] : []) params.delete(`${status}_page`);
     return params;
   }
   const search = useCallback((value: string) => {
@@ -34,7 +35,7 @@ export function useReviewFilters(scope: ReviewFilterScope, { enabled = true, leg
     if (value.trim()) next.set(key, value); else next.delete(key);
     navigate({ search: resetPages(withReviewFilters(next, normalizeReviewFilters(next, scope), scope)).toString() },
       { replace: true, state: location.state });
-  }, [rawQuery, scope, navigate, location.state]);
+  }, [rawQuery, scope, allPages, navigate, location.state]);
   function change(key: ReviewFilterKey, values: string[]) {
     const next = new URLSearchParams(raw);
     const name = `${reviewFilterPrefixes[scope]}${key}`;
