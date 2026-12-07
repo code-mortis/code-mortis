@@ -272,7 +272,9 @@ def execute(connection, credentials, context, *, instructions, schema, validator
         if (plan.snapshot["connection"] != connection or any(plan.snapshot["revisions"].get(k) != v for k, v in target.items())
                 or plan.run_id != run_id or plan.scan_id != scan_id or plan.snapshot["initiator_id"] != actor_id
                 or {key: value for key, value in plan.snapshot["settings"].items()
-                    if key not in {"workflow_contract", "max_evidence_rounds"}} != config.get("settings", config.get("limits", {}))):
+                    # The analysis plan adds these execution keys; incremental reviews always add a comparison.
+                    if key not in {"workflow_contract", "max_evidence_rounds", "comparison"}}
+                != config.get("settings", config.get("limits", {}))):
             raise ValueError("The existing workflow plan has a different owner or immutable source")
         output_cap = options.get("max_output_tokens") if scan or job.kind == "repository_chat" else None
         request = request.model_copy(update={"max_output_tokens": output_cap or analysis.output_token_limit(token_policy)})

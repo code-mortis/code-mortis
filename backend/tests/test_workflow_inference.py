@@ -95,6 +95,22 @@ def test_request_identity_cannot_reuse_a_different_context_or_settings(workflow)
     assert len(workflow["wire"]) == 1
 
 
+def test_incremental_analysis_plan_accepts_assessment_in_the_same_job(workflow, monkeypatch):
+    persist = workflow_inference.analysis.persist_plan
+
+    def incremental(db, job_id, specification):
+        # An incremental analysis plan saves its comparison signature even without a reusable baseline.
+        specification.settings = {**specification.settings, "comparison": {"signature": "s"}}
+        return persist(db, job_id, specification)
+
+    monkeypatch.setattr(workflow_inference.analysis, "persist_plan", incremental)
+    assert call(workflow) == ({"ok": True}, {"tokens": 12})
+    assert call(workflow, task_key="candidate:1") == ({"ok": True}, {"tokens": 12})
+    with transaction() as db:
+        assert db.scalar(select(AnalysisPlan)).snapshot["settings"]["comparison"] == {"signature": "s"}
+    assert len(workflow["wire"]) == 2
+
+
 @pytest.mark.parametrize("change", ["claim", "job_kind", "credentials", "cancelled"])
 def test_changed_owner_or_credentials_fail_before_consumption(workflow, change):
     with transaction() as db:
