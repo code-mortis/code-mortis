@@ -222,6 +222,7 @@ def append_task(db, job_id: str, job_attempt: int, parent_task_id: str, specific
     if type(limit) is not int or not 0 <= limit <= 4:
         raise ValueError("Invalid evidence round limit")
     plan_keys = {task["key"] for task in plan.snapshot["tasks"]}
+    plan_keys |= {key + SECOND_PASS_SUFFIX for key in plan_keys}  # Second-pass tasks root their own rounds.
     root, depth, seen = parent, 1, set()
     while root.key not in plan_keys and root.dependencies:
         if len(root.dependencies) != 1 or root.id in seen:
@@ -298,6 +299,34 @@ def split_task(db, job_id, job_attempt, parent_task_id, specifications):
         tasks.append(task)
     db.flush()
     return tasks
+
+
+SECOND_PASS_SUFFIX = ":discovery:2"
+
+
+def second_pass_task(db, job_id, job_attempt, plan_id, specification: TaskSpec):
+    """Freeze one second discovery pass over a subset of a planned task's units; None when saved inputs differ."""
+    specification = TaskSpec.model_validate(specification.model_dump(mode="json"))
+    job = db.scalar(select(Job).where(Job.id == job_id).with_for_update())
+    plan = db.get(AnalysisPlan, plan_id)
+    planned = next((task for task in plan.snapshot["tasks"]
+                    if specification.key == task["key"] + SECOND_PASS_SUFFIX), None) if plan else None
+    if (not plan or plan.job_id != job_id or not owner_live(db, plan) or not job_live(job, job_attempt, now())
+            or plan.snapshot["settings"].get("second_pass") not in {"all", "candidates"}
+            or planned is None or specification.stage != "analysis" or specification.dependencies
+            or not specification.scope or any(scope not in planned["scope"] for scope in specification.scope)):
+        raise ValueError("A second discovery pass must narrow a planned task of a live review")
+    task = db.scalar(select(AnalysisTask).where(AnalysisTask.plan_id == plan.id,
+                                               AnalysisTask.key == specification.key))
+    if task:
+        # A resumed first pass can change which units qualify; the saved pass stays immutable.
+        return task if task.input_hash == specification.input_hash and task.scope == specification.scope else None
+    task = AnalysisTask(id=fingerprint([plan.id, specification.key]), plan_id=plan.id, key=specification.key,
+                        stage="analysis", input_hash=specification.input_hash, scope=specification.scope,
+                        dependencies=[])
+    db.add(task)
+    db.flush()
+    return task
 
 
 def workflow_task(db, plan_id, job_attempt, specification: TaskSpec):

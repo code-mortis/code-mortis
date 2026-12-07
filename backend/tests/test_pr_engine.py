@@ -1186,3 +1186,129 @@ def test_output_recovery_narrows_three_units_without_losing_source_diff_rules_or
         with pytest.raises(ValueError, match="assigned"):
             engine.validate_result(final(child) | {"completed_units": [unit.key for unit in value.units]},
                                    child, child.sources, CREDENTIALS)
+
+
+def second_pass_run(monkeypatch, mode, responses, *, accept=lambda batch: True):
+    one, two = unit(), unit(key="u2", start=2)
+    value = plan([one, two])
+    value.batches = [[one], [two]]
+    batches = prepared(value)
+    ledger = Ledger(batches, responses(batches))
+    registered = []
+
+    def register_second_pass(second):
+        registered.extend(second)
+        accepted = [batch for batch in second if accept(batch)]
+        for batch in accepted:
+            ledger.rows[batch.key] = {"id": batch.key, "status": "pending", "result": None,
+                                      "input_hash": batch.spec.input_hash, "usage_tokens": None}
+        return accepted
+
+    monkeypatch.setattr(llm, "execute_task", ledger.execute)
+    monkeypatch.setattr(engine.inference_admission, "cancel_task_waiter", lambda *_args: None)
+    result = engine.review(None, {}, value, batches, job_id="job", job_attempt=1, credentials=dict(CREDENTIALS),
+        authorize=lambda: None, register_task=ledger.register, load_task=ledger.rows.get,
+        second_pass=mode, register_second_pass=register_second_pass)
+    return result, registered, ledger
+
+
+def second_finding(batch):
+    return {**finding(batch), "content": "Missed failure path", "trigger": "Retry after timeout"}
+
+
+def test_second_pass_candidates_revisits_only_units_with_first_pass_candidates(monkeypatch):
+    def responses(batches):
+        second = engine.native.second_pass_batches(batches[:1], {"u1": {"status": "completed", "comments": []}})
+        return [response(final(batches[0], [finding(batches[0])])), response(final(batches[1])),
+                response(final(second[0]))]
+
+    (status, report, comments), registered, ledger = second_pass_run(monkeypatch, "candidates", responses)
+    # Only u1 nominated a candidate in the first pass, so only u1 is revisited.
+    assert [batch.units[0].key for batch in registered] == ["u1"]
+    assert registered[0].key.endswith(analysis.SECOND_PASS_SUFFIX)
+    assert status == "completed" and report["second_pass"]["status"] == "completed"
+    assert report["second_pass"]["selection"] == "candidates" and report["second_pass"]["added_candidates"] == 0
+    assert [unit["key"] for unit in report["second_pass"]["units"]] == ["u1"]
+    assert len(comments) == 1 and len(ledger.calls) == 3
+
+
+def test_second_pass_adds_only_new_candidates_and_counts_its_tokens(monkeypatch):
+    holder = {}
+
+    def responses(batches):
+        holder["batches"] = batches
+        return [response(final(batches[0], [finding(batches[0])]), tokens=10), response(final(batches[1]), tokens=10)]
+
+    one, two = unit(), unit(key="u2", start=2)
+    value = plan([one, two])
+    value.batches = [[one], [two]]
+    batches = prepared(value)
+    second = engine.native.second_pass_batches(batches, {"u1": {"status": "completed", "comments": []},
+                                                          "u2": {"status": "completed", "comments": []}})
+    first_result = final(batches[0], [finding(batches[0])])
+    replies = [response(first_result, tokens=10), response(final(batches[1]), tokens=10),
+               response(final(second[0], [finding(second[0]), second_finding(second[0])]), tokens=5),
+               response(final(second[1]), tokens=5)]
+    (status, report, comments), registered, _ledger = second_pass_run(monkeypatch, "all", lambda _batches: replies)
+    assert [batch.key for batch in registered] == [batch.key for batch in second]
+    assert status == "completed" and "selection" not in report["second_pass"]
+    # The repeated allegation is dropped; the new one joins the first-pass result.
+    assert report["second_pass"]["added_candidates"] == 1
+    assert sorted(comment["content"] for comment in comments) == ["Incorrect value", "Missed failure path"]
+    assert report["summary"]["total_tokens"] == 30 and report["summary"]["findings"] == 2
+
+
+def test_failed_or_changed_second_pass_keeps_first_findings_and_marks_partial(monkeypatch):
+    def responses(batches):
+        return [response(final(batches[0], [finding(batches[0])])), response(final(batches[1])),
+                InferenceError("refusal", "refused", usage=Usage(total_tokens=4))]
+
+    (status, report, comments), registered, _ledger = second_pass_run(
+        monkeypatch, "all", responses, accept=lambda batch: batch.units[0].key == "u1")
+    assert len(registered) == 2 and status == "partial"
+    assert report["manifest"]["coverage"]["completed"] and not report["manifest"]["coverage"]["failed"]
+    assert {unit["key"]: unit["error"] for unit in report["second_pass"]["units"]} == {"u1": "refusal", "u2": "inputs_changed"}
+    assert {error["message"] for error in report["errors"]} == {"second_pass_refusal", "second_pass_inputs_changed"}
+    assert len(comments) == 1
+
+
+def test_second_pass_off_sends_no_extra_requests(monkeypatch):
+    def responses(batches):
+        return [response(final(batches[0], [finding(batches[0])])), response(final(batches[1]))]
+
+    (status, report, _comments), registered, ledger = second_pass_run(monkeypatch, "off", responses)
+    assert status == "completed" and "second_pass" not in report and not registered and len(ledger.calls) == 2
+
+
+def test_deadline_before_second_pass_registration_keeps_first_pass_results(monkeypatch):
+    def responses(batches):
+        return [response(final(batches[0], [finding(batches[0])])), response(final(batches[1]))]
+
+    def expired(_batch):
+        raise TimeoutError("The PR analysis reached its configured deadline")
+
+    (status, report, comments), _registered, ledger = second_pass_run(monkeypatch, "all", responses, accept=expired)
+    assert status == "partial" and len(comments) == 1 and len(ledger.calls) == 2
+    assert len(report["manifest"]["coverage"]["completed"]) == 1
+    assert {unit["error"] for unit in report["second_pass"]["units"]} == {"deadline"}
+
+
+def test_saved_second_pass_that_no_longer_runs_keeps_its_unknown_usage(monkeypatch):
+    def responses(batches):
+        return [response(final(batches[0], [finding(batches[0])]), tokens=10), response(final(batches[1]), tokens=10)]
+
+    one, two = unit(), unit(key="u2", start=2)
+    value = plan([one, two])
+    value.batches = [[one], [two]]
+    batches = prepared(value)
+    ledger = Ledger(batches, responses(batches))
+    # An earlier attempt froze and dispatched this pass, but its consumption is unknown.
+    ledger.rows[batches[0].key + analysis.SECOND_PASS_SUFFIX] = {"id": "old", "status": "uncertain", "result": None,
+                                                                 "input_hash": "0" * 64, "usage_tokens": None}
+    monkeypatch.setattr(llm, "execute_task", ledger.execute)
+    monkeypatch.setattr(engine.inference_admission, "cancel_task_waiter", lambda *_args: None)
+    status, report, _comments = engine.review(None, {}, value, batches, job_id="job", job_attempt=1,
+        credentials=dict(CREDENTIALS), authorize=lambda: None, register_task=ledger.register, load_task=ledger.rows.get,
+        second_pass="candidates", register_second_pass=lambda _batches: [])
+    assert status == "partial" and report["summary"]["total_tokens"] is None
+    assert report["second_pass"]["units"] == [{"key": "u1", "path": "app.py", "status": "failed", "error": "inputs_changed"}]

@@ -24,7 +24,7 @@ from code_mortis.models import (
     SecurityActivity,
     SecurityScan,
 )
-from code_mortis.schemas.analysis import PlanSpec
+from code_mortis.schemas.analysis import PlanSpec, TaskSpec
 from code_mortis.schemas.common import RepoSettings
 
 
@@ -507,3 +507,36 @@ def test_prune_keeps_recent_active_workflow_and_referenced_jobs(seed):
     with transaction() as db:
         assert set(db.scalars(select(Job.id))) == {
             "analysis-job", "recent-done", "old-queued", "old-failed", "old-review"}
+
+
+def test_second_pass_tasks_freeze_once_narrow_planned_scope_and_root_their_rounds(seed):
+    scope = [{"unit_key": "u1", "path": "src/a.py"}, {"unit_key": "u2", "path": "src/a.py"}]
+    plan, tasks = planned(seed, settings={"concurrency": 1, "second_pass": "candidates", "max_evidence_rounds": 2},
+                          tasks=[{"key": "a", "stage": "analysis", "input_hash": "d" * 64, "scope": scope}])
+    second = TaskSpec(key="a" + analysis.SECOND_PASS_SUFFIX, stage="analysis", input_hash="e" * 64, scope=scope[:1])
+    with transaction() as db:
+        task = analysis.second_pass_task(db, "analysis-job", 1, plan, second)
+        assert task.dependencies == [] and task.scope == scope[:1]
+        assert analysis.second_pass_task(db, "analysis-job", 1, plan, second).id == task.id
+        # A resumed first pass that changes the selection cannot rewrite the saved pass.
+        assert analysis.second_pass_task(db, "analysis-job", 1, plan, second.model_copy(update={"scope": scope})) is None
+        for invalid in (second.model_copy(update={"key": "b" + analysis.SECOND_PASS_SUFFIX}),
+                        second.model_copy(update={"scope": [{"unit_key": "u3", "path": "src/c.py"}]}),
+                        second.model_copy(update={"dependencies": ["a"]})):
+            with pytest.raises(ValueError, match="second discovery pass"):
+                analysis.second_pass_task(db, "analysis-job", 1, plan, invalid)
+        second_id = task.id
+    lease = claim(second_id)
+    assert lease is not None and analysis.finish_task(lease, usage_tokens=5, result={"kind": "expansion"})
+    with transaction() as db:
+        round_task = analysis.append_task(db, "analysis-job", 1, second_id, TaskSpec(
+            key=second.key + ":round:1:" + "0" * 16, stage="analysis", input_hash="f" * 64,
+            scope=scope[:1], dependencies=[second.key]))
+        assert round_task.dependencies == [second_id]
+
+
+def test_second_pass_tasks_require_the_plan_setting(seed):
+    plan, _tasks = planned(seed)
+    with transaction() as db, pytest.raises(ValueError, match="second discovery pass"):
+        analysis.second_pass_task(db, "analysis-job", 1, plan, TaskSpec(
+            key="a" + analysis.SECOND_PASS_SUFFIX, stage="analysis", input_hash="e" * 64, scope=[{"path": "src/a.py"}]))

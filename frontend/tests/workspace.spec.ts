@@ -9868,7 +9868,7 @@ function applyRuleChange(rules: Schema["StoredReviewRule"][], change: Schema["Re
 
 const organizationDefaults: Schema["OrganizationSettingsOut"] = {
   account: "acme", connection_id: null, updated_at: null,
-  review: { model: "", automatic: true, include_bot_prs: false, auto_resolve: false, effort: "medium", review_sensitivity: "balanced", language: "English" },
+  review: { model: "", automatic: true, include_bot_prs: false, auto_resolve: false, effort: "medium", review_sensitivity: "balanced", second_pass: "off", language: "English" },
   scan: { effort: "high", concurrency: 4, exclusions: "" }, chat: { enabled: true }, context: { exclusions: "", background: "" },
   monthly_token_cap: null, usage: { month: "2026-10-01", tokens: 8_250_000 },
 };

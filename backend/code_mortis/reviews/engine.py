@@ -301,7 +301,7 @@ def _report(plan, prepared, outcomes, *, tokens, status=None):
 def review(repo, env, plan, prepared, *, job_id, job_attempt, credentials, authorize,
            register_task, load_task, stopped=lambda: False, progress=lambda value: None, check_admission=None,
            limit_source_tools=True, register_recovery=None, recovery_policy=analysis.OUTPUT_RECOVERY_POLICY,
-           rolling_budget=False):
+           rolling_budget=False, second_pass="off", register_second_pass=None):
     """Execute or replay immutable task rows. Callbacks own plan/Job fencing and durable append.
 
     load_task(key) returns {id,status,result,input_hash,usage_tokens,pending_reason,error_code};
@@ -310,13 +310,16 @@ def review(repo, env, plan, prepared, *, job_id, job_attempt, credentials, autho
     frozen context only, the adapter may supply a validated final replay_result and
     replay_usage summing its immutable chain after validating the original plan/scope.
     Unknown consumption never causes this executor to retry or replace the saved task.
+    With second_pass "all" or "candidates", register_second_pass(batches) freezes the Engine's second
+    discovery pass after the first and returns the batches whose saved inputs still match.
     """
     reported_outcomes, task_usage = {}, {}
+    second_report, discovery_pass = None, 1
     waiting_ids = set()
     visited = {batch.key: set() for batch in prepared}
     outstanding = len(prepared)
 
-    async def recover(batch, request, row, sources, client, root_key, batch_outcomes):
+    async def recover(batch, request, row, sources, client, root_key, batch_outcomes, sink):
         if (register_recovery is None or ":unit:" in batch.key
                 or recovery_policy == "split-units/v1" and len(batch.units) <= 1
                 or not row or row["status"] != "failed"
@@ -332,10 +335,11 @@ def review(repo, env, plan, prepared, *, job_id, job_attempt, credentials, autho
         for unit in batch.units:
             batch_outcomes[unit.key] = {"status": "running"}
         for child in recovered:
-            await execute_batch(child, client, batch_outcomes, root_key=root_key, final_only=True)
-            await save_progress(batch_outcomes)
+            await execute_batch(child, client, batch_outcomes, root_key=root_key, final_only=True, sink=sink)
+            await sink(batch_outcomes)
 
-    async def execute_batch(batch, client, outcomes, *, root_key=None, final_only=False):
+    async def execute_batch(batch, client, outcomes, *, root_key=None, final_only=False, sink=None):
+        sink = sink or save_progress  # Second-pass outcomes must never replace first-pass coverage.
         root_key = root_key or batch.key
         if stopped():
             raise ReviewStopped("Review cancelled or superseded")
@@ -379,7 +383,7 @@ def review(repo, env, plan, prepared, *, job_id, job_attempt, credentials, autho
                 task_usage[key] = row.get("usage_tokens")
                 for unit in batch.units:
                     outcomes[unit.key] = {"status": "failed", "error": row.get("error_code") or row["status"]}
-                await recover(batch, request, {**row, "key": key}, sources, client, root_key, outcomes)
+                await recover(batch, request, {**row, "key": key}, sources, client, root_key, outcomes, sink)
                 break
             expansion_sources = []
             usage = row.get("usage_tokens")
@@ -421,7 +425,7 @@ def review(repo, env, plan, prepared, *, job_id, job_attempt, credentials, autho
                     task_usage[key] = (failed.get("usage_tokens") if failed and failed["status"] != "pending"
                                        else exc.usage.total_tokens)
                     if failed:
-                        await recover(batch, request, {**failed, "key": key}, sources, client, root_key, outcomes)
+                        await recover(batch, request, {**failed, "key": key}, sources, client, root_key, outcomes, sink)
                     break
                 if response is None:
                     waiting_ids.add(row["id"])
@@ -519,59 +523,129 @@ def review(repo, env, plan, prepared, *, job_id, job_attempt, credentials, autho
                          else "running")
                 items[item.path] = {"status": state}
             await asyncio.to_thread(progress, {"phase": "analysis", "selected": len(plan.selected),
+                **({"discovery_pass": 2} if discovery_pass == 2 else {}),
                 "completed": sum(value["status"] == "completed" for value in items.values()),
                 **({"reused": len(reused)} if reused else {}),
                 "failed": sum(value["status"] == "failed" for value in items.values()), "items": items,
                 "completed_units": sum(value["status"] == "completed" for value in reported_outcomes.values()),
                 "selected_units": sum(len(batch.units) for batch in prepared)})
 
-    async def execute():
-        await save_progress({})
+    async def run_batches(batches, client, sink):
+        nonlocal outstanding
         queue = asyncio.Queue()
-        for batch in prepared:
+        for batch in batches:
             queue.put_nowait(batch)
-        concurrency = prepared[0].options.get("concurrency", 2) if prepared else 1
+        concurrency = batches[0].options.get("concurrency", 2) if batches else 1
         if type(concurrency) is not int or not 1 <= concurrency <= 8:
             raise ValueError("Analysis concurrency must be between one and eight")
-        async with llm.http_client() as client:
-            async def worker():
-                nonlocal outstanding
-                while not queue.empty():
-                    batch = queue.get_nowait()
-                    batch_outcomes = {}
-                    try:
-                        try:
-                            await execute_batch(batch, client, batch_outcomes)
-                        except TimeoutError:
-                            for key in visited[batch.key]:
-                                try:
-                                    row = await asyncio.to_thread(load_task, key)
-                                except TimeoutError:
-                                    task_usage[key] = None
-                                    continue
-                                if row:
-                                    task_usage[key] = row.get("usage_tokens")
-                            for unit in batch.units:
-                                if batch_outcomes.get(unit.key, {}).get("status") != "completed":
-                                    batch_outcomes[unit.key] = {"status": "failed", "error": "deadline"}
-                        await save_progress(batch_outcomes)
-                    finally:
-                        outstanding -= 1
-                        queue.task_done()
 
-            workers = [asyncio.create_task(worker()) for _ in range(min(concurrency, len(prepared)))]
-            try:
-                await asyncio.gather(*workers)
-            finally:
-                for worker_task in workers:
-                    worker_task.cancel()
-                await asyncio.gather(*workers, return_exceptions=True)
-                await asyncio.gather(*(asyncio.to_thread(inference_admission.cancel_task_waiter, identity, job_id, job_attempt)
-                                       for identity in waiting_ids))
+        async def worker():
+            nonlocal outstanding
+            while not queue.empty():
+                batch = queue.get_nowait()
+                batch_outcomes = {}
+                try:
+                    try:
+                        await execute_batch(batch, client, batch_outcomes, sink=sink)
+                    except TimeoutError:
+                        for key in visited[batch.key]:
+                            try:
+                                row = await asyncio.to_thread(load_task, key)
+                            except TimeoutError:
+                                task_usage[key] = None
+                                continue
+                            if row:
+                                task_usage[key] = row.get("usage_tokens")
+                        for unit in batch.units:
+                            if batch_outcomes.get(unit.key, {}).get("status") != "completed":
+                                batch_outcomes[unit.key] = {"status": "failed", "error": "deadline"}
+                    await sink(batch_outcomes)
+                finally:
+                    outstanding -= 1
+                    queue.task_done()
+
+        workers = [asyncio.create_task(worker()) for _ in range(min(concurrency, len(batches)))]
+        try:
+            await asyncio.gather(*workers)
+        finally:
+            for worker_task in workers:
+                worker_task.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+            await asyncio.gather(*(asyncio.to_thread(inference_admission.cancel_task_waiter, identity, job_id, job_attempt)
+                                   for identity in waiting_ids))
+
+    async def run_second_pass(client):
+        nonlocal outstanding, discovery_pass, second_report
+        # Same Engine selection and merge as mortis_engine.review.execution; it shares the analysis budget.
+        batches = native.second_pass_batches([batch for batch in prepared if not batch.error], reported_outcomes,
+                                             True if second_pass == "all" else second_pass)
+        rejected = "inputs_changed"
+        try:
+            accepted = await asyncio.to_thread(register_second_pass, batches) if batches else []
+        except TimeoutError:
+            accepted, rejected = [], "deadline"
+        accepted_keys = {batch.key for batch in accepted}
+        # A pass saved by an earlier attempt that no longer runs keeps its consumption in the report.
+        # shortcut: only the root task is counted, not its evidence rounds; count the chain if those become common.
+        for key in ({batch.key + analysis.SECOND_PASS_SUFFIX for batch in prepared} - accepted_keys):
+            row = await asyncio.to_thread(load_task, key)
+            if row and (row["status"] != "pending" or row.get("usage_tokens")):
+                task_usage[key] = row.get("usage_tokens")
+        second_outcomes = {}
+
+        async def collect(batch_outcomes):
+            second_outcomes.update(batch_outcomes)
+
+        for batch in accepted:
+            visited[batch.key] = set()
+        outstanding, discovery_pass = len(accepted), 2
+        await save_progress({})
+        await run_batches(accepted, client, collect)
+        second_report = {"status": "completed" if batches else "skipped", "units": [], "added_candidates": 0,
+                         **({"selection": "candidates"} if second_pass == "candidates" else {})}
+
+        def identity(comment):
+            return analysis.fingerprint({key: comment.get(key) for key in (
+                "path", "source_sha", "start_line", "end_line", "content", "trigger", "consequence")})
+
+        for batch in batches:
+            for unit in batch.units:
+                outcome = (second_outcomes.get(unit.key, {"status": "failed", "error": "incomplete_analysis"})
+                           if batch.key in accepted_keys else {"status": "failed", "error": rejected})
+                second_report["units"].append({"key": unit.key, "path": unit.path,
+                    **{key: value for key, value in outcome.items() if key != "comments"}})
+                if outcome["status"] != "completed":
+                    second_report["status"] = "partial"
+                    continue
+                existing = reported_outcomes[unit.key]["comments"]
+                seen = {identity(comment) for comment in existing}
+                for comment in outcome.get("comments", []):
+                    if identity(comment) not in seen:
+                        existing.append(comment)
+                        seen.add(identity(comment))
+                        second_report["added_candidates"] += 1
+
+    async def execute():
+        await save_progress({})
+        async with llm.http_client() as client:
+            await run_batches(prepared, client, save_progress)
+            if second_pass in {"all", "candidates"} and register_second_pass and not plan.limit_reason:
+                await run_second_pass(client)
 
     asyncio.run(execute())
     tokens = None if any(value is None for value in task_usage.values()) else sum(task_usage.values())
-    return _report(plan, prepared, reported_outcomes, tokens=tokens)
+    status, report, comments = _report(plan, prepared, reported_outcomes, tokens=tokens)
+    if second_report is not None:
+        # First-pass findings and coverage survive; a failed second pass only makes the review partial.
+        report["second_pass"] = second_report
+        failures = [unit for unit in second_report["units"] if unit["status"] != "completed"]
+        report["errors"].extend({"path": unit["path"], "message": "second_pass_" + unit.get("error", "incomplete_analysis")}
+                                for unit in failures)
+        if failures:
+            if status == "completed":
+                status = report["manifest"]["terminal_state"] = "partial"
+            report["summary"]["budget_exceeded"] |= any(unit.get("error") == "budget" for unit in failures)
+    return status, report, comments
 
 
 class AnalysisPending(Exception):
