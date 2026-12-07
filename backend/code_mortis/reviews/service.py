@@ -203,8 +203,8 @@ def create_run(
         run_options = {key: value for key, value in run.config.items() if key != "head_ref"}
         config_matches = {**run_options, "planner_version": config["planner_version"],
                           "assessment_contract": config["assessment_contract"],
+                          # A run without the test target marker has a narrower scope; it is not reused.
                           "settings": {"incremental_reviews": False, "second_pass": "off",
-                                       "_test_target_policy": planning.TEST_TARGET_POLICY,
                                        **run.config.get("settings", {})},
                           "budget_schedule": config["budget_schedule"]} == config
         if run.head_sha == pr.head_sha and run.base_sha == pr.base_sha and config_matches:

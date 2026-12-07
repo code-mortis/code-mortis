@@ -540,3 +540,12 @@ def test_second_pass_tasks_require_the_plan_setting(seed):
     with transaction() as db, pytest.raises(ValueError, match="second discovery pass"):
         analysis.second_pass_task(db, "analysis-job", 1, plan, TaskSpec(
             key="a" + analysis.SECOND_PASS_SUFFIX, stage="analysis", input_hash="e" * 64, scope=[{"path": "src/a.py"}]))
+
+
+def test_second_pass_tasks_narrow_only_planned_analysis_tasks(seed):
+    scope = [{"unit_key": "u1", "path": "src/a.py"}]
+    plan, _tasks = planned(seed, settings={"concurrency": 1, "second_pass": "all"},
+                           tasks=[{"key": "a", "stage": "assessment", "input_hash": "d" * 64, "scope": scope}])
+    with transaction() as db, pytest.raises(ValueError, match="second discovery pass"):
+        analysis.second_pass_task(db, "analysis-job", 1, plan, TaskSpec(
+            key="a" + analysis.SECOND_PASS_SUFFIX, stage="analysis", input_hash="e" * 64, scope=scope))

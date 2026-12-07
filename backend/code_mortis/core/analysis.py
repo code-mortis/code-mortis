@@ -313,7 +313,8 @@ def second_pass_task(db, job_id, job_attempt, plan_id, specification: TaskSpec):
                     if specification.key == task["key"] + SECOND_PASS_SUFFIX), None) if plan else None
     if (not plan or plan.job_id != job_id or not owner_live(db, plan) or not job_live(job, job_attempt, now())
             or plan.snapshot["settings"].get("second_pass") not in {"all", "candidates"}
-            or planned is None or specification.stage != "analysis" or specification.dependencies
+            or planned is None or planned["stage"] != "analysis" or specification.stage != "analysis"
+            or specification.dependencies
             or not specification.scope or any(scope not in planned["scope"] for scope in specification.scope)):
         raise ValueError("A second discovery pass must narrow a planned task of a live review")
     task = db.scalar(select(AnalysisTask).where(AnalysisTask.plan_id == plan.id,

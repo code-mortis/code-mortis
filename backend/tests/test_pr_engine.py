@@ -1188,7 +1188,7 @@ def test_output_recovery_narrows_three_units_without_losing_source_diff_rules_or
                                    child, child.sources, CREDENTIALS)
 
 
-def second_pass_run(monkeypatch, mode, responses, *, accept=lambda batch: True):
+def second_pass_run(monkeypatch, mode, responses, *, accept=lambda batch: True, progress=lambda value: None):
     one, two = unit(), unit(key="u2", start=2)
     value = plan([one, two])
     value.batches = [[one], [two]]
@@ -1208,7 +1208,7 @@ def second_pass_run(monkeypatch, mode, responses, *, accept=lambda batch: True):
     monkeypatch.setattr(engine.inference_admission, "cancel_task_waiter", lambda *_args: None)
     result = engine.review(None, {}, value, batches, job_id="job", job_attempt=1, credentials=dict(CREDENTIALS),
         authorize=lambda: None, register_task=ledger.register, load_task=ledger.rows.get,
-        second_pass=mode, register_second_pass=register_second_pass)
+        progress=progress, second_pass=mode, register_second_pass=register_second_pass)
     return result, registered, ledger
 
 
@@ -1222,7 +1222,11 @@ def test_second_pass_candidates_revisits_only_units_with_first_pass_candidates(m
         return [response(final(batches[0], [finding(batches[0])])), response(final(batches[1])),
                 response(final(second[0]))]
 
-    (status, report, comments), registered, ledger = second_pass_run(monkeypatch, "candidates", responses)
+    updates = []
+    (status, report, comments), registered, ledger = second_pass_run(monkeypatch, "candidates", responses,
+                                                                     progress=updates.append)
+    second_progress = [update["second_pass_units"] for update in updates if update.get("discovery_pass") == 2]
+    assert second_progress[0] == {"selected": 1, "completed": 0} and second_progress[-1] == {"selected": 1, "completed": 1}
     # Only u1 nominated a candidate in the first pass, so only u1 is revisited.
     assert [batch.units[0].key for batch in registered] == ["u1"]
     assert registered[0].key.endswith(analysis.SECOND_PASS_SUFFIX)

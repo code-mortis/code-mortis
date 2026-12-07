@@ -314,7 +314,7 @@ def review(repo, env, plan, prepared, *, job_id, job_attempt, credentials, autho
     discovery pass after the first and returns the batches whose saved inputs still match.
     """
     reported_outcomes, task_usage = {}, {}
-    second_report, discovery_pass = None, 1
+    second_report, discovery_pass, second_outcomes, second_units = None, 1, {}, 0
     waiting_ids = set()
     visited = {batch.key: set() for batch in prepared}
     outstanding = len(prepared)
@@ -523,7 +523,8 @@ def review(repo, env, plan, prepared, *, job_id, job_attempt, credentials, autho
                          else "running")
                 items[item.path] = {"status": state}
             await asyncio.to_thread(progress, {"phase": "analysis", "selected": len(plan.selected),
-                **({"discovery_pass": 2} if discovery_pass == 2 else {}),
+                **({"discovery_pass": 2, "second_pass_units": {"selected": second_units, "completed": sum(
+                    value["status"] == "completed" for value in second_outcomes.values())}} if discovery_pass == 2 else {}),
                 "completed": sum(value["status"] == "completed" for value in items.values()),
                 **({"reused": len(reused)} if reused else {}),
                 "failed": sum(value["status"] == "failed" for value in items.values()), "items": items,
@@ -575,7 +576,7 @@ def review(repo, env, plan, prepared, *, job_id, job_attempt, credentials, autho
                                    for identity in waiting_ids))
 
     async def run_second_pass(client):
-        nonlocal outstanding, discovery_pass, second_report
+        nonlocal outstanding, discovery_pass, second_report, second_units
         # Same Engine selection and merge as mortis_engine.review.execution; it shares the analysis budget.
         batches = native.second_pass_batches([batch for batch in prepared if not batch.error], reported_outcomes,
                                              True if second_pass == "all" else second_pass)
@@ -591,14 +592,14 @@ def review(repo, env, plan, prepared, *, job_id, job_attempt, credentials, autho
             row = await asyncio.to_thread(load_task, key)
             if row and (row["status"] != "pending" or row.get("usage_tokens")):
                 task_usage[key] = row.get("usage_tokens")
-        second_outcomes = {}
-
         async def collect(batch_outcomes):
             second_outcomes.update(batch_outcomes)
+            await save_progress({})
 
         for batch in accepted:
             visited[batch.key] = set()
         outstanding, discovery_pass = len(accepted), 2
+        second_units = sum(len(batch.units) for batch in accepted)
         await save_progress({})
         await run_batches(accepted, client, collect)
         second_report = {"status": "completed" if batches else "skipped", "units": [], "added_candidates": 0,

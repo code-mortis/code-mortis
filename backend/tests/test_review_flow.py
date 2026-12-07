@@ -510,6 +510,19 @@ def test_review_upgrade_reuses_active_same_revision(seed):
         assert "incremental_reviews" not in again.config["settings"]
 
 
+def test_active_run_without_test_target_policy_is_not_reused(seed):
+    with transaction() as db:
+        repo, pr, actor = db.get(Repository, 22), db.get(PullRequest, "pr"), db.get(User, 7)
+        first = reviews.create_run(db, pr, repo, "manual", actor)
+        legacy_settings = dict(first.config["settings"])
+        assert legacy_settings.pop("_test_target_policy") == planning.TEST_TARGET_POLICY
+        first.config = {**first.config, "settings": legacy_settings}
+        db.flush()
+        # The earlier run excludes test files, so a new request plans with the current scope.
+        again = reviews.create_run(db, pr, repo, "manual", actor)
+        assert again.id != first.id and again.config["settings"]["_test_target_policy"] == planning.TEST_TARGET_POLICY
+
+
 def test_supersession_refreshes_assessment_revision_before_withholding(seed):
     identity = new_run(assessed=True)
     with transaction() as db:
