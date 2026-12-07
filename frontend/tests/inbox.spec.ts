@@ -3,10 +3,13 @@ import { mkdir } from "node:fs/promises";
 import type { Schema } from "../src/api";
 
 // Icon buttons label themselves with a tooltip; focus opens it without a pointer.
-async function tooltip(target: Locator) {
-  await target.blur();
-  await target.focus();
-  return target.page().getByRole("tooltip");
+async function expectTooltip(target: Locator, text: string) {
+  // A close still pending from a click, scroll or focus return can land after the focus; focus again until it stays.
+  await expect(async () => {
+    await target.blur();
+    await target.focus();
+    await expect(target.page().getByRole("tooltip")).toHaveText(text, { timeout: 1000 });
+  }).toPass();
 }
 
 type Pull = Schema["InboxPullOut"];
@@ -557,7 +560,7 @@ test("ordering survives sharing, history and details and resets loaded pages", a
   await expect(active.getByRole("link").nth(2)).toContainText("Persist request filters");
   await page.reload();
   await expect(page.getByRole("button", { name: "Sort by Title", exact: true })).toBeVisible();
-  await expect(await tooltip(page.getByRole("button", { name: "Sort ascending", exact: true }))).toHaveText("Z to A");
+  await expectTooltip(page.getByRole("button", { name: "Sort ascending", exact: true }), "Z to A");
   await active.getByRole("link").first().click();
   await page.getByRole("navigation", { name: "Breadcrumb", exact: true }).getByRole("link", { name: "Inbox", exact: true, disabled: false }).click();
   await expect(page).toHaveURL(/\?state=open&ordering=-title$/);
@@ -581,7 +584,7 @@ test("ordering survives sharing, history and details and resets loaded pages", a
   await expect(page).toHaveURL(/\?state=open&ordering=created_at$/);
   await page.goto("/");
   await expect(page).toHaveURL(/\?state=open$/);
-  await expect(await tooltip(page.getByRole("button", { name: "Sort ascending", exact: true }))).toHaveText("Newest first");
+  await expectTooltip(page.getByRole("button", { name: "Sort ascending", exact: true }), "Newest first");
   await noOverflow(page);
 });
 
