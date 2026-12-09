@@ -1,11 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.1.10
 
+- Fixes assessment for repositories with **Incremental automatic reviews** on. Every candidate failed with "The existing workflow plan has a different owner or immutable source", so the review saved no findings and showed "Review complete with warnings". No provider call was made for these assessments. To assess the withheld candidates of an affected run, retry its assessment after the upgrade. The saved analysis stays and is not run again.
 - The App bundles [Mortis Engine 0.1.17](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.17). **Code Graph** now reads valid syntax that the Tree-sitter grammars reject, for example a bare `&` in a JSX attribute or Java module imports, and one file whose whole parse tree is an error no longer stops the extraction of a repository. Every enabled repository indexes again after the upgrade. Until then, review graph context is omitted. Reviews keep their reporting scope: the App does not turn on the low-severity review scope of Engine 0.1.17.
 - New **Second pass** review setting, for each repository and in the organization review defaults. The organization value is copied to new repositories and to existing repositories when an administrator applies the template. `Files with first-pass findings` revisits only review units where the first pass nominated a candidate. `All reviewed files` revisits every unit that the first pass completed. The pass asks for additional defects only, drops exact repeats, and sends new candidates to the normal assessment. It uses the same analysis token budget and deadline, so it uses more tokens. When it is on, incremental reviews analyze the full diff. If the second pass fails, the first-pass findings and coverage stay and the review is partial. The default is `Off`.
 - New reviews include test files as review targets, for example `test_*.py`, `*.test.ts` and files under `__tests__/`. A pull request that changes tests therefore uses more tokens. Fixtures, snapshots, `testdata` and generated files stay excluded. To exclude tests again, add their globs to the repository or organization exclusions, for example `tests/**, **/test_*.py, **/*.test.ts`. Runs started before the upgrade keep their saved scope.
-- Fixes assessment for repositories with **Incremental reviews** on. Every candidate failed with "The existing workflow plan has a different owner or immutable source", so the review saved no findings and showed "Review complete with warnings". No provider call was made for these assessments. To assess the withheld candidates of an affected run, retry its assessment after the upgrade. The saved analysis stays and is not run again.
+- Findings have a **Board** layout. Choose **List** or **Board** beside the finding filters on a pull request or on a repository's **Security** page. The pull request board has **Open**, **Resolved** and **Dismissed** columns. The security board has **Open**, **Accepted risk**, **False positive** and **Resolved** columns. Drag a card to change its status, if you have write access. A dismissal and each security change ask for a reason. Only a new scan resolves a security finding. This browser keeps your choice for each page.
+- The **Code** tab of a pull request is now **Changes**. Saved links still work. Toolbar buttons have shorter labels, for example **Review**, **Ask**, **View** and **Settings**. Candidates found during analysis show **Awaiting assessment**. A finding that waits for GitHub pulses in the list, and a failed sync shows **Sync needs attention**.
+
+### Upgrade
+
+Back up PostgreSQL and `CM_ENCRYPTION_KEY`. Drain review, chat and graph work before you replace the workers. Download `compose.yaml` and `manage.py` from the v0.1.10 GitHub Release into your existing Compose project. Keep its `.env` and volumes. Run `docker compose pull` followed by `docker compose up -d --wait --remove-orphans`.
+
+There are no migrations and no new environment variables since v0.1.9. The first incremental review after the upgrade analyzes all eligible files, because the Engine version is part of the comparison. Every repository with Code Graph enabled indexes again.
+
+For Coolify, set the image anchor in `compose.coolify.yaml` to `codemortis/code-mortis:0.1.10` after publication and redeploy the existing resource. [Coolify deployment instructions](https://github.com/code-mortis/code-mortis#deploy-with-coolify)
 
 ## 0.1.9
 
