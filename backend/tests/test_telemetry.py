@@ -123,6 +123,27 @@ def test_job_failure_is_persisted_and_reported_unless_it_retries(events, monkeyp
         assert "private-provider-key" not in job.error
 
 
+def test_final_github_transport_failure_is_reported_with_its_cause(events, monkeypatch):
+    monkeypatch.setattr(github.http_client(), "request", Mock(side_effect=httpx.RemoteProtocolError("private-provider-key")))
+    monkeypatch.setattr(github.time, "sleep", Mock())
+    monkeypatch.setattr(jobs, "execute", lambda *args: github.request(
+        "GET", "/repos/team/project/pulls/3", "installation-token",
+    ))
+    with transaction() as db:
+        job = enqueue(db, "sync_pr", {"repository_id": 22, "number": 3})
+        job.attempts = 2
+        db.flush()
+        job_id = job.id
+
+    jobs.execute_job(job_id)
+    event, = events
+    assert event["tags"]["job_attempt"] == 3 and event["tags"]["github_status"] == 503
+    exceptions = event["exception"]["values"]
+    assert [error["type"] for error in exceptions] == ["RemoteProtocolError", "GitHubError"]
+    assert all(error["value"] == "[redacted]" for error in exceptions)
+    assert "private-provider-key" not in json.dumps(events)
+
+
 @pytest.mark.parametrize("failure,delay,calls", [
     (httpx.Response(503, json={"message": "private-provider-key"}), 60, 2),
     (httpx.Response(503, headers={"Retry-After": "180"}, json={"message": "private-provider-key"}), 180, 1),
@@ -204,7 +225,11 @@ def test_worker_child_initializes_sentry(monkeypatch):
 
 @pytest.mark.parametrize("modules,service", [("code_mortis.main, code_mortis.jobs", "api"), ("code_mortis.jobs", "worker")])
 def test_importing_jobs_keeps_the_process_service_tag(modules, service):
-    code = f"import {modules}, sentry_sdk; print(sentry_sdk.get_isolation_scope()._tags['service'])"
+    # print returns None, so before_send drops the event and nothing reaches the network.
+    code = (f"import {modules}, sentry_sdk\n"
+            "sentry_sdk.get_client().options['before_send'] = lambda event, hint: print(event['tags']['service'])\n"
+            "sentry_sdk.capture_message('probe')")
     result = subprocess.run([sys.executable, "-c", code], env={**os.environ, "CM_SENTRY_DSN": DSN},
-                            capture_output=True, text=True, check=True)
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == service

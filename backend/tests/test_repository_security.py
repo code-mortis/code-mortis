@@ -771,14 +771,18 @@ def test_scan_setup_outage_fails_once_and_is_reported(seed, security_github, mon
             connection_id="connection", request_key=uid(), concurrency=1)).id
         job_id = db.scalar(select(Job.id).where(Job.kind == "security_scan"))
 
+    error = github.GitHubError(503, "GitHub could not be reached. Try again shortly.")
+
     def unavailable(*args, **kwargs):
-        raise github.GitHubError(503, "GitHub could not be reached. Try again shortly.")
+        raise error
 
     monkeypatch.setattr(security, "authorize", unavailable)
     jobs.execute_job(job_id)
     with transaction() as db:
-        assert db.get(SecurityScan, scan_id).status == db.get(Job, job_id).status == "failed"
-    assert len(reported) == 1
+        scan, job = db.get(SecurityScan, scan_id), db.get(Job, job_id)
+        assert scan.status == job.status == "failed"
+        assert scan.error == job.error == str(error)
+    assert reported == [error]
 
 
 @pytest.mark.parametrize("kind, gate", [("security_issue_publish", 1), ("security_issue_publish", 2), ("security_issue_sync", 1)])
@@ -2094,7 +2098,7 @@ def test_security_parallel_analysis_accounts_for_every_file_and_stops_on_fatal_e
     item = SimpleNamespace(inventory={path: {"code": True, "hash": digest("safe"), "lines": 1} for path in paths},
         excluded=[], problems=[], secret_values=[], secret_lines={}, source=lambda path, sha=None: "safe", redact=lambda text: text,
         sha=SHA, git=tmp_path, files=tmp_path / "files", env={})
-    calls, configurations, active = [], [], [0, 0]
+    calls, active = [], [0, 0]
     original_ask = security_engine.ask
     lock, barrier = Lock(), Barrier(concurrency)
 
@@ -2167,7 +2171,6 @@ def test_security_parallel_analysis_accounts_for_every_file_and_stops_on_fatal_e
             if len(calls) > concurrency:
                 assert sum(allowance for _, allowance in calls[concurrency:2 * concurrency]) <= budget - 12 * concurrency
     assert active[1] == concurrency
-    assert configurations == []
 
 
 @pytest.mark.parametrize("value", [0, 9, 1.5, True, "4"])
@@ -2370,7 +2373,7 @@ def test_security_assessment_uses_configured_concurrency_and_preserves_limits(
     item = SimpleNamespace(inventory={path: {"code": True, "hash": digest(path), "lines": 1} for path in paths},
         excluded=[], problems=[], secret_values=[], secret_lines={}, source=lambda path, sha=None: path,
         redact=lambda text: text, sha=SHA, git=tmp_path, files=tmp_path / "files", env={})
-    calls, configurations, active = [], [], [0, 0]
+    calls, active = [], [0, 0]
     original_ask = security_engine.ask
     lock, barrier = Lock(), Barrier(concurrency)
     gate_failure = concurrency > 1 and budget is None and failure in {"usage", "quota", "cancel", "timeout"}
@@ -2378,7 +2381,7 @@ def test_security_assessment_uses_configured_concurrency_and_preserves_limits(
     original_stage = security.stage
     clock = [0]
     if failure == "timeout":
-        monkeypatch.setattr(security.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(security, "time", SimpleNamespace(monotonic=lambda: clock[0]))
 
     def stage(scan_id, name, status, **values):
         original_stage(scan_id, name, status, **values)
@@ -2466,7 +2469,6 @@ def test_security_assessment_uses_configured_concurrency_and_preserves_limits(
             if len(calls) > concurrency:
                 assert sum(allowance for _, allowance in calls[concurrency:2 * concurrency]) <= budget - 96 - 12 * concurrency
     assert active[1] == concurrency
-    assert configurations == []
 
 
 def test_security_assessment_batches_share_paths_anchors_and_renamed_history():
@@ -4336,7 +4338,7 @@ def test_security_schema_errors_get_one_strict_correction(tmp_path, monkeypatch,
 def test_security_corrects_invalid_source_selections_once_with_known_usage(tmp_path, monkeypatch, kind, task):
     item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
     source = 'url = "synthetic"'
-    calls, identities, clock = [], [], [0]
+    calls, clock = [], [0]
     monkeypatch.setattr(security_engine, "time", SimpleNamespace(monotonic=lambda: clock[0]))
 
     def response():
@@ -4365,16 +4367,12 @@ def test_security_corrects_invalid_source_selections_once_with_known_usage(tmp_p
         100, 60, lambda: False, uid())
     assert usage == {"tokens": 14} and len(calls) == 2
     assert [call[1:] for call in calls] == [(100, 60), (93, 50)]
-    if kind == "api":
-        feedback = calls[1][0]["validation_feedback"]
-        assert feedback["kind"] == "citation_selection" and feedback["allowed_sources"] == ["source_1"]
-        assert feedback["source_id"] == "invented"
-        if task == "analysis":
-            assert [error["field"] for error in feedback["errors"]] == ["findings[0].evidence[0]", "findings[1].evidence[0]"]
-        assert "validation_feedback" not in calls[0][0]
-    else:
-        assert len(set(identities)) == 2
-        assert '"allowed_sources": [' in calls[1][0]["prompt"]
+    feedback = calls[1][0]["validation_feedback"]
+    assert feedback["kind"] == "citation_selection" and feedback["allowed_sources"] == ["source_1"]
+    assert feedback["source_id"] == "invented"
+    if task == "analysis":
+        assert [error["field"] for error in feedback["errors"]] == ["findings[0].evidence[0]", "findings[1].evidence[0]"]
+    assert "validation_feedback" not in calls[0][0]
     assert (result["findings"][0]["evidence"] if task == "analysis" else result["evidence"])[0]["quote"] == source
 
 
@@ -4553,8 +4551,10 @@ def test_security_migration_preserves_existing_workspace(seed):
 
     with transaction() as db:
         original = (db.get(User, 7).access_token, db.get(Connection, "connection").secret, db.get(PullRequest, "pr").title)
-    command.downgrade(Config("alembic.ini"), "20261019_ignored_pulls")
-    command.upgrade(Config("alembic.ini"), "head")
+    try:
+        command.downgrade(Config("alembic.ini"), "20261019_ignored_pulls")
+    finally:
+        command.upgrade(Config("alembic.ini"), "head")
     with transaction() as db:
         assert (db.get(User, 7).access_token, db.get(Connection, "connection").secret, db.get(PullRequest, "pr").title) == original
 

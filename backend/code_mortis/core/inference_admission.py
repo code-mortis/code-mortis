@@ -173,7 +173,7 @@ def cancel_task_waiter(task_id: str, job_id: str, job_attempt: int) -> int:
 @contextmanager
 def reserve_connection(connection_id: str, run_key: str, *, slots=1, stopped=lambda: False,
                        wait_seconds=60, lease_seconds=60, deadline_at: datetime | None = None):
-    """Reserve one slot, enough for a connection probe's sequential requests.
+    """Reserve capacity; the default slot is enough for a probe's sequential requests.
 
     The context must enclose every request. A deadline or lost heartbeat does
     not automatically reclaim capacity from a potentially live request.
