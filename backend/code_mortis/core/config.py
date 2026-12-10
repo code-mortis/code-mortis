@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     cookie_secure: bool = True
     session_days: int = Field(default=7, ge=1, le=30)
     trivy_binary: str = "trivy"
-    trivy_version: str = "0.76.0"
+    trivy_version: str = "0.77.0"
     trivy_cache_dir: Path = Path("/tmp/code-mortis-trivy")
     work_dir: Path = Path("/tmp/code-mortis-runs")
     frontend_dir: Path = Path(__file__).resolve().parents[3] / "frontend" / "dist"

@@ -13,7 +13,7 @@ RUN bun run build
 
 FROM ${DOCKERHUB_REGISTRY}/library/python:3.13-slim-bookworm AS runtime
 ARG TARGETARCH
-ARG TRIVY_VERSION=0.76.0
+ARG TRIVY_VERSION=0.77.0
 RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates libseccomp2 && rm -rf /var/lib/apt/lists/*
 RUN set -eu; case "$TARGETARCH" in amd64) arch=64bit ;; arm64) arch=ARM64 ;; *) exit 1 ;; esac; \

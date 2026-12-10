@@ -8,6 +8,9 @@
 - New reviews include test files as review targets, for example `test_*.py`, `*.test.ts` and files under `__tests__/`. A pull request that changes tests therefore uses more tokens. Fixtures, snapshots, `testdata` and generated files stay excluded. To exclude tests again, add their globs to the repository or organization exclusions, for example `tests/**, **/test_*.py, **/*.test.ts`. Runs started before the upgrade keep their saved scope.
 - Findings have a **Board** layout. Choose **List** or **Board** beside the finding filters on a pull request or on a repository's **Security** page. The pull request board has **Open**, **Resolved** and **Dismissed** columns. The security board has **Open**, **Accepted risk**, **False positive** and **Resolved** columns. Drag a card to change its status, if you have write access. A dismissal and each security change ask for a reason. Only a new scan resolves a security finding. This browser keeps your choice for each page.
 - The **Code** tab of a pull request is now **Changes**. Saved links still work. Toolbar buttons have shorter labels, for example **Review**, **Ask**, **View** and **Settings**. Candidates found during analysis show **Awaiting assessment**. A finding that waits for GitHub pulses in the list, and a failed sync shows **Sync needs attention**.
+- Fixes **Continue with GitHub**. When GitHub rejects an expired sign-in code or cannot be reached, the sign-in page shows the error. Before, the App returned a server error.
+- Security scans use Trivy 0.77.0. It reads Bun workspaces, which made a scan fail before, and it reports the correct names of nested Bun packages.
+- Updates `certifi`, `authlib`, `joserfc` and `opentelemetry-api` to versions without known vulnerabilities. The new `certifi` removes the root certificate that the compromised eMudhra intermediate certificates use (`emSign ECC Root CA - G3`).
 
 ### Upgrade
 
