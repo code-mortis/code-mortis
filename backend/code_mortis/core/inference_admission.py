@@ -171,14 +171,14 @@ def cancel_task_waiter(task_id: str, job_id: str, job_attempt: int) -> int:
 
 
 @contextmanager
-def reserve_connection(connection_id: str, run_key: str, *, stopped=lambda: False,
+def reserve_connection(connection_id: str, run_key: str, *, slots=1, stopped=lambda: False,
                        wait_seconds=60, lease_seconds=60, deadline_at: datetime | None = None):
-    """Reserve all eight slots while a connection probe is in flight.
+    """Reserve one slot, enough for a connection probe's sequential requests.
 
     The context must enclose every request. A deadline or lost heartbeat does
     not automatically reclaim capacity from a potentially live request.
     """
-    validate_limits(CONNECTION_CEILING, CONNECTION_CEILING, lease_seconds)
+    validate_limits(slots, CONNECTION_CEILING, lease_seconds)
     if not isinstance(run_key, str) or not 1 <= len(run_key) <= 100:
         raise ValueError("A stable parent run identity is required")
     if not isinstance(wait_seconds, (int, float)) or not 0 <= wait_seconds <= 3600:
@@ -195,7 +195,7 @@ def reserve_connection(connection_id: str, run_key: str, *, stopped=lambda: Fals
                 timestamp + timedelta(seconds=lease_seconds))
             with transaction() as db:
                 lease = admit(db, identity=identity, connection_id=connection_id, run_key=run_key,
-                              slots=CONNECTION_CEILING, run_limit=CONNECTION_CEILING, lease_until=expires)
+                              slots=slots, run_limit=CONNECTION_CEILING, lease_until=expires)
             if lease:
                 if stopped():
                     raise AdmissionStopped("Inference admission stopped")

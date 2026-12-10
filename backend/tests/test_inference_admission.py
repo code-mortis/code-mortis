@@ -241,12 +241,18 @@ def test_task_cancellation_removes_queued_turn_but_retains_running_capacity(seed
 
 
 def test_legacy_context_holds_whole_ceiling_and_heartbeats_without_long_db_transaction(seed):
-    with admission.reserve_connection("connection", "legacy") as lease:
+    with admission.reserve_connection("connection", "legacy", slots=8) as lease:
         assert lease.heartbeat()
         assert ticket("other", "other") is None
         with transaction() as db:
             assert db.get(InferenceAdmission, lease.admission_id).slots == 8
     assert ticket("other", "other")
+
+
+def test_connection_probe_runs_beside_active_work(seed):
+    assert ticket("busy", "busy", slots=7)
+    with admission.reserve_connection("connection", "test", wait_seconds=0):
+        assert ticket("other", "other") is None
 
 
 def test_legacy_wait_timeout_and_cancellation_remove_tickets(seed):

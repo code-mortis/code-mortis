@@ -50,7 +50,9 @@ from code_mortis.reviews.service import (
     upsert_pr,
 )
 
-init_sentry("worker")
+# The API imports this module to dispatch chats and must keep its own service tag.
+if not sentry_sdk.is_initialized():
+    init_sentry("worker")
 worker_process_shutdown.connect(github.close_http_client)
 worker_shutdown.connect(github.close_http_client)
 
@@ -552,7 +554,10 @@ def execute_job(job_id: str):
     except Exception as exc:
         retry_summary = (kind == "sync_summary" and isinstance(exc, github.GitHubError)
                          and exc.status in github.TRANSIENT_SERVER_ERRORS and attempt < SUMMARY_SYNC_OUTAGE_ATTEMPTS)
-        if not retry_summary:
+        retryable = isinstance(exc, github.GitHubError) and exc.status in {403, 429, 500, 502, 503, 504}
+        retry = retry_summary or (retryable and attempt < 3 and kind not in {"code_graph", "generate_summary", "repository_chat", "security_scan", *pipeline.KINDS})
+        # Background generation can still lose its retry below, so always report it.
+        if not retry or kind == "generate_background":
             tags = {"job_id": job_id, "job_kind": kind, "job_attempt": attempt}
             if isinstance(exc, github.GitHubError):
                 tags["github_status"] = exc.status
@@ -563,8 +568,6 @@ def execute_job(job_id: str):
             if isinstance(exc, (github.GitHubError, ValueError, TimeoutError, ReviewStopped, llm.InferenceError))
             else "The server could not finish this operation. Ask the administrator to check the worker logs, then retry."
         )
-        retryable = isinstance(exc, github.GitHubError) and exc.status in {403, 429, 500, 502, 503, 504}
-        retry = retry_summary or (retryable and attempt < 3 and kind not in {"code_graph", "generate_summary", "repository_chat", *pipeline.KINDS})
         with transaction() as db:
             job = db.scalar(select(Job).where(Job.id == job_id).with_for_update())
             if job.attempts != attempt or job.status != "running":

@@ -763,6 +763,24 @@ def test_security_auth_outage_preserves_usage_before_retry(seed, security_github
     assert len(paid_calls) == 1
 
 
+def test_scan_setup_outage_fails_once_and_is_reported(seed, security_github, monkeypatch):
+    reported = []
+    monkeypatch.setattr(jobs.sentry_sdk, "capture_exception", lambda exc, **kwargs: reported.append(exc))
+    with transaction() as db:
+        scan_id = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
+            connection_id="connection", request_key=uid(), concurrency=1)).id
+        job_id = db.scalar(select(Job.id).where(Job.kind == "security_scan"))
+
+    def unavailable(*args, **kwargs):
+        raise github.GitHubError(503, "GitHub could not be reached. Try again shortly.")
+
+    monkeypatch.setattr(security, "authorize", unavailable)
+    jobs.execute_job(job_id)
+    with transaction() as db:
+        assert db.get(SecurityScan, scan_id).status == db.get(Job, job_id).status == "failed"
+    assert len(reported) == 1
+
+
 @pytest.mark.parametrize("kind, gate", [("security_issue_publish", 1), ("security_issue_publish", 2), ("security_issue_sync", 1)])
 def test_issue_auth_outage_requeues_without_recording_failed_publication(seed, security_github, monkeypatch, kind, gate):
     calls = []
