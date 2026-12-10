@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from difflib import unified_diff
 from pathlib import PurePosixPath
 
+from mortis_engine.review.policy import REVIEW_SCOPE_POLICY
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -53,6 +54,7 @@ from code_mortis.reviews import (
     verification,
 )
 from code_mortis.reviews import summary as pr_summary
+from code_mortis.reviews.engine import FINAL_REPAIR_POLICY
 from code_mortis.schemas.common import RepoSettings
 
 ACTIVE = {"queued", "running", "blocked"}
@@ -159,6 +161,8 @@ def create_run(
     # Organization exclusions and background join the repository values after per-source validation.
     options.update(execution_context(repo))
     options["_test_target_policy"] = planning.TEST_TARGET_POLICY
+    options["_review_scope_policy"] = REVIEW_SCOPE_POLICY
+    options["_final_repair_policy"] = FINAL_REPAIR_POLICY
     if original_rules_from is not None:
         original_rule_settings = original_rules_from.config["settings"]
         options["rules"] = original_rule_settings.get("rules")
@@ -203,7 +207,7 @@ def create_run(
         run_options = {key: value for key, value in run.config.items() if key != "head_ref"}
         config_matches = {**run_options, "planner_version": config["planner_version"],
                           "assessment_contract": config["assessment_contract"],
-                          # A run without the test target marker has a narrower scope; it is not reused.
+                          # A run without a current test target, scope or repair marker is not reused.
                           "settings": {"incremental_reviews": False, "second_pass": "off",
                                        **run.config.get("settings", {})},
                           "budget_schedule": config["budget_schedule"]} == config

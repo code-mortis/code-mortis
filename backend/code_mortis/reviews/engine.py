@@ -24,11 +24,15 @@ LEGACY_PROMPT_VERSION = "mortis-pr-prompt/v2"  # Runs created before the Engine 
 SCHEMA_VERSION = "mortis-pr-result/v1"
 SOURCE_TOOL_POLICY = "bounded-reads/v2"
 SOURCE_CODE_POLICY = "selected-lines/v1"
+# Saved runs without this marker keep the repair limit they started with.
+FINAL_REPAIR_POLICY = native.FINAL_REPAIR_POLICY
+MALFORMED_RESULT = {"kind": "feedback", "code": "malformed_response", "validation": native.MALFORMED_FEEDBACK}
 MAX_READ_BYTES = 64 * 1024
 MAX_SOURCE_BYTES = 20_000_000
 MAX_READ_LINES = 400
 ROUNDS = {"low": 1, "medium": 2, "high": 4}
-MAX_REPAIRS = 2  # Contract repairs per bounded-reads/v2 task; frozen legacy plans keep one. ROUNDS still bounds both.
+MAX_REPAIRS = 2  # Contract repairs per bounded-reads/v2 task; frozen legacy plans keep one. ROUNDS bounds both,
+# except for the one final repair of a run with FINAL_REPAIR_POLICY.
 INSTRUCTIONS = native.INSTRUCTIONS
 EvidenceSelection = native.EvidenceSelection
 EngineFinding = native.EngineFinding
@@ -202,6 +206,14 @@ def read_sources(calls, *, repo, env, plan, options, credentials, authorize, sto
     return {"kind": "expansion", "selections": selections}, sources
 
 
+def _final_repair(options):
+    """True when an invalid result after the last round gets one repair; an unknown marker fails closed."""
+    value = options.get("_final_repair_policy")
+    if value not in {None, FINAL_REPAIR_POLICY}:
+        raise ValueError("The saved final repair policy is unsupported.")
+    return value == FINAL_REPAIR_POLICY
+
+
 def _restore_sources(result, *, repo, env, plan, batch, credentials, authorize, stopped):
     calls = [ToolCall(id=f"restore_{index}", name="read_source", arguments={key: item[key]
              for key in ("path", "start_line", "end_line")}) for index, item in enumerate(result["selections"])]
@@ -366,6 +378,7 @@ def review(repo, env, plan, prepared, *, job_id, job_attempt, credentials, autho
         session_id = analysis.fingerprint([job_id, batch.key])
         request = batch.request.model_copy(update={"session_id": session_id})
         key, round_number, expansions, repairs = batch.key, 0, 0, 0
+        limit, final_repair = ROUNDS[batch.options["effort"]], _final_repair(batch.options)
         sources, supporting, notices = list(batch.sources), [], []
         admission_until = (float("inf") if batch.options.get("max_output_tokens") == 0 else
                            time.monotonic() + min(60, batch.connection.get("options", {}).get("timeout_sec", 120)))
@@ -392,7 +405,7 @@ def review(repo, env, plan, prepared, *, job_id, job_attempt, credentials, autho
                 nonlocal expansion_sources
                 try:
                     if response.tool_calls:
-                        if final_only or expansions + repairs >= ROUNDS[batch.options["effort"]]:
+                        if final_only or expansions + repairs >= limit:
                             return {"kind": "incomplete", "code": "source_round_limit"}
                         result, expansion_sources = read_sources(response.tool_calls, repo=repo, env=env, plan=plan,
                             options=batch.options, credentials=credentials, authorize=authorize, stopped=stopped,
@@ -414,6 +427,8 @@ def review(repo, env, plan, prepared, *, job_id, job_attempt, credentials, autho
                     response = await llm.execute_task(row["id"], job_id, job_attempt, request, credentials,
                         client=client, authorize=authorize, authorize_admission=check_admission,
                         validate_result=validate, stopped=stopped,
+                        # An unparsable answer gets the repair of an invalid one; its text is never stored.
+                        malformed_result=MALFORMED_RESULT if final_repair else None,
                         **({"budget_demand": outstanding} if rolling_budget else {}))
                 except InferenceError as exc:
                     failed = await asyncio.to_thread(load_task, key)
@@ -476,8 +491,9 @@ def review(repo, env, plan, prepared, *, job_id, job_attempt, credentials, autho
                 sources.extend(expansion_sources)
             elif (normalized["kind"] == "feedback" and not final_only
                   and (repairs < (MAX_REPAIRS if batch.source_tool_policy == "bounded-reads/v2" else 1)
-                       or normalized.get("source_read_error") and batch.source_tool_policy == "bounded-reads/v2")
-                  and expansions + repairs < ROUNDS[batch.options["effort"]]):
+                       or (normalized.get("source_read_error") and batch.source_tool_policy == "bounded-reads/v2"))
+                  # Source reads may use every round; the final result keeps its single repair.
+                  and (expansions + repairs < limit or (final_repair and repairs == 0))):
                 if normalized.get("source_read_error") and batch.source_tool_policy == "bounded-reads/v2":
                     expansions += 1
                 else:
@@ -489,8 +505,8 @@ def review(repo, env, plan, prepared, *, job_id, job_attempt, credentials, autho
                         outcomes[unit.key]["validation"] = normalized["validation"]
                 break
             request = _next_request(batch, supporting, notices,
-                                    remaining_source_rounds=ROUNDS[batch.options["effort"]] - expansions - repairs,
-                                    allow_source_reads=not limit_source_tools or expansions + repairs < ROUNDS[batch.options["effort"]],
+                                    remaining_source_rounds=max(0, limit - expansions - repairs),
+                                    allow_source_reads=not limit_source_tools or expansions + repairs < limit,
                                     repair=normalized["kind"] == "feedback",
                                     validation=normalized.get("validation"))
             request = request.model_copy(update={"session_id": session_id})

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- New reviews use the low-severity review scope of [Mortis Engine 0.1.17](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.17) (`review-scope/v1`). They also report style, formatting, naming, readability, maintainability, test, documentation and accessibility problems in the changed code, when the current source confirms them. Speculation stays excluded at every sensitivity. Reviews therefore publish more findings and use more tokens: in the Engine benchmark (12 pull requests of the ReviewBench dev set, one model), total tokens were about 2.1 times higher and the precision of published findings decreased from 83.3% to 73.5%. To limit use, set **Analysis token budget** and **Assessment token budget** in the repository review settings.
+- Reviews lose fewer results when a model answers incorrectly (`final-repair/v1`). An invalid answer already got a repair request while the review effort still permitted more rounds. Now it also gets one repair request, without source tools, when the model used all rounds to read source. An answer that is not readable JSON now gets the same repair requests. Before, all files and findings in these answers were lost.
+
+### Upgrade
+
+Back up PostgreSQL and `CM_ENCRYPTION_KEY`. There are no migrations and no new environment variables since v0.1.10. Runs started before the upgrade keep their saved scope and repair limit, even when you retry an assessment. The first incremental review after the upgrade analyzes all eligible files, because the new policies are part of the comparison. Drain review, chat and graph work before you replace the workers.
+
 ## 0.1.10
 
 - Fixes assessment for repositories with **Incremental automatic reviews** on. Every candidate failed with "The existing workflow plan has a different owner or immutable source", so the review saved no findings and showed "Review complete with warnings". No provider call was made for these assessments. To assess the withheld candidates of an affected run, retry its assessment after the upgrade. The saved analysis stays and is not run again.

@@ -73,6 +73,11 @@ class Ledger:
     async def execute(self, identity, job_id, job_attempt, request, credentials, *, validate_result, **kwargs):
         self.calls.append(request)
         response = self.responses.pop(0)
+        malformed = kwargs.get("malformed_result")
+        if malformed and isinstance(response, InferenceError) and response.code == "malformed_response":
+            self.rows[identity].update(status="completed", result=malformed,
+                                       usage_tokens=response.usage.total_tokens)
+            return Response(usage=response.usage)
         if isinstance(response, BaseException):
             raise response
         if response is None:
@@ -1115,6 +1120,58 @@ def test_final_evidence_request_withholds_unavailable_tools_without_faking_cover
     assert len(coverage["completed"]) == int(complete)
     assert len(coverage["failed"]) == int(not complete)
     assert result[1]["summary"]["total_tokens"] == 10 * limit + 12
+
+
+@pytest.mark.parametrize("effort", ["low", "medium", "high"])
+@pytest.mark.parametrize("failure, code", [("schema", "invalid_result"), ("malformed", "malformed_response")])
+@pytest.mark.parametrize("repaired", [False, True])
+def test_final_repair_follows_the_last_source_round_once_without_tools(
+        monkeypatch, effort, failure, code, repaired):
+    install_source_reads(monkeypatch)
+    value, limit = plan(), engine.ROUNDS[effort]
+    options = {**OPTIONS, "effort": effort, "_final_repair_policy": engine.FINAL_REPAIR_POLICY}
+    batches = prepared(value, options=options)
+    invalid = (response(final(batches[0]) | {"completed_units": []}) if failure == "schema"
+               else InferenceError("malformed_response", "bad", usage=Usage(total_tokens=12)))
+    last = response(final(batches[0], [finding(batches[0])])) if repaired else invalid
+    responses = [tool_response() for _ in range(limit)] + [invalid, last, invalid]
+    result, ledger = run(monkeypatch, value, batches, responses)
+    assert result[0] == ("completed" if repaired else "failed") and len(result[2]) == int(repaired)
+    assert len(ledger.calls) == limit + 2 and ledger.responses == [invalid]
+    assert [bool(request.tools) for request in ledger.calls] == [True] * limit + [False, False]
+    repair = json.loads(ledger.calls[-1].messages[-1].content)
+    assert repair["remaining_source_rounds"] == 0 and repair["supporting_sources"]
+    assert "validation_feedback" in repair
+    assert result[1]["summary"]["total_tokens"] == 10 * limit + 24
+    if not repaired:
+        assert result[1]["errors"][0]["message"] == code
+
+
+def test_final_repair_is_not_added_after_an_earlier_repair(monkeypatch):
+    value = plan()
+    options = {**OPTIONS, "effort": "low", "_final_repair_policy": engine.FINAL_REPAIR_POLICY}
+    batches = prepared(value, options=options)
+    invalid = response(final(batches[0]) | {"completed_units": []})
+    result, ledger = run(monkeypatch, value, batches, [invalid] * 3)
+    assert result[0] == "failed" and len(ledger.calls) == 2
+
+
+def test_unknown_review_policies_are_rejected():
+    with pytest.raises(ValueError, match="final repair policy"):
+        engine._final_repair({"_final_repair_policy": "final-repair/v9"})
+    with pytest.raises(ValueError, match="review scope policy"):
+        prepared(options={**OPTIONS, "_review_scope_policy": "review-scope/v9"})
+
+
+def test_review_scope_marker_adds_low_severity_issues_to_discovery_and_assessment():
+    from code_mortis.reviews import assessment, service
+
+    scoped = {**OPTIONS, "_review_scope_policy": service.REVIEW_SCOPE_POLICY}
+    assert "Also report low-severity issues" not in prepared()[0].request.instructions
+    assert "Also report low-severity issues" in prepared(options=scoped)[0].request.instructions
+    contract = assessment.ASSESSMENT_CONTRACT
+    assert "maintainability issues are in scope" not in assessment.assessment_instructions(OPTIONS, contract)
+    assert "maintainability issues are in scope" in assessment.assessment_instructions(scoped, contract)
 
 
 def test_legacy_source_tool_policy_replays_unchanged_request_hashes(monkeypatch):

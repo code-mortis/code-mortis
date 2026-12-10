@@ -1752,7 +1752,9 @@ def test_assessment_concurrency_uses_saved_limits_and_preserves_model(pipeline, 
     def api(*args, **kwargs):
         assert args[0]["model"] == "test-model" and args[0]["id"] == "connection"
         assert kwargs["instructions"] == assessment.assessment_instructions(
-            {"review_sensitivity": args[2]["review_sensitivity"]}, assessment.ASSESSMENT_CONTRACT)
+            {"review_sensitivity": args[2]["review_sensitivity"],
+             "_review_scope_policy": reviews.REVIEW_SCOPE_POLICY},
+            assessment.ASSESSMENT_CONTRACT)
         assert kwargs["stage"] == "assessment" and kwargs["claim"]
         return original(*args, **kwargs)
     monkeypatch.setattr(verification, "mortis_verify", api)
@@ -2056,25 +2058,22 @@ def test_parallel_worker_failure_joins_peers_and_never_replays_unknown_usage(pip
     with transaction() as db:
         db.get(Repository, 22).settings = {"concurrency": 2, "token_budget": None}
     identity = new_run(assessed=True)
-    barrier, exited = Barrier(2), Event()
+    barrier, stopped = Barrier(2), Event()
     calls = []
     def api(*args, **kwargs):
         calls.append(args[2]["finding"]["path"])
         barrier.wait(timeout=10)
         if args[2]["finding"]["path"] == "file_1.py":
             raise SystemExit("Worker terminated")
-        try:
-            for _ in range(500):
-                if args[5]():
-                    raise ReviewStopped("Peer stopped")
-                exited.wait(0.01)
-            pytest.fail("The peer was not stopped")
-        finally:
-            exited.set()
+        for _ in range(500):
+            if args[5]():
+                stopped.set()
+                raise ReviewStopped("Peer stopped")
+            stopped.wait(0.01)
     monkeypatch.setattr(verification, "mortis_verify", api)
     with pytest.raises(SystemExit, match="Worker terminated"):
         perform_review(identity)
-    assert exited.is_set()
+    assert stopped.is_set(), "The peer was not stopped"
     with transaction() as db:
         rows = list(db.scalars(select(ReviewCandidate)))
         assert all(row.status == "running" and row.usage == {"tokens": None} for row in rows)
