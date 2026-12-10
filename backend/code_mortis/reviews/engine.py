@@ -491,9 +491,9 @@ def review(repo, env, plan, prepared, *, job_id, job_attempt, credentials, autho
                 sources.extend(expansion_sources)
             elif (normalized["kind"] == "feedback" and not final_only
                   and (repairs < (MAX_REPAIRS if batch.source_tool_policy == "bounded-reads/v2" else 1)
-                       or normalized.get("source_read_error") and batch.source_tool_policy == "bounded-reads/v2")
+                       or (normalized.get("source_read_error") and batch.source_tool_policy == "bounded-reads/v2"))
                   # Source reads may use every round; the final result keeps its single repair.
-                  and (expansions + repairs < limit or final_repair and repairs == 0)):
+                  and (expansions + repairs < limit or (final_repair and repairs == 0))):
                 if normalized.get("source_read_error") and batch.source_tool_policy == "bounded-reads/v2":
                     expansions += 1
                 else:

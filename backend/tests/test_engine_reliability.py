@@ -283,7 +283,7 @@ def test_malformed_result_is_accepted_only_after_fresh_authorization(seed, provi
             raise PermissionError("Synthetic permission revocation")
 
     if revoked:
-        with pytest.raises(PermissionError):
+        with pytest.raises(PermissionError, match="Synthetic permission revocation"):
             execute_http(ids["a"], values["a"], authorize=authorize, malformed_result=feedback)
     else:
         response = execute_http(ids["a"], values["a"], authorize=authorize, malformed_result=feedback)

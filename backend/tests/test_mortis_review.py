@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import json
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import timedelta
@@ -580,8 +581,9 @@ def test_final_repair_after_the_last_source_round_is_saved_and_replayed(
     with transaction() as db:
         kinds = [(task.result or {}).get("kind") for task in db.scalars(select(AnalysisTask))]
         assert all(row.usage_state == "known" for row in db.scalars(select(AnalysisAttempt)))
-    assert sorted(kinds, key=str) == sorted(["expansion", "feedback", "final"] if marked else
-        ["expansion", None if content == "not JSON" else "feedback"], key=str)
+    # Without the marker, an unparsable answer fails its task, so that task has no result.
+    unrepaired = None if content == "not JSON" else "feedback"
+    assert Counter(kinds) == Counter(["expansion", "feedback", "final"] if marked else ["expansion", unrepaired])
     assert review(scenario) == first and len(scenario["wire"]) == calls
 
 
