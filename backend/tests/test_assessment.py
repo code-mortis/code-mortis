@@ -36,7 +36,7 @@ from code_mortis.models import (
     ReviewRun,
     User,
 )
-from code_mortis.reviews import assessment, checks, mortis, verification
+from code_mortis.reviews import assessment, checks, engine, mortis, verification
 from code_mortis.reviews import pipeline as review_pipeline
 from code_mortis.reviews import service as reviews
 from code_mortis.schemas.common import RepoSettings
@@ -1752,7 +1752,8 @@ def test_assessment_concurrency_uses_saved_limits_and_preserves_model(pipeline, 
     def api(*args, **kwargs):
         assert args[0]["model"] == "test-model" and args[0]["id"] == "connection"
         assert kwargs["instructions"] == assessment.assessment_instructions(
-            {"review_sensitivity": args[2]["review_sensitivity"]}, assessment.ASSESSMENT_CONTRACT)
+            {"review_sensitivity": args[2]["review_sensitivity"], "_review_scope_policy": engine.REVIEW_SCOPE_POLICY},
+            assessment.ASSESSMENT_CONTRACT)
         assert kwargs["stage"] == "assessment" and kwargs["claim"]
         return original(*args, **kwargs)
     monkeypatch.setattr(verification, "mortis_verify", api)

@@ -177,6 +177,26 @@ def test_plan_dependencies_do_not_change_evidence_root_or_round_limit(seed, depe
         assert db.get(AnalysisPlan, plan_id).snapshot["tasks"][2]["dependencies"] == dependencies
 
 
+@pytest.mark.parametrize("marked, kind, allowed", [(True, "feedback", True), (True, "expansion", False),
+                                                   (False, "feedback", False)])
+def test_final_repair_adds_one_round_only_for_a_marked_invalid_result(seed, marked, kind, allowed):
+    from test_analysis_foundation import planned
+
+    _, tasks = planned(seed, settings={"concurrency": 2, "max_evidence_rounds": 1,
+                                       **({"_final_repair_policy": "final-repair/v1"} if marked else {})})
+    complete(tasks["a"])
+    first = append(tasks["a"])
+    complete(first, kind=kind)
+    if not allowed:
+        with pytest.raises(ValueError, match="round limit was reached"):
+            append(first, child(first, round=2))
+        return
+    repair = append(first, child(first, round=2))
+    complete(repair, kind="feedback")
+    with pytest.raises(ValueError, match="round limit was reached"):
+        append(repair, child(repair, round=3))
+
+
 @pytest.mark.parametrize("key", ["a:round:0:context", "a:round:2:context", "b:round:1:context", "arbitrary",
                                 "a:round:1:context:unit:forged"])
 def test_evidence_round_identity_must_name_its_root_and_exact_depth(expansion, key):

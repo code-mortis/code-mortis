@@ -27,7 +27,7 @@ from code_mortis.models import (
     ReviewRun,
     User,
 )
-from code_mortis.reviews import mortis, planning
+from code_mortis.reviews import engine, mortis, planning
 from code_mortis.reviews import service as reviews
 
 
@@ -528,17 +528,20 @@ def test_review_upgrade_reuses_active_same_revision(seed):
         assert "incremental_reviews" not in again.config["settings"]
 
 
-def test_active_run_without_test_target_policy_is_not_reused(seed):
+@pytest.mark.parametrize("marker, policy", [("_test_target_policy", planning.TEST_TARGET_POLICY),
+                                            ("_review_scope_policy", engine.REVIEW_SCOPE_POLICY),
+                                            ("_final_repair_policy", engine.FINAL_REPAIR_POLICY)])
+def test_active_run_without_a_current_policy_is_not_reused(seed, marker, policy):
     with transaction() as db:
         repo, pr, actor = db.get(Repository, 22), db.get(PullRequest, "pr"), db.get(User, 7)
         first = reviews.create_run(db, pr, repo, "manual", actor)
         legacy_settings = dict(first.config["settings"])
-        assert legacy_settings.pop("_test_target_policy") == planning.TEST_TARGET_POLICY
+        assert legacy_settings.pop(marker) == policy
         first.config = {**first.config, "settings": legacy_settings}
         db.flush()
-        # The earlier run excludes test files, so a new request plans with the current scope.
+        # The earlier run has a narrower policy, so a new request plans with the current one.
         again = reviews.create_run(db, pr, repo, "manual", actor)
-        assert again.id != first.id and again.config["settings"]["_test_target_policy"] == planning.TEST_TARGET_POLICY
+        assert again.id != first.id and again.config["settings"][marker] == policy
 
 
 def test_supersession_refreshes_assessment_revision_before_withholding(seed):

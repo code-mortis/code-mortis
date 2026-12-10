@@ -215,12 +215,14 @@ async def _claim(task_id, job_id, job_attempt, **kwargs):
 
 async def execute_task(task_id, job_id, job_attempt, request: Request, credentials, *, client,
                        authorize, validate_result, stopped=lambda: False, authorize_admission=None, timeout=None,
-                       token_allowance=None, budget_demand=None, on_text: Callable[[str], None] | None = None) -> Response | None:
+                       token_allowance=None, budget_demand=None, on_text: Callable[[str], None] | None = None,
+                       malformed_result=None) -> Response | None:
     """Execute an immutable task after fresh external authorization.
 
     None means admission/dependencies/budget require scheduler attention. The caller
     must reschedule or cancel its queued ticket. validate_result must enforce the
-    workload's evidence and redaction rules before anything is persisted.
+    workload's evidence and redaction rules before anything is persisted. With malformed_result,
+    an unparsable answer of known consumption completes the task with that result instead of failing it.
     """
     if timeout is not None and (type(timeout) not in {int, float} or not 0 < timeout < float("inf")):
         raise InferenceError("cancelled", "The inference deadline expired before admission.", consumption_unknown=False)
@@ -313,6 +315,11 @@ async def execute_task(task_id, job_id, job_attempt, request: Request, credentia
             if exc.code == "timeout":
                 exc.args = (timeout_message,)
             usage = exc.usage.total_tokens
+            if (malformed_result is not None and exc.code == "malformed_response" and usage is not None
+                    and not exc.consumption_unknown
+                    and await asyncio.to_thread(analysis.finish_task, lease, usage_tokens=usage,
+                                                result=malformed_result, provider_request_id=exc.request_id)):
+                return Response(usage=exc.usage.model_dump(), request_id=exc.request_id)
             if usage is None and not exc.consumption_unknown:
                 usage = 0
             accepted = await asyncio.to_thread(analysis.finish_task, lease, usage_tokens=usage,

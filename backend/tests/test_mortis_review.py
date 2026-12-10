@@ -554,6 +554,34 @@ def test_source_expansion_uses_real_pinned_git_and_replays_saved_dynamic_round(s
     assert len(scenario["wire"]) == 2
 
 
+@pytest.mark.parametrize("marked", [False, True])
+@pytest.mark.parametrize("content", ["not JSON", "invalid"])
+def test_final_repair_after_the_last_source_round_is_saved_and_replayed(scenario, monkeypatch, marked, content):
+    settings(scenario, effort="low", **({"_final_repair_policy": engine.FINAL_REPAIR_POLICY} if marked else {}))
+    scenario["expand"] = True
+
+    def handler(request):
+        answer = scenario["handler"](request)
+        if len(scenario["wire"]) != 2:
+            return answer
+        output = json.loads(json.loads(answer.content)["choices"][0]["message"]["content"])
+        return httpx.Response(200, json=wire_result(
+            "openai", content=content if content == "not JSON" else json.dumps({**output, "completed_units": []})))
+
+    monkeypatch.setattr(llm, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False))
+    first = review(scenario)
+    calls = 3 if marked else 2
+    assert first[0] == ("completed" if marked else "failed") and len(scenario["wire"]) == calls
+    assert first[1]["summary"]["total_tokens"] == 12 * calls
+    assert len(first[2]) == int(marked)
+    with transaction() as db:
+        kinds = [(task.result or {}).get("kind") for task in db.scalars(select(AnalysisTask))]
+        assert all(row.usage_state == "known" for row in db.scalars(select(AnalysisAttempt)))
+    assert sorted(kinds, key=str) == sorted(["expansion", "feedback", "final"] if marked else
+        ["expansion", None if content == "not JSON" else "feedback"], key=str)
+    assert review(scenario) == first and len(scenario["wire"]) == calls
+
+
 def test_two_batches_can_use_a_finite_budget_after_first_reservation_settles(scenario, monkeypatch):
     # Admit one 16,384-token response reservation, but require its settlement before the second.
     settings(scenario, token_budget=30_000)
