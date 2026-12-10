@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import sys
 from datetime import timedelta
 from unittest.mock import Mock
 
@@ -57,13 +60,14 @@ def test_captured_errors_keep_stacks_without_secrets(events):
     sentry_sdk.set_extra("payload", {"api_key": secret})
     sentry_sdk.add_breadcrumb(message=secret)
     try:
-        raise RuntimeError(secret)
+        raise RuntimeError(secret) from ValueError(secret)
     except RuntimeError as error:
         sentry_sdk.capture_exception(error)
     assert len(events) == 1
     event = events[0]
     assert secret not in json.dumps(event)
-    exception = event["exception"]["values"][0]
+    cause, exception = event["exception"]["values"]
+    assert cause["type"] == "ValueError" and cause["value"] == exception["value"] == "[redacted]"
     assert exception["type"] == "RuntimeError" and exception["stacktrace"]["frames"]
     assert all("vars" not in frame for frame in exception["stacktrace"]["frames"])
     assert event["environment"] == "test" and event["tags"]["service"] == "api"
@@ -89,7 +93,7 @@ def test_api_failure_is_reported_once_with_request_reference(events, seed, clien
     (github.GitHubError(503, "GitHub could not be reached. Try again shortly."), "queued"),
     (github.GitHubError(404, "The repository or resource is no longer accessible."), "failed"),
 ])
-def test_handled_job_failure_is_reported_and_persisted(events, monkeypatch, attempt, error, status):
+def test_job_failure_is_persisted_and_reported_unless_it_retries(events, monkeypatch, attempt, error, status):
     with transaction() as db:
         job = enqueue(db, "publish", {"run_id": "missing"})
         job.attempts = attempt - 1
@@ -101,19 +105,43 @@ def test_handled_job_failure_is_reported_and_persisted(events, monkeypatch, atte
 
     monkeypatch.setattr(jobs, "execute", fail)
     jobs.execute_job(job_id)
-    assert len(events) == 1
-    assert events[0]["tags"]["job_id"] == job_id
-    assert events[0]["tags"]["job_kind"] == "publish"
-    assert events[0]["tags"]["job_attempt"] == attempt
-    if isinstance(error, github.GitHubError):
-        assert events[0]["tags"]["github_status"] == error.status
+    if status == "queued" and attempt < 3:
+        assert not events
     else:
-        assert "github_status" not in events[0]["tags"]
+        assert len(events) == 1
+        assert events[0]["tags"]["job_id"] == job_id
+        assert events[0]["tags"]["job_kind"] == "publish"
+        assert events[0]["tags"]["job_attempt"] == attempt
+        if isinstance(error, github.GitHubError):
+            assert events[0]["tags"]["github_status"] == error.status
+        else:
+            assert "github_status" not in events[0]["tags"]
     assert "private-provider-key" not in json.dumps(events)
     with transaction() as db:
         job = db.get(Job, job_id)
         assert job.status == ("failed" if attempt == 3 else status) and job.attempts == attempt
         assert "private-provider-key" not in job.error
+
+
+def test_final_github_transport_failure_is_reported_with_its_cause(events, monkeypatch):
+    monkeypatch.setattr(github.http_client(), "request", Mock(side_effect=httpx.RemoteProtocolError("private-provider-key")))
+    monkeypatch.setattr(github.time, "sleep", Mock())
+    monkeypatch.setattr(jobs, "execute", lambda *args: github.request(
+        "GET", "/repos/team/project/pulls/3", "installation-token",
+    ))
+    with transaction() as db:
+        job = enqueue(db, "sync_pr", {"repository_id": 22, "number": 3})
+        job.attempts = 2
+        db.flush()
+        job_id = job.id
+
+    jobs.execute_job(job_id)
+    event, = events
+    assert event["tags"]["job_attempt"] == 3 and event["tags"]["github_status"] == 503
+    exceptions = event["exception"]["values"]
+    assert [error["type"] for error in exceptions] == ["RemoteProtocolError", "GitHubError"]
+    assert all(error["value"] == "[redacted]" for error in exceptions)
+    assert "private-provider-key" not in json.dumps(events)
 
 
 @pytest.mark.parametrize("failure,delay,calls", [
@@ -136,14 +164,7 @@ def test_github_failure_preserves_durable_job_recovery(events, monkeypatch, fail
     jobs.execute_job(job_id)
     assert request.call_count == calls
     assert sleep.call_count == calls - 1
-    assert len(events) == 1
-    assert events[0]["tags"]["job_attempt"] == 1
-    assert events[0]["tags"]["github_status"] == 503
-    assert "private-provider-key" not in json.dumps(events)
-    if isinstance(failure, httpx.RemoteProtocolError):
-        exceptions = events[0]["exception"]["values"]
-        assert [error["type"] for error in exceptions] == ["RemoteProtocolError", "GitHubError"]
-        assert all(error["value"] == "[redacted]" for error in exceptions)
+    assert not events
     with transaction() as db:
         job = db.get(Job, job_id)
         assert job.status == "queued" and job.attempts == 1
@@ -154,7 +175,7 @@ def test_github_failure_preserves_durable_job_recovery(events, monkeypatch, fail
         job.available_at = now()
 
     jobs.execute_job(job_id)
-    assert request.call_count == calls + 1 and len(events) == 1
+    assert request.call_count == calls + 1 and not events
     with transaction() as db:
         job = db.get(Job, job_id)
         assert job.status == "done" and job.attempts == 2 and job.error is None
@@ -200,3 +221,15 @@ def test_worker_child_initializes_sentry(monkeypatch):
     monkeypatch.setattr(jobs, "init_sentry", services.append)
     jobs.init_worker_sentry()
     assert services == ["worker"]
+
+
+@pytest.mark.parametrize("modules,service", [("code_mortis.main, code_mortis.jobs", "api"), ("code_mortis.jobs", "worker")])
+def test_importing_jobs_keeps_the_process_service_tag(modules, service):
+    # print returns None, so before_send drops the event and nothing reaches the network.
+    code = (f"import {modules}, sentry_sdk\n"
+            "sentry_sdk.get_client().options['before_send'] = lambda event, hint: print(event['tags']['service'])\n"
+            "sentry_sdk.capture_message('probe')")
+    result = subprocess.run([sys.executable, "-c", code], env={**os.environ, "CM_SENTRY_DSN": DSN},
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == service

@@ -578,7 +578,7 @@ def test_queued_cancellation_or_revocation_cleans_the_exact_waiter_without_charg
     def denied():
         raise PermissionError("Original authority was revoked")
 
-    with inference_admission.reserve_connection("connection", "legacy"):
+    with inference_admission.reserve_connection("connection", "legacy", slots=8):
         assert execute(ids["a"], values["a"], lambda _: pytest.fail("Must remain queued")) is None
         with pytest.raises(llm_http.InferenceError if reason == "cancelled" else PermissionError):
             execute(ids["a"], values["a"], lambda _: pytest.fail("Must not dispatch cancelled work"),
@@ -694,7 +694,7 @@ def test_capacity_polling_can_use_local_checks_but_dispatch_and_acceptance_requi
                     authorize=lambda: checks.append("external"), authorize_admission=lambda: checks.append("local"),
                     validate_result=lambda response: response.output)
 
-            with inference_admission.reserve_connection("connection", "legacy"):
+            with inference_admission.reserve_connection("connection", "legacy", slots=8):
                 for _ in range(3):
                     assert await dispatch() is None
                 assert checks == ["local"] * 3 and not wire
