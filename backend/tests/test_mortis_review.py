@@ -555,9 +555,11 @@ def test_source_expansion_uses_real_pinned_git_and_replays_saved_dynamic_round(s
 
 
 @pytest.mark.parametrize("marked", [False, True])
-@pytest.mark.parametrize("content", ["not JSON", "invalid"])
-def test_final_repair_after_the_last_source_round_is_saved_and_replayed(scenario, monkeypatch, marked, content):
-    settings(scenario, effort="low", **({"_final_repair_policy": engine.FINAL_REPAIR_POLICY} if marked else {}))
+@pytest.mark.parametrize("content", ["not JSON", "missing coverage"])
+def test_final_repair_after_the_last_source_round_is_saved_and_replayed(
+        scenario, monkeypatch, marked, content):
+    policy = {"_final_repair_policy": engine.FINAL_REPAIR_POLICY} if marked else {}
+    settings(scenario, effort="low", **policy)
     scenario["expand"] = True
 
     def handler(request):
@@ -565,10 +567,11 @@ def test_final_repair_after_the_last_source_round_is_saved_and_replayed(scenario
         if len(scenario["wire"]) != 2:
             return answer
         output = json.loads(json.loads(answer.content)["choices"][0]["message"]["content"])
-        return httpx.Response(200, json=wire_result(
-            "openai", content=content if content == "not JSON" else json.dumps({**output, "completed_units": []})))
+        text = content if content == "not JSON" else json.dumps({**output, "completed_units": []})
+        return httpx.Response(200, json=wire_result("openai", content=text))
 
-    monkeypatch.setattr(llm, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False))
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(llm, "http_client", lambda: httpx.AsyncClient(transport=transport, trust_env=False))
     first = review(scenario)
     calls = 3 if marked else 2
     assert first[0] == ("completed" if marked else "failed") and len(scenario["wire"]) == calls

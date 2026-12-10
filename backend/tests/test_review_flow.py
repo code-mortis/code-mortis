@@ -529,7 +529,7 @@ def test_review_upgrade_reuses_active_same_revision(seed):
 
 
 @pytest.mark.parametrize("marker, policy", [("_test_target_policy", planning.TEST_TARGET_POLICY),
-                                            ("_review_scope_policy", engine.REVIEW_SCOPE_POLICY),
+                                            ("_review_scope_policy", reviews.REVIEW_SCOPE_POLICY),
                                             ("_final_repair_policy", engine.FINAL_REPAIR_POLICY)])
 def test_active_run_without_a_current_policy_is_not_reused(seed, marker, policy):
     with transaction() as db:

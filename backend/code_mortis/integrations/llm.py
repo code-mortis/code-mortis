@@ -286,7 +286,7 @@ async def execute_task(task_id, job_id, job_attempt, request: Request, credentia
             wire_request = (request.model_copy(update={"max_output_tokens": lease.output_tokens})
                             if lease.output_tokens is not None else request)
             dispatched = True
-            validate = validate_result
+            malformed = False
             try:
                 response = await send(connection, credentials, wire_request, client=client,
                                       stopped=lambda lost=lost: lost.is_set() or stopped(),
@@ -297,13 +297,12 @@ async def execute_task(task_id, job_id, job_attempt, request: Request, credentia
                         or exc.usage.total_tokens is None or exc.consumption_unknown):
                     raise
                 # The fixed result passes the same stop, deadline and authorization checks as a valid one.
-                response = Response(usage=exc.usage.model_dump(), request_id=exc.request_id)
-                def validate(_response):
-                    return malformed_result
+                response, malformed = Response(usage=exc.usage.model_dump(), request_id=exc.request_id), True
             if stopped() or lost.is_set() or time.monotonic() >= until:
                 raise InferenceError("cancelled", "Inference stopped before result acceptance.",
                                      usage=response.usage, request_id=response.request_id)
-            validation = asyncio.create_task(asyncio.to_thread(validate, response))
+            validator = (lambda _response: malformed_result) if malformed else validate_result
+            validation = asyncio.create_task(asyncio.to_thread(validator, response))
             try:
                 result = await asyncio.shield(validation)
             except asyncio.CancelledError:

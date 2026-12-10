@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from difflib import unified_diff
 from pathlib import PurePosixPath
 
+from mortis_engine.review.policy import REVIEW_SCOPE_POLICY
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -53,7 +54,7 @@ from code_mortis.reviews import (
     verification,
 )
 from code_mortis.reviews import summary as pr_summary
-from code_mortis.reviews.engine import FINAL_REPAIR_POLICY, REVIEW_SCOPE_POLICY
+from code_mortis.reviews.engine import FINAL_REPAIR_POLICY
 from code_mortis.schemas.common import RepoSettings
 
 ACTIVE = {"queued", "running", "blocked"}
@@ -206,7 +207,7 @@ def create_run(
         run_options = {key: value for key, value in run.config.items() if key != "head_ref"}
         config_matches = {**run_options, "planner_version": config["planner_version"],
                           "assessment_contract": config["assessment_contract"],
-                          # A run without the test target, review scope or final repair marker is narrower; it is not reused.
+                          # A run without a current test target, scope or repair marker is not reused.
                           "settings": {"incremental_reviews": False, "second_pass": "off",
                                        **run.config.get("settings", {})},
                           "budget_schedule": config["budget_schedule"]} == config

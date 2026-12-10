@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass, replace
 
 from mortis_engine.review import engine as native
-from mortis_engine.review import policy, source_lines
+from mortis_engine.review import source_lines
 
 from code_mortis.core import analysis, inference_admission
 from code_mortis.core import source as git_source
@@ -24,14 +24,15 @@ LEGACY_PROMPT_VERSION = "mortis-pr-prompt/v2"  # Runs created before the Engine 
 SCHEMA_VERSION = "mortis-pr-result/v1"
 SOURCE_TOOL_POLICY = "bounded-reads/v2"
 SOURCE_CODE_POLICY = "selected-lines/v1"
-# Saved runs without these markers keep the scope and the repair limit they started with.
-REVIEW_SCOPE_POLICY = policy.REVIEW_SCOPE_POLICY
+# Saved runs without this marker keep the repair limit they started with.
 FINAL_REPAIR_POLICY = native.FINAL_REPAIR_POLICY
+MALFORMED_RESULT = {"kind": "feedback", "code": "malformed_response", "validation": native.MALFORMED_FEEDBACK}
 MAX_READ_BYTES = 64 * 1024
 MAX_SOURCE_BYTES = 20_000_000
 MAX_READ_LINES = 400
 ROUNDS = {"low": 1, "medium": 2, "high": 4}
-MAX_REPAIRS = 2  # Contract repairs per bounded-reads/v2 task; frozen legacy plans keep one. ROUNDS still bounds both.
+MAX_REPAIRS = 2  # Contract repairs per bounded-reads/v2 task; frozen legacy plans keep one. ROUNDS bounds both,
+# except for the one final repair of a run with FINAL_REPAIR_POLICY.
 INSTRUCTIONS = native.INSTRUCTIONS
 EvidenceSelection = native.EvidenceSelection
 EngineFinding = native.EngineFinding
@@ -206,7 +207,7 @@ def read_sources(calls, *, repo, env, plan, options, credentials, authorize, sto
 
 
 def _final_repair(options):
-    """True when an invalid result after the last round still gets its one repair; an unknown marker fails closed."""
+    """True when an invalid result after the last round gets one repair; an unknown marker fails closed."""
     value = options.get("_final_repair_policy")
     if value not in {None, FINAL_REPAIR_POLICY}:
         raise ValueError("The saved final repair policy is unsupported.")
@@ -427,8 +428,7 @@ def review(repo, env, plan, prepared, *, job_id, job_attempt, credentials, autho
                         client=client, authorize=authorize, authorize_admission=check_admission,
                         validate_result=validate, stopped=stopped,
                         # An unparsable answer gets the repair of an invalid one; its text is never stored.
-                        **({"malformed_result": {"kind": "feedback", "code": "malformed_response",
-                                                 "validation": native.MALFORMED_FEEDBACK}} if final_repair else {}),
+                        malformed_result=MALFORMED_RESULT if final_repair else None,
                         **({"budget_demand": outstanding} if rolling_budget else {}))
                 except InferenceError as exc:
                     failed = await asyncio.to_thread(load_task, key)

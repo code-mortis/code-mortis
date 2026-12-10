@@ -221,7 +221,8 @@ def append_task(db, job_id: str, job_attempt: int, parent_task_id: str, specific
     limit = plan.snapshot["settings"].get("max_evidence_rounds", 0)
     if type(limit) is not int or not 0 <= limit <= 4:
         raise ValueError("Invalid evidence round limit")
-    if limit and plan.snapshot["settings"].get("_final_repair_policy") and parent.result["kind"] == "feedback":
+    final_repair = plan.snapshot["settings"].get("_final_repair_policy")
+    if limit and final_repair and parent.result["kind"] == "feedback":
         limit += 1  # An invalid result after the last evidence round keeps its one repair.
     plan_keys = {task["key"] for task in plan.snapshot["tasks"]}
     plan_keys |= {key + SECOND_PASS_SUFFIX for key in plan_keys}  # Second-pass tasks root their own rounds.

@@ -286,7 +286,8 @@ def test_malformed_result_is_accepted_only_after_fresh_authorization(seed, provi
         with pytest.raises(PermissionError):
             execute_http(ids["a"], values["a"], authorize=authorize, malformed_result=feedback)
     else:
-        assert execute_http(ids["a"], values["a"], authorize=authorize, malformed_result=feedback).output is None
+        response = execute_http(ids["a"], values["a"], authorize=authorize, malformed_result=feedback)
+        assert response.output is None
     with transaction() as db:
         task, attempt = db.get(AnalysisTask, ids["a"]), db.scalar(select(AnalysisAttempt))
         assert task.status == ("failed" if revoked else "completed")
