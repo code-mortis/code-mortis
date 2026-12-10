@@ -253,6 +253,7 @@ def test_connection_probe_runs_beside_active_work(seed):
     assert ticket("busy", "busy", slots=7)
     with admission.reserve_connection("connection", "test", wait_seconds=0):
         assert ticket("other", "other") is None
+    assert ticket("other", "other")
 
 
 def test_legacy_wait_timeout_and_cancellation_remove_tickets(seed):
