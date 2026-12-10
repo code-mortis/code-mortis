@@ -13,7 +13,6 @@ from threading import Lock
 import httpx
 import jwt
 from authlib.integrations.httpx_client import OAuth2Client
-from authlib.oauth2 import OAuth2Error
 from redis import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import select
@@ -332,18 +331,17 @@ def oauth_client(db: Session) -> OAuth2Client:
 
 
 def exchange_code(db: Session, code: str, verifier: str) -> dict:
-    try:
-        with oauth_client(db) as client:
-            return dict(
-                client.fetch_token(
-                    "https://github.com/login/oauth/access_token",
-                    code=code,
-                    code_verifier=verifier,
-                    grant_type="authorization_code",
-                )
-            )
-    except (httpx.HTTPError, OAuth2Error, ValueError) as exc:
-        raise GitHubError(401, "GitHub authorization was declined or expired. Sign in again.") from exc
+    config = app_config(db)
+    return oauth_request(
+        {
+            "client_id": config.client_id,
+            "client_secret": unseal(config.client_secret),
+            "grant_type": "authorization_code",
+            "code": code,
+            "code_verifier": verifier,
+            "redirect_uri": settings().public_url + "/api/v1/auth/callback",
+        }
+    )
 
 
 def oauth_request(data: dict) -> dict:

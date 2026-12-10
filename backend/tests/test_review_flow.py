@@ -3,7 +3,9 @@ import hashlib
 import hmac
 import json
 from datetime import datetime, timedelta
+from unittest.mock import Mock
 
+import httpx
 import pytest
 from sqlalchemy import func, select
 
@@ -139,6 +141,22 @@ def test_login_redirects_to_public_host_before_setting_state(seed, client, monke
         ).status_code
         == 303
     )
+
+
+@pytest.mark.parametrize("reply", [
+    httpx.Response(200, json={"error": "bad_verification_code"}), httpx.ConnectError("unreachable")])
+def test_rejected_or_unreachable_code_exchange_shows_the_sign_in_error(seed, client, monkeypatch, reply):
+    from urllib.parse import parse_qs, urlsplit
+
+    response = client.get("/api/v1/auth/login", follow_redirects=False)
+    state = parse_qs(urlsplit(response.headers["location"]).query)["state"][0]
+    post = Mock(side_effect=[reply])
+    monkeypatch.setattr(github.httpx, "post", post)
+    response = client.get(f"/api/v1/auth/callback?state={state}&code=expired", follow_redirects=False)
+    assert "auth_error=provider" in response.headers["location"]
+    sent = post.call_args.kwargs["data"]
+    assert sent["code"] == "expired" and len(sent["code_verifier"]) >= 43
+    assert sent["redirect_uri"].endswith("/api/v1/auth/callback")
 
 
 def test_login_state_is_single_use_and_membership_is_required(seed, client, monkeypatch):
