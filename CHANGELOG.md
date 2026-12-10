@@ -2,12 +2,12 @@
 
 ## Unreleased
 
-- New reviews use the low-severity review scope of [Mortis Engine 0.1.17](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.17) (`review-scope/v1`). They also report style, formatting, naming, readability, maintainability, test, documentation and accessibility problems in the changed code, when the current source confirms them. Speculation stays excluded at every sensitivity. Reviews therefore publish more findings and use more tokens: in the Engine benchmark, token use was about 2.1 times higher and precision decreased from 83.3% to 73.5%. Set a token budget if you must limit use.
-- A review result that is invalid or cannot be parsed after the last evidence round now gets one repair request without source tools (`final-repair/v1`). Before, all files and findings in that result were lost. An answer that cannot be parsed in an earlier round also gets a repair request now. Before, the App failed it at once.
+- New reviews use the low-severity review scope of [Mortis Engine 0.1.17](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.17) (`review-scope/v1`). They also report style, formatting, naming, readability, maintainability, test, documentation and accessibility problems in the changed code, when the current source confirms them. Speculation stays excluded at every sensitivity. Reviews therefore publish more findings and use more tokens: in the Engine benchmark, token use was about 2.1 times higher and precision decreased from 83.3% to 73.5%. To limit use, set **Analysis token budget** and **Assessment token budget** in the repository review settings.
+- A review result that fails validation, or is not readable JSON, after the last evidence round now gets one repair request without source tools (`final-repair/v1`). Before, all files and findings in that result were lost. A result that is not readable JSON in an earlier round also gets a repair request now. Before, the App failed it at once.
 
 ### Upgrade
 
-There are no migrations. Runs started before the upgrade keep their saved scope and repair limit, also when you retry an assessment. The first incremental review after the upgrade analyzes all eligible files. Drain review work before you replace the workers.
+There are no migrations. Runs started before the upgrade keep their saved scope and repair limit, even when you retry an assessment. The first incremental review after the upgrade analyzes all eligible files. Drain review, chat and graph work before you replace the workers.
 
 ## 0.1.10
 

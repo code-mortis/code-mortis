@@ -216,13 +216,14 @@ async def _claim(task_id, job_id, job_attempt, **kwargs):
 async def execute_task(task_id, job_id, job_attempt, request: Request, credentials, *, client,
                        authorize, validate_result, stopped=lambda: False, authorize_admission=None, timeout=None,
                        token_allowance=None, budget_demand=None, on_text: Callable[[str], None] | None = None,
-                       malformed_result=None) -> Response | None:
+                       malformed_result: dict | None = None) -> Response | None:
     """Execute an immutable task after fresh external authorization.
 
     None means admission/dependencies/budget require scheduler attention. The caller
     must reschedule or cancel its queued ticket. validate_result must enforce the
     workload's evidence and redaction rules before anything is persisted. With malformed_result,
     an unparsable answer of known consumption completes the task with that result instead of failing it.
+    It skips validate_result, so it must be a fixed value without provider or repository text.
     """
     if timeout is not None and (type(timeout) not in {int, float} or not 0 < timeout < float("inf")):
         raise InferenceError("cancelled", "The inference deadline expired before admission.", consumption_unknown=False)
@@ -285,14 +286,24 @@ async def execute_task(task_id, job_id, job_attempt, request: Request, credentia
             wire_request = (request.model_copy(update={"max_output_tokens": lease.output_tokens})
                             if lease.output_tokens is not None else request)
             dispatched = True
-            response = await send(connection, credentials, wire_request, client=client,
-                                  stopped=lambda lost=lost: lost.is_set() or stopped(),
-                                  timeout=until - time.monotonic() if until != float("inf") else None,
-                                  **({"on_text": on_text} if on_text is not None else {}))
+            validate = validate_result
+            try:
+                response = await send(connection, credentials, wire_request, client=client,
+                                      stopped=lambda lost=lost: lost.is_set() or stopped(),
+                                      timeout=until - time.monotonic() if until != float("inf") else None,
+                                      **({"on_text": on_text} if on_text is not None else {}))
+            except InferenceError as exc:
+                if (malformed_result is None or exc.code != "malformed_response"
+                        or exc.usage.total_tokens is None or exc.consumption_unknown):
+                    raise
+                # The fixed result passes the same stop, deadline and authorization checks as a valid one.
+                response = Response(usage=exc.usage.model_dump(), request_id=exc.request_id)
+                def validate(_response):
+                    return malformed_result
             if stopped() or lost.is_set() or time.monotonic() >= until:
                 raise InferenceError("cancelled", "Inference stopped before result acceptance.",
                                      usage=response.usage, request_id=response.request_id)
-            validation = asyncio.create_task(asyncio.to_thread(validate_result, response))
+            validation = asyncio.create_task(asyncio.to_thread(validate, response))
             try:
                 result = await asyncio.shield(validation)
             except asyncio.CancelledError:
@@ -315,11 +326,6 @@ async def execute_task(task_id, job_id, job_attempt, request: Request, credentia
             if exc.code == "timeout":
                 exc.args = (timeout_message,)
             usage = exc.usage.total_tokens
-            if (malformed_result is not None and exc.code == "malformed_response" and usage is not None
-                    and not exc.consumption_unknown
-                    and await asyncio.to_thread(analysis.finish_task, lease, usage_tokens=usage,
-                                                result=malformed_result, provider_request_id=exc.request_id)):
-                return Response(usage=exc.usage.model_dump(), request_id=exc.request_id)
             if usage is None and not exc.consumption_unknown:
                 usage = 0
             accepted = await asyncio.to_thread(analysis.finish_task, lease, usage_tokens=usage,
