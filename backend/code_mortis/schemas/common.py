@@ -14,6 +14,7 @@ from mortis_engine.review.workflow_contracts import SummaryGroup as SummaryGroup
 from mortis_engine.review.workflow_contracts import SummaryResult as SummaryResult
 from mortis_engine.review.workflow_contracts import VerificationEvidence as VerificationEvidence
 from mortis_engine.review.workflow_contracts import VerificationResult as VerificationResult
+from mortis_engine.schemas import ConnectionInput as EngineConnectionInput
 from pydantic import (
     UUID4,
     AwareDatetime,
@@ -21,6 +22,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    ValidationError,
     field_validator,
     model_validator,
 )
@@ -66,8 +68,12 @@ class ConnectionConfig(StrictModel):
         if self.kind == "api":
             if not self.provider or self.protocol == "native":
                 raise ValueError("API connections require a provider and supported API protocol")
-            if self.protocol != "anthropic-bedrock" and any(key.startswith("aws_") for key in self.options):
-                raise ValueError("AWS options require the Bedrock protocol")
+            try:
+                # Mortis Engine owns the rules for provider options and extra_body.
+                EngineConnectionInput(name="-", model="-", provider=self.provider, protocol=self.protocol,
+                                      options=self.options)
+            except ValidationError as exc:
+                raise ValueError(exc.errors(include_url=False)[0]["msg"].removeprefix("Value error, ")) from None
         else:
             if (
                 self.api_key
@@ -83,34 +89,7 @@ class ConnectionConfig(StrictModel):
     @field_validator("options")
     @classmethod
     def allowed_options(cls, value):
-        allowed = ("timeout_sec", "extra_body", "retry_codes", "aws_region", "aws_profile", "auth_header",
-                   "prompt_token_ceiling", "prompt_caching")
-        if set(value).difference(allowed):
-            raise ValueError(f"Provider options contain an unsupported setting. Allowed keys: {', '.join(allowed)}.")
-        if "prompt_token_ceiling" in value and (
-            type(value["prompt_token_ceiling"]) is not int or not 4096 <= value["prompt_token_ceiling"] <= 2_000_000
-        ):
-            raise ValueError("prompt_token_ceiling must be a whole number from 4096 to 2000000 tokens.")
-        if type(value.get("prompt_caching", True)) is not bool:
-            raise ValueError("prompt_caching must be true or false.")
-        if "timeout_sec" in value and (
-            type(value["timeout_sec"]) is not int or not 5 <= value["timeout_sec"] <= 900
-        ):
-            raise ValueError("timeout_sec must be a whole number from 5 to 900 seconds.")
-        if "extra_body" in value:
-            if not isinstance(value["extra_body"], dict):
-                raise ValueError("extra_body must be a JSON object with keys and values.")
-            if set(value["extra_body"]) & {"messages", "input", "tools", "model", "stream", "api_key"}:
-                raise ValueError("extra_body cannot replace review inputs, tools, or authentication")
-        if "retry_codes" in value and (
-            not isinstance(value["retry_codes"], list)
-            or any(type(code) is not int or not 400 <= code < 500 for code in value["retry_codes"])
-        ):
-            raise ValueError("retry_codes must be a list of whole HTTP status codes from 400 to 499.")
-        for key in ("aws_region", "aws_profile", "auth_header"):
-            if key in value and (not isinstance(value[key], str) or len(value[key]) > 150):
-                raise ValueError(f"{key} must be text no longer than 150 characters.")
-        return value
+        return EngineConnectionInput.allowed_options(value)
 
     @field_validator("api_key")
     @classmethod
