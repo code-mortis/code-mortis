@@ -70,24 +70,12 @@ def redact_secrets(text, values, rules=(), stopped=None):
     return native.redact_secrets(text, values, rules, check_stopped, key=key)
 
 
-def redacted_context(item, value, *, structural=False):
-    if isinstance(value, str):
-        try:
-            sanitized = item.redact(value)
-        except (ValueError, KeyError, TypeError, TimeoutError) as exc:
-            raise verification.VerificationOutputError("Security context could not be safely redacted; this task was withheld.",
-                {"tokens": 0}, feedback={"kind": "redaction", "reason": "Sanitization failed or exceeded its deadline"}) from exc
-        if structural and sanitized != value:
-            raise verification.VerificationOutputError("Security context contains credential material in an identifier; this task was withheld.",
-                {"tokens": 0}, feedback={"kind": "redaction", "reason": "Credential material in a structural identifier"})
-        return sanitized
-    if isinstance(value, dict):
-        identifiers = {"path", "assigned_path", "head_sha", "original_sha", "id", "source_id", "revision", "finding_id", "available_paths", "required_paths", "paths", "changed_paths", "current_path", "base_sha", "source_sha"}
-        return {redacted_context(item, key, structural=True): redacted_context(item, child, structural=key in identifiers)
-                for key, child in value.items()}
-    if isinstance(value, list):
-        return [redacted_context(item, child, structural=structural) for child in value]
-    return value
+def redacted_context(item, value, structural=False):
+    try:
+        return native.redacted_context(item, value, structural=structural)
+    except native.ResultValidationError as exc:
+        # App callers settle a withheld task with its usage.
+        raise verification.VerificationOutputError(str(exc), {"tokens": 0}, feedback=exc.feedback) from exc
 
 
 class Snapshot:
