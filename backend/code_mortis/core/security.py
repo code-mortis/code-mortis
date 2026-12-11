@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import os
 import re
 import socket
 from urllib.parse import urlsplit
@@ -55,6 +56,15 @@ def safe_endpoint(url: str) -> str:
         if parsed.scheme == "http" and not (address.is_private or address.is_loopback):
             raise ValueError("Public provider addresses require HTTPS or explicit trust through CM_TRUSTED_ENDPOINT_HOSTS.")
     return url.rstrip("/")
+
+
+def share_endpoint_policy():
+    """The Engine reads the endpoint policy from the environment. The App also accepts .env settings."""
+    config = settings()
+    if config.allow_private_endpoints:
+        os.environ.setdefault("CM_ALLOW_PRIVATE_ENDPOINTS", "true")
+    if config.trusted_endpoint_hosts:
+        os.environ.setdefault("CM_TRUSTED_ENDPOINT_HOSTS", config.trusted_endpoint_hosts)
 
 
 def safe_repo_name(value: str) -> str:

@@ -103,7 +103,13 @@ class ConnectionConfig(StrictModel):
             "\n" in key + val or "\r" in key + val or len(val) > 20000 for key, val in value.items()
         ):
             raise ValueError("Extra header names and values must not contain line breaks; each value must be no longer than 20,000 characters.")
-        return {key.strip(): val.strip() for key, val in value.items()} if value else value
+        if not value:
+            return value
+        trimmed = {key.strip(): val.strip() for key, val in value.items()}
+        # HTTP header names are case-insensitive, so "X-A" and "x-a " would send one header.
+        if "" in trimmed or len({key.lower() for key in trimmed}) != len(value):
+            raise ValueError("Extra header names must not be empty or repeat another name.")
+        return trimmed
 
 
 class ConnectionInput(ConnectionConfig):

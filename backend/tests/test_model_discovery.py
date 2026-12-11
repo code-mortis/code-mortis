@@ -1,9 +1,12 @@
 import json
+import os
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from sqlalchemy import select
 
+from code_mortis.core.config import settings
 from code_mortis.core.db import transaction
 from code_mortis.core.security import seal
 from code_mortis.integrations import model_discovery
@@ -251,3 +254,22 @@ def test_retired_setup_cannot_create_connections_or_runs(
     with transaction() as db:
         assert not list(db.scalars(select(ReviewRun)))
     assert client.post("/api/v1/connections", json={"name": "API", **draft(), "api_key": "key"}).status_code == 422
+
+
+def test_discovery_shares_the_dotenv_endpoint_policy_with_the_engine_transport(monkeypatch):
+    for name in ("CM_ALLOW_PRIVATE_ENDPOINTS", "CM_TRUSTED_ENDPOINT_HOSTS"):
+        monkeypatch.setenv(name, "")  # Restores the original environment after the test.
+        monkeypatch.delenv(name)
+    monkeypatch.setattr(settings(), "allow_private_endpoints", True)
+    monkeypatch.setattr(settings(), "trusted_endpoint_hosts", "llm.internal")
+    provider(monkeypatch, lambda request: httpx.Response(200, json={"data": [{"id": "local"}]}))
+    connection = SimpleNamespace(protocol="openai", base_url="http://localhost:4000/v1", options={})
+    assert [model.id for model in model_discovery.api_models(connection, {"api_key": "placeholder"}).models] == ["local"]
+    assert os.environ["CM_ALLOW_PRIVATE_ENDPOINTS"] == "true"
+    assert os.environ["CM_TRUSTED_ENDPOINT_HOSTS"] == "llm.internal"
+
+
+@pytest.mark.parametrize("headers", [{"  ": "value"}, {"X-A": "one", "x-a ": "two"}])
+def test_extra_header_names_cannot_be_empty_or_repeated_after_trimming(headers):
+    with pytest.raises(ValueError, match="must not be empty or repeat"):
+        ModelDiscoveryInput(**draft(extra_headers=headers))

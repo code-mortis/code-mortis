@@ -7,6 +7,8 @@ import time
 
 import httpx
 import pytest
+from mortis_engine.http_transport import EndpointPolicyError
+from mortis_engine.security import EndpointLookupError
 from pydantic import ValidationError
 
 from code_mortis.integrations import llm, llm_http
@@ -326,6 +328,19 @@ def test_go_session_is_stable_and_cannot_be_overridden(monkeypatch):
     asyncio.run(run())
     assert all(headers["x-opencode-session"] == "stable-session" for headers in seen)
     assert all(headers["user-agent"] == "code-mortis/0.1.10" for headers in seen)
+
+
+@pytest.mark.parametrize("failure,code,retry", [(EndpointLookupError(retryable=True), "endpoint_dns", True),
+    (EndpointLookupError(), "endpoint_dns", False), (EndpointPolicyError("private"), "endpoint_policy", False)])
+def test_pinned_transport_endpoint_failures_are_classified(failure, code, retry):
+    async def handler(wire):
+        raise failure
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            with pytest.raises(llm_http.InferenceError) as caught:
+                await llm_http.post_json(client, "https://provider.example/v1", {}, {}, timeout=1)
+            assert (caught.value.code, caught.value.retryable, caught.value.consumption_unknown) == (code, retry, False)
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("status,code,unknown,retry", [(401, "authentication", False, False),

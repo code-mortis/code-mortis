@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import os
 import random
 import time
 from collections.abc import Callable
@@ -14,22 +13,12 @@ from mortis_engine import llm_http as engine_http
 from mortis_engine.schemas import Request as EngineRequest
 
 from code_mortis.core import analysis, inference_admission
-from code_mortis.core.config import settings
 from code_mortis.core.db import now, transaction
-from code_mortis.core.security import safe_endpoint
+from code_mortis.core.security import safe_endpoint, share_endpoint_policy
 from code_mortis.integrations import llm_http
 from code_mortis.integrations.llm_http import InferenceError
 from code_mortis.models import AnalysisBudget, AnalysisPlan, AnalysisTask
 from code_mortis.schemas.inference import Message, Request, Response, Tool
-
-
-def share_endpoint_policy():
-    """The Engine reads the endpoint policy from the environment. The App also accepts .env settings."""
-    config = settings()
-    if config.allow_private_endpoints:
-        os.environ.setdefault("CM_ALLOW_PRIVATE_ENDPOINTS", "true")
-    if config.trusted_endpoint_hosts:
-        os.environ.setdefault("CM_TRUSTED_ENDPOINT_HOSTS", config.trusted_endpoint_hosts)
 
 
 def http_client():

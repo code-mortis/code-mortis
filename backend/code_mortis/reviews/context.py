@@ -5,11 +5,19 @@ from types import SimpleNamespace
 
 from mortis_engine.review.context import evidence_feedback as evidence_feedback
 from mortis_engine.review.context import source_id as source_id
-from mortis_engine.review.evidence import SELECTION_INSTRUCTIONS as SELECTION_INSTRUCTIONS
 
 from code_mortis.core.errors import ReviewStopped
 
 TASK_CONTRACT = "review-task/v2"
+# Saved verification and assessment tasks hash these exact words; the Engine text differs ("Mortis constructs").
+# shortcut: App-owned copy, replace with the Engine constant only together with a task contract version bump.
+SELECTION_INSTRUCTIONS = (
+    " Select evidence using only source_id, start_line and end_line from citation_sources. "
+    "Code Mortis constructs quotes, paths and revisions. Select finding_id only from supplied "
+    "history references; never copy an ID from prior_candidates."
+)
+
+
 def correctable(feedback):
     if not isinstance(feedback, dict) or not feedback:
         return False

@@ -127,8 +127,9 @@ def connection_snapshot(connection: Connection, *, workflow=False) -> dict:
 
 # Engine policies that the App planner and review loop cannot run yet. A new run saves them as off,
 # so an Engine upgrade cannot turn one on in a saved run. Remove an entry when the App adopts the policy.
-UNSUPPORTED_POLICIES = ("_affected_caller_policy", "_assessment_attribution", "_evidence_policy",
-                        "_source_line_policy", "_validation_recovery_policy")
+UNSUPPORTED_POLICIES = ("_affected_caller_policy", "_assessment_attribution", "_assessment_history_policy",
+                        "_assessment_task_key_policy", "_evidence_policy", "_source_line_policy",
+                        "_validation_recovery_policy")
 SECOND_PASS = {"default": None, "off": False, "all": True, "candidates": "candidates"}
 
 
@@ -198,7 +199,8 @@ def create_run(
     config["planner_version"] = planning.VERSION
     if graph := graph_context.configuration(db, repo, connection, actor, engine=config):
         config["code_graph"] = graph
-    # Only an automatic review without graph context reuses the coverage of an earlier review.
+    # Like the Engine, decide from the settings: the comparison signature includes second_pass, so the run
+    # cannot wait for a baseline. An automatic incremental review without graph context compares.
     options.update(new_run_policies(options, compares=bool(
         options.get("incremental_reviews") and trigger == "automatic" and not graph)))
     if options["model"]:
