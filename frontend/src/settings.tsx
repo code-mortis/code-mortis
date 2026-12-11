@@ -964,10 +964,10 @@ function ConnectionForm({
       hint={protocol === "anthropic-bedrock"
         ? "Bedrock can use the worker’s AWS credentials."
         : connection?.has_key
-          ? "Leave blank to keep the stored key. Keys are encrypted and never returned to the browser."
+          ? "Leave blank to keep the stored key. A new key needs at least 8 characters. Keys are encrypted and never returned to the browser."
           : customEndpoint
             ? "For a trusted local endpoint without authentication, enter a placeholder of at least 8 characters."
-            : "Keys are encrypted and never returned to the browser."}
+            : "Enter at least 8 characters. Keys are encrypted and never returned to the browser."}
     >
       {(id) => <Input id={id} type="password" autoComplete="new-password" minLength={8}
         required={!connection?.has_key && protocol !== "anthropic-bedrock"}

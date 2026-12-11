@@ -1,11 +1,16 @@
 """Public errors explain recovery without returning submitted secrets."""
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
 from code_mortis.api.routers import connections
+from code_mortis.core.db import transaction
+from code_mortis.core.security import unseal
 from code_mortis.integrations import github
 from code_mortis.main import app
+from code_mortis.models import Connection
 
 
 @pytest.mark.parametrize("field,value,message", [
@@ -58,8 +63,14 @@ def test_connection_rejects_short_secrets_and_invalid_prompt_caching(seed, clien
     invalid = client.post("/api/v1/connections", json={**body, "options": {"prompt_caching": "no"}})
     assert invalid.status_code == 422 and "prompt_caching must be true or false" in invalid.json()["detail"]
     assert body["api_key"] not in invalid.text
-    saved = client.post("/api/v1/connections", json={**body, "extra_headers": {"X-Mode": "87654321"}})
+    saved = client.post("/api/v1/connections", json={
+        **body, "api_key": " 12345678 ", "extra_headers": {"X-Mode": " 87654321 "}, "options": {"prompt_caching": False}})
     assert saved.status_code == 201, saved.text
+    assert saved.json()["options"] == {"prompt_caching": False}
+    with transaction() as db:
+        # Redaction searches for the saved text, so it must not keep the spaces.
+        assert json.loads(unseal(db.get(Connection, saved.json()["id"]).secret)) == {
+            "api_key": "12345678", "extra_headers": {"X-Mode": "87654321"}}
 
 
 def test_prompt_caching_option_reaches_the_engine_request():

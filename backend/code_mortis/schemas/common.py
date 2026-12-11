@@ -73,10 +73,10 @@ class ConnectionConfig(StrictModel):
     @field_validator("options")
     @classmethod
     def allowed_options(cls, value):
-        allowed = {"timeout_sec", "extra_body", "retry_codes", "aws_region", "aws_profile", "auth_header", "prompt_token_ceiling",
-                   "prompt_caching"}
-        if set(value) - allowed:
-            raise ValueError("Provider options contain an unsupported setting. Allowed keys: timeout_sec, extra_body, retry_codes, aws_region, aws_profile, auth_header, prompt_token_ceiling, prompt_caching.")
+        allowed = ("timeout_sec", "extra_body", "retry_codes", "aws_region", "aws_profile", "auth_header",
+                   "prompt_token_ceiling", "prompt_caching")
+        if set(value).difference(allowed):
+            raise ValueError(f"Provider options contain an unsupported setting. Allowed keys: {', '.join(allowed)}.")
         if "prompt_token_ceiling" in value and (
             type(value["prompt_token_ceiling"]) is not int or not 4096 <= value["prompt_token_ceiling"] <= 2_000_000
         ):
@@ -102,6 +102,11 @@ class ConnectionConfig(StrictModel):
                 raise ValueError(f"{key} must be text no longer than 150 characters.")
         return value
 
+    @field_validator("api_key")
+    @classmethod
+    def trim_key(cls, value):
+        return value.strip() if value else value
+
     @field_validator("extra_headers")
     @classmethod
     def header_values(cls, value):
@@ -109,7 +114,7 @@ class ConnectionConfig(StrictModel):
             "\n" in key + val or "\r" in key + val or len(val) > 20000 for key, val in value.items()
         ):
             raise ValueError("Extra header names and values must not contain line breaks; each value must be no longer than 20,000 characters.")
-        return value
+        return {key: val.strip() for key, val in value.items()} if value else value
 
 
 class ConnectionInput(ConnectionConfig):
