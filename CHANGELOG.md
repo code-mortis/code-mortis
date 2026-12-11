@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The App bundles [Mortis Engine 0.1.18](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.18).
+- The App bundles [Mortis Engine 0.1.19](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.19), which includes [0.1.18](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.18).
 - Connections to Anthropic and Amazon Bedrock request prompt caching, so later tool rounds of a review read their earlier input from the cache at a lower price. When the model calls no tool, the input of that request can cost up to 25% more. If an endpoint or model rejects the cache fields, set `{"prompt_caching": false}` in **Provider options JSON**.
 - Security scans work again for Go repositories. Trivy's notice that a severity came from another vendor no longer makes a scan partial.
 - Reviews, chat, the graph and the AI part of scans exclude more credential files, such as `.npmrc`, `.netrc`, `id_rsa` and `*.env`. The file policy version changes from 4 to 5.
