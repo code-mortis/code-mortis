@@ -5,17 +5,11 @@ from types import SimpleNamespace
 
 from mortis_engine.review.context import evidence_feedback as evidence_feedback
 from mortis_engine.review.context import source_id as source_id
+from mortis_engine.review.evidence import SELECTION_INSTRUCTIONS as SELECTION_INSTRUCTIONS
 
 from code_mortis.core.errors import ReviewStopped
 
 TASK_CONTRACT = "review-task/v2"
-SELECTION_INSTRUCTIONS = (
-    " Select evidence using only source_id, start_line and end_line from citation_sources. "
-    "Code Mortis constructs quotes, paths and revisions. Select finding_id only from supplied "
-    "history references; never copy an ID from prior_candidates."
-)
-
-
 def correctable(feedback):
     if not isinstance(feedback, dict) or not feedback:
         return False
@@ -42,13 +36,6 @@ def sanitize(value, credentials, stopped=lambda: False, *, usage=None):
         if usage is not None:
             exc.usage = usage
         raise
-
-
-def quote_matches(source, start_line, end_line, quote):
-    # Selections retain original endings; legacy quoted responses use the rendered LF source view.
-    original = "".join(source.splitlines(keepends=True)[start_line - 1:end_line])
-    rendered = "\n".join(source.splitlines()[start_line - 1:end_line])
-    return quote in original or quote in rendered
 
 
 def selection_context(context, schema):
