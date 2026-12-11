@@ -230,7 +230,7 @@ def test_bedrock_stream_signs_the_final_path(monkeypatch):
     from botocore.auth import SigV4Auth
 
     credentials = Credentials("ACCESS", "SECRET")
-    monkeypatch.setattr(chat_bedrock.llm_bedrock, "_session", lambda _: (SimpleNamespace(get_credentials=lambda: credentials), Lock()))
+    monkeypatch.setattr(chat_bedrock.llm_bedrock, "aws_session", lambda _: (SimpleNamespace(get_credentials=lambda: credentials), Lock()))
     paths = []
     original = SigV4Auth.add_auth
 
