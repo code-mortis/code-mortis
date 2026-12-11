@@ -45,7 +45,7 @@ from code_mortis.schemas.common import RepoSettings
 
 HEAD = "c" * 40
 CONTEXT = {
-    "original_sha": "a" * 40, "head_sha": HEAD,
+    "original_sha": "a" * 40, "head_sha": HEAD, "finding": {"path": "src/retry.py"}, "current_path": "src/retry.py",
     "sources": {"original": {"src/retry.py": "while True:\n    retry()"},
                 "current": {"src/retry.py": "for attempt in range(3):\n    retry()"}},
     "diff": "-while True:\n+for attempt in range(3):",
@@ -369,6 +369,14 @@ def test_unsupported_fix_becomes_uncertain(change):
     assert verification.validate_result({**RESULT, **change}, CONTEXT)["verdict"] == "uncertain"
 
 
+def test_evidence_in_another_file_does_not_confirm_a_fix():
+    sources = {revision: {**files, "other.py": "value = 1"} for revision, files in CONTEXT["sources"].items()}
+    evidence = [{"revision": revision, "path": "other.py", "start_line": 1, "end_line": 1, "quote": "value = 1"}
+                for revision in sources]
+    result = verification.validate_result({**RESULT, "evidence": evidence}, {**CONTEXT, "sources": sources})
+    assert result["verdict"] == "uncertain"
+
+
 @pytest.mark.parametrize("change", [{"quote": "made up"}, {"path": "../secret"}, {"end_line": 20}])
 def test_evidence_must_match_exact_supplied_objects(change):
     data = copy.deepcopy(RESULT)
@@ -394,7 +402,8 @@ def test_citation_feedback_reports_all_mismatches_without_accepting_added_syntax
         "original": "      {data && !detail.isFetching && (data.can_write ? <>",
         "current": "      {data?.can_write && !detail.isFetching && <>",
     }
-    context = {**CONTEXT, "sources": {revision: {path: source} for revision, source in sources.items()}}
+    context = {**CONTEXT, "finding": {"path": path}, "current_path": path,
+               "sources": {revision: {path: source} for revision, source in sources.items()}}
     data = {**RESULT, "verdict": "still_present", "evidence": [
         {"revision": revision, "path": path, "start_line": 1, "end_line": 1, "quote": source + "}"}
         for revision, source in sources.items()
