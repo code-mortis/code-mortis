@@ -1,16 +1,20 @@
 """Public errors explain recovery without returning submitted secrets."""
 
+import asyncio
 import json
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from code_mortis.api.routers import connections
 from code_mortis.core.db import transaction
 from code_mortis.core.security import unseal
-from code_mortis.integrations import github
+from code_mortis.integrations import github, llm
 from code_mortis.main import app
 from code_mortis.models import Connection
+from code_mortis.reviews.service import connection_snapshot
+from code_mortis.schemas.inference import Message, Request
 
 
 @pytest.mark.parametrize("field,value,message", [
@@ -60,11 +64,12 @@ def test_connection_rejects_short_secrets_and_invalid_prompt_caching(seed, clien
         short = client.post("/api/v1/connections", json={**body, **change})
         assert short.status_code == 422 and "at least 8 characters" in short.json()["detail"]
         assert secret not in short.text
-    invalid = client.post("/api/v1/connections", json={**body, "options": {"prompt_caching": "no"}})
-    assert invalid.status_code == 422 and "prompt_caching must be true or false" in invalid.json()["detail"]
-    assert body["api_key"] not in invalid.text
+    for value in ("no", 1):
+        invalid = client.post("/api/v1/connections", json={**body, "options": {"prompt_caching": value}})
+        assert invalid.status_code == 422 and "prompt_caching must be true or false" in invalid.json()["detail"]
+        assert body["api_key"] not in invalid.text
     saved = client.post("/api/v1/connections", json={
-        **body, "api_key": " 12345678 ", "extra_headers": {"X-Mode": " 87654321 "}, "options": {"prompt_caching": False}})
+        **body, "api_key": " 12345678 ", "extra_headers": {" X-Mode ": " 87654321 "}, "options": {"prompt_caching": False}})
     assert saved.status_code == 201, saved.text
     assert saved.json()["options"] == {"prompt_caching": False}
     with transaction() as db:
@@ -73,16 +78,28 @@ def test_connection_rejects_short_secrets_and_invalid_prompt_caching(seed, clien
             "api_key": "12345678", "extra_headers": {"X-Mode": "87654321"}}
 
 
-def test_prompt_caching_option_reaches_the_engine_request():
-    from code_mortis.integrations import llm
-    from code_mortis.schemas.common import ConnectionInput
-    from code_mortis.schemas.inference import Message, Request
+def test_prompt_caching_option_reaches_the_engine_request(seed, client, monkeypatch):
+    for module in (connections, llm, llm.engine_http):
+        monkeypatch.setattr(module, "safe_endpoint", lambda url: url)
+    sent = []
 
-    for caching in (True, False):
-        saved = ConnectionInput(name="Claude", provider="anthropic", protocol="anthropic", model="claude",
-                                base_url="https://example.com", options={"prompt_caching": caching})
-        connection = llm.engine_connection(llm.workflow_connection(saved.model_dump()))
+    def provider(wire):
+        sent.append(json.loads(wire.content))
+        return httpx.Response(200, json={
+            "id": "response", "type": "message", "role": "assistant", "content": [{"type": "text", "text": "Done"}],
+            "stop_reason": "end_turn", "usage": {"input_tokens": 20, "output_tokens": 10}})
+
+    async def send(connection):
         request = Request(messages=[Message(role="user", content="Check")], instructions="trusted", max_output_tokens=64)
-        body = llm.engine_http.encode_request("anthropic", connection, llm._engine_request(request))
-        cached = [{"type": "text", "text": "trusted", "cache_control": {"type": "ephemeral"}}]
-        assert body["system"] == (cached if caching else "trusted")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as http:
+            await llm.send(connection, {"api_key": "12345678"}, request, client=http)
+
+    cached = [{"type": "text", "text": "trusted", "cache_control": {"type": "ephemeral"}}]
+    for options, system in (({}, cached), ({"prompt_caching": True}, cached), ({"prompt_caching": False}, "trusted")):
+        saved = client.post("/api/v1/connections", json={
+            "name": "Claude", "provider": "anthropic", "protocol": "anthropic", "model": "claude",
+            "base_url": "https://example.com/v1", "api_key": "12345678", "options": options})
+        with transaction() as db:
+            connection = connection_snapshot(db.get(Connection, saved.json()["id"]), workflow=True)
+        asyncio.run(send(connection))
+        assert sent[-1]["system"] == system

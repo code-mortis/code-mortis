@@ -114,7 +114,7 @@ class ConnectionConfig(StrictModel):
             "\n" in key + val or "\r" in key + val or len(val) > 20000 for key, val in value.items()
         ):
             raise ValueError("Extra header names and values must not contain line breaks; each value must be no longer than 20,000 characters.")
-        return {key: val.strip() for key, val in value.items()} if value else value
+        return {key.strip(): val.strip() for key, val in value.items()} if value else value
 
 
 class ConnectionInput(ConnectionConfig):

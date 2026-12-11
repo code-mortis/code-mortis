@@ -962,7 +962,7 @@ function ConnectionForm({
     {(customEndpoint || tabbed) && endpointFields}
     <Field label={connection?.has_key ? "Replace API key (optional)" : "API key"}
       hint={protocol === "anthropic-bedrock"
-        ? "Bedrock can use the worker’s AWS credentials."
+        ? "Bedrock can use the worker’s AWS credentials. If you enter a key, it needs at least 8 characters."
         : connection?.has_key
           ? "Leave blank to keep the stored key. A new key needs at least 8 characters. Keys are encrypted and never returned to the browser."
           : customEndpoint
@@ -987,7 +987,7 @@ function ConnectionForm({
     {!tabbed && ceilingField}
     <Field label="Extra headers JSON"
       hint={connection?.header_names?.length
-        ? `Stored headers: ${connection.header_names!.join(", ")}. Leave blank to keep them; use {} to clear.`
+        ? `Stored headers: ${connection.header_names!.join(", ")}. Leave blank to keep them; use {} to clear. Each new value needs at least 8 characters.`
         : "Values are encrypted alongside the API key. Each value needs at least 8 characters."}
     >
       {(id) => <Textarea id={id} rows={3} className="font-mono text-xs" value={headers}
