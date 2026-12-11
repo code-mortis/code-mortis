@@ -106,7 +106,7 @@ class ExternalEngineAdapterTests(TestCase):
 
         workflow = {**connection, "execution_limits": analysis.EXECUTION_LIMITS}
         config = SimpleNamespace(allow_private_endpoints=False, trusted_endpoint_hosts="")
-        with (patch.object(llm, "settings", return_value=config),
+        with (patch("code_mortis.core.security.settings", return_value=config),
               patch.object(llm, "safe_endpoint", return_value=connection["base_url"]),
               patch.object(llm.engine_http, "safe_endpoint", return_value=connection["base_url"]),
               patch.object(llm.llm_http, "safe_endpoint", return_value=connection["base_url"])):
