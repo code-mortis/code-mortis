@@ -5,6 +5,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from mortis_engine.review.policy import REVIEW_SCOPE_POLICY
 from runtime_helpers import file_limit_result
 from sqlalchemy import func, select
 from test_checks import rerun_body
@@ -179,10 +180,12 @@ def test_command_is_one_review_and_keeps_current_limits_and_original_connection(
     with transaction() as db:
         run = db.scalar(select(ReviewRun).where(ReviewRun.id != source))
         assert run.trigger == "manual" and run.actor_id == 7 and run.connection_id == "connection"
-        assert run.config["settings"] == {
-            **settings, "max_files": None, "_test_target_policy": planning.TEST_TARGET_POLICY,
-            "_review_scope_policy": reviews.REVIEW_SCOPE_POLICY, "_final_repair_policy": engine.FINAL_REPAIR_POLICY,
-        }
+        # The run saves the Engine policies of a new run next to the repository settings.
+        policies = reviews.new_run_policies(settings, compares=False)
+        assert policies["_test_target_policy"] == planning.TEST_TARGET_POLICY
+        assert policies["_review_scope_policy"] == REVIEW_SCOPE_POLICY
+        assert policies["_final_repair_policy"] == engine.FINAL_REPAIR_POLICY
+        assert run.config["settings"] == {**settings, "max_files": None, **policies}
         assert run.progress["file_limit_override"] == {"source_run_id": source, "comment_id": 123}
         assert db.get(ReviewRun, source).config == original
         assert db.get(ReviewRun, source).status == "skipped"

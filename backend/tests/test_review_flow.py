@@ -7,6 +7,8 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
+from mortis_engine.review import run_policy
+from mortis_engine.review.policy import REVIEW_SCOPE_POLICY
 from sqlalchemy import func, select
 
 from code_mortis import jobs
@@ -529,7 +531,7 @@ def test_review_upgrade_reuses_active_same_revision(seed):
 
 
 @pytest.mark.parametrize("marker, policy", [("_test_target_policy", planning.TEST_TARGET_POLICY),
-                                            ("_review_scope_policy", reviews.REVIEW_SCOPE_POLICY),
+                                            ("_review_scope_policy", REVIEW_SCOPE_POLICY),
                                             ("_final_repair_policy", engine.FINAL_REPAIR_POLICY)])
 def test_active_run_without_a_current_policy_is_not_reused(seed, marker, policy):
     with transaction() as db:
@@ -544,9 +546,12 @@ def test_active_run_without_a_current_policy_is_not_reused(seed, marker, policy)
         assert again.id != first.id and again.config["settings"][marker] == policy
 
 
-@pytest.mark.parametrize("sensitivity, policy", [("low_noise", None), ("balanced", reviews.REVIEW_SCOPE_POLICY),
-                                                 ("broad", reviews.REVIEW_SCOPE_POLICY)])
+@pytest.mark.parametrize("sensitivity, policy", [("low_noise", None), ("balanced", REVIEW_SCOPE_POLICY),
+                                                 ("broad", REVIEW_SCOPE_POLICY)])
 def test_low_noise_runs_keep_the_original_review_scope(seed, sensitivity, policy):
+    assert reviews.new_run_policies({"review_sensitivity": sensitivity, "second_pass": "off"},
+                                    compares=False)["_review_scope_policy"] == policy
+
     with transaction() as db:
         repo, pr, actor = db.get(Repository, 22), db.get(PullRequest, "pr"), db.get(User, 7)
         repo.settings = {**repo.settings, "review_sensitivity": sensitivity}
@@ -1041,3 +1046,27 @@ def test_rotated_oauth_credentials_survive_later_request_failure(seed, monkeypat
     with transaction() as db:
         assert unseal(db.get(User, 7).refresh_token) == "new-refresh"
         assert unseal(db.get(User, 7).access_token) == "new-access"
+
+
+@pytest.mark.parametrize("setting, incremental, trigger, expected", [
+    ("default", False, "automatic", "candidates"),
+    ("default", True, "manual", "candidates"),  # A manual review reuses no earlier coverage.
+    ("default", True, "automatic", "off"),  # A comparison review needs the first pass only.
+    ("candidates", True, "automatic", "candidates"),
+    ("all", False, "manual", "all"),
+    ("off", False, "manual", "off"),
+])
+def test_a_new_run_saves_the_second_pass_that_the_engine_resolves(seed, setting, incremental, trigger, expected):
+    with transaction() as db:
+        repo, pr, actor = db.get(Repository, 22), db.get(PullRequest, "pr"), db.get(User, 7)
+        repo.settings = {**repo.settings, "second_pass": setting, "incremental_reviews": incremental}
+        db.flush()
+        run = reviews.create_run(db, pr, repo, trigger, actor)
+        saved = run.config["settings"]
+        assert saved["second_pass"] == expected
+        # Policies that the App cannot run yet are saved as off; the others come from Mortis Engine.
+        assert all(saved[marker] is None for marker in reviews.UNSUPPORTED_POLICIES)
+        engine_policies = run_policy.new_run()
+        assert set(engine_policies) - {"second_pass"} <= set(saved)
+        assert all(saved[marker] == value for marker, value in engine_policies.items()
+                   if marker != "second_pass" and marker not in reviews.UNSUPPORTED_POLICIES)

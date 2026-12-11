@@ -14,6 +14,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from mortis_engine.review import assessment_policy
+from mortis_engine.review.policy import REVIEW_SCOPE_POLICY
 from sqlalchemy import func, select
 from test_review_flow import COMMENT, new_run, perform_review, remote
 
@@ -1753,7 +1754,7 @@ def test_assessment_concurrency_uses_saved_limits_and_preserves_model(pipeline, 
         assert args[0]["model"] == "test-model" and args[0]["id"] == "connection"
         assert kwargs["instructions"] == assessment.assessment_instructions(
             {"review_sensitivity": args[2]["review_sensitivity"],
-             "_review_scope_policy": reviews.REVIEW_SCOPE_POLICY},
+             "_review_scope_policy": REVIEW_SCOPE_POLICY},
             assessment.ASSESSMENT_CONTRACT)
         assert kwargs["stage"] == "assessment" and kwargs["claim"]
         return original(*args, **kwargs)

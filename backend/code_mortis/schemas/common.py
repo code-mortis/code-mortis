@@ -271,8 +271,8 @@ class OrganizationReviewDefaults(StrictModel):
     auto_resolve: bool = False
     effort: Literal["low", "medium", "high"] = "medium"
     review_sensitivity: Literal["low_noise", "balanced", "broad"] = "balanced"
-    # New repositories run the Engine's default pass. RepoSettings keeps "off" for repositories saved without a value.
-    second_pass: Literal["off", "all", "candidates"] = "candidates"
+    # New repositories follow the Engine default. RepoSettings keeps "off" for repositories saved without a value.
+    second_pass: Literal["default", "off", "all", "candidates"] = "default"
     language: str = Field(default="English", min_length=1, max_length=100)
 
     @field_validator("model")
@@ -403,7 +403,8 @@ class RepoSettings(RunLimits):
     effort: Literal["low", "medium", "high"] = "medium"
     review_sensitivity: Literal["low_noise", "balanced", "broad"] = "balanced"
     # Optional second discovery pass: every analyzed unit, or only units whose first pass nominated a candidate.
-    second_pass: Literal["off", "all", "candidates"] = "off"
+    # "default" lets Mortis Engine decide when the run starts.
+    second_pass: Literal["default", "off", "all", "candidates"] = "off"
     language: str = Field(default="English", min_length=1, max_length=100)
     exclusions: str = Field(default="", max_length=4000)
     background: str = Field(default="", max_length=20000)

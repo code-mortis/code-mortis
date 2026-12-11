@@ -35,7 +35,7 @@ def test_settings_default_to_new_repository_values_and_save_with_a_concurrency_f
     assert initial.json() == {
         "account": "team", "connection_id": None, "updated_at": None,
         "review": {"model": "", "automatic": True, "include_bot_prs": False, "auto_resolve": False,
-                   "effort": "medium", "review_sensitivity": "balanced", "second_pass": "candidates",
+                   "effort": "medium", "review_sensitivity": "balanced", "second_pass": "default",
                    "language": "English"},
         "scan": {"effort": "high", "concurrency": 4, "exclusions": ""},
         "chat": {"enabled": True},
@@ -85,11 +85,11 @@ def test_new_repositories_copy_the_template_and_stay_disabled(remote, client):
 
 
 @pytest.mark.parametrize("review, expected", [
-    (None, "candidates"),  # No organization template.
-    ({}, "candidates"),  # A template saved before the setting existed.
+    (None, "default"),  # No organization template.
+    ({}, "default"),  # A template saved before the setting existed.
     ({"second_pass": "off"}, "off"),
 ])
-def test_new_repositories_run_the_second_pass_by_default(remote, review, expected):
+def test_new_repositories_follow_the_engine_second_pass_default(remote, review, expected):
     remote["repositories"].append({"id": 23, "full_name": "owner/new", "private": True})
     with transaction() as db:
         if review is not None:

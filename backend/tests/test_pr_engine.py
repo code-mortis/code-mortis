@@ -4,6 +4,7 @@ import asyncio
 import json
 
 import pytest
+from mortis_engine.review.policy import REVIEW_SCOPE_POLICY
 
 from code_mortis.core import analysis
 from code_mortis.core.errors import ReviewStopped
@@ -1164,9 +1165,9 @@ def test_unknown_review_policies_are_rejected():
 
 
 def test_review_scope_marker_adds_low_severity_issues_to_discovery_and_assessment():
-    from code_mortis.reviews import assessment, service
+    from code_mortis.reviews import assessment
 
-    scoped = {**OPTIONS, "_review_scope_policy": service.REVIEW_SCOPE_POLICY}
+    scoped = {**OPTIONS, "_review_scope_policy": REVIEW_SCOPE_POLICY}
     assert "Also report low-severity issues" not in prepared()[0].request.instructions
     assert "Also report low-severity issues" in prepared(options=scoped)[0].request.instructions
     contract = assessment.ASSESSMENT_CONTRACT
