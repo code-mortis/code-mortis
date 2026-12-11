@@ -18,11 +18,13 @@ from code_mortis.schemas.common import ModelDiscoveryInput
 def provider(monkeypatch, handler):
     factory = httpx.Client
     monkeypatch.setattr(model_discovery, "safe_endpoint", lambda url: url.rstrip("/"))
-    monkeypatch.setattr(
-        model_discovery.httpx,
-        "Client",
-        lambda **kwargs: factory(transport=httpx.MockTransport(handler), **kwargs),
-    )
+
+    def client(*, transport, trust_env, **kwargs):
+        # Discovery connects only to the validated address and ignores proxy variables.
+        assert isinstance(transport, model_discovery.PinnedHTTPTransport) and trust_env is False
+        return factory(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(model_discovery.httpx, "Client", client)
 
 
 def draft(**kwargs):

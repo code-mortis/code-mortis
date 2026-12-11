@@ -5,6 +5,7 @@ import time
 
 import httpx
 from mortis_engine.discovery import MAX_BYTES, MAX_MODELS
+from mortis_engine.http_transport import PinnedHTTPTransport
 
 from code_mortis.core.security import safe_endpoint, unseal
 from code_mortis.schemas.common import ModelCatalog, ModelChoice
@@ -76,7 +77,7 @@ def api_models(connection, credentials):
         if anthropic:
             headers["anthropic-version"] = "2023-06-01"
         headers.update(credentials.get("extra_headers", {}))
-        with httpx.Client(follow_redirects=False) as client:
+        with httpx.Client(follow_redirects=False, trust_env=False, transport=PinnedHTTPTransport()) as client:
             for _ in range(20):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:

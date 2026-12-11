@@ -9,7 +9,6 @@ from collections.abc import Callable
 from contextlib import suppress
 from urllib.parse import quote, urlsplit
 
-import httpx
 from mortis_engine import gateway as engine_gateway
 from mortis_engine import llm_http as engine_http
 from mortis_engine.schemas import Request as EngineRequest
@@ -24,10 +23,19 @@ from code_mortis.models import AnalysisBudget, AnalysisPlan, AnalysisTask
 from code_mortis.schemas.inference import Message, Request, Response, Tool
 
 
+def share_endpoint_policy():
+    """The Engine reads the endpoint policy from the environment. The App also accepts .env settings."""
+    config = settings()
+    if config.allow_private_endpoints:
+        os.environ.setdefault("CM_ALLOW_PRIVATE_ENDPOINTS", "true")
+    if config.trusted_endpoint_hosts:
+        os.environ.setdefault("CM_TRUSTED_ENDPOINT_HOSTS", config.trusted_endpoint_hosts)
+
+
 def http_client():
-    """One pool per run/event loop, shared across its concurrent tasks and tool rounds."""
-    return httpx.AsyncClient(trust_env=False, follow_redirects=False,
-                             limits=httpx.Limits(max_connections=8, max_keepalive_connections=8))
+    """One pool per run/event loop. The Engine client connects only to the address that passed the endpoint policy."""
+    share_endpoint_policy()
+    return engine_gateway.http_client()
 
 
 def input_fingerprint(request: Request):
@@ -117,12 +125,7 @@ async def send(connection, credentials, request, *, client, stopped=lambda: Fals
     if connection.get("execution_limits") == analysis.EXECUTION_LIMITS:
         try:
             started = time.monotonic()
-            # The package reads endpoint policy from the environment. The app also accepts .env settings.
-            config = settings()
-            if config.allow_private_endpoints:
-                os.environ.setdefault("CM_ALLOW_PRIVATE_ENDPOINTS", "true")
-            if config.trusted_endpoint_hosts:
-                os.environ.setdefault("CM_TRUSTED_ENDPOINT_HOSTS", config.trusted_endpoint_hosts)
+            share_endpoint_policy()
             if connection.get("base_url"):
                 try:
                     await engine_http._bounded(asyncio.to_thread(safe_endpoint, connection["base_url"]), stopped, timeout)
