@@ -1,13 +1,13 @@
 """Durable structured calls for existing review and security workflow state machines."""
 
 import asyncio
-import copy
 import json
 import re
 import time
 from collections.abc import Callable
 from datetime import timedelta
 
+from mortis_engine.workflow import schema_for_transport as schema_for_transport
 from sqlalchemy import select
 
 from code_mortis.api_tokens import provenance as pat
@@ -41,25 +41,6 @@ from code_mortis.schemas.analysis import PlanSpec, TaskSpec
 from code_mortis.schemas.inference import Message, Request
 
 CONTRACT = "mortis-workflow/v1"
-
-
-def schema_for_transport(schema):
-    schema = copy.deepcopy(schema)
-
-    def strict(value):
-        if isinstance(value, dict):
-            if value.get("type") == "object":
-                value["additionalProperties"] = False
-                value["required"] = list(value.get("properties", {}))
-            value.pop("default", None)
-            for child in value.values():
-                strict(child)
-        elif isinstance(value, list):
-            for child in value:
-                strict(child)
-
-    strict(schema)
-    return schema
 
 
 def output_token_policy(job_id, config=None):

@@ -1,9 +1,19 @@
 import json
 from datetime import date, datetime
 from operator import not_
-from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 
+# Mortis Engine owns the contracts of model results.
+from mortis_engine.review.contracts import ReviewComment as ReviewComment
+from mortis_engine.review.workflow_contracts import AssessmentResult as AssessmentResult
+from mortis_engine.review.workflow_contracts import BackgroundResult as BackgroundResult
+from mortis_engine.review.workflow_contracts import DiagramEdge as DiagramEdge
+from mortis_engine.review.workflow_contracts import DiagramNode as DiagramNode
+from mortis_engine.review.workflow_contracts import SummaryDiagram as SummaryDiagram
+from mortis_engine.review.workflow_contracts import SummaryGroup as SummaryGroup
+from mortis_engine.review.workflow_contracts import SummaryResult as SummaryResult
+from mortis_engine.review.workflow_contracts import VerificationEvidence as VerificationEvidence
+from mortis_engine.review.workflow_contracts import VerificationResult as VerificationResult
 from pydantic import (
     UUID4,
     AwareDatetime,
@@ -474,17 +484,6 @@ class BackgroundCancelInput(StrictModel):
     generation_id: UUID4
 
 
-class BackgroundResult(StrictModel):
-    background: str = Field(min_length=1, max_length=20000)
-
-    @field_validator("background")
-    @classmethod
-    def nonempty(cls, value):
-        if not value.strip():
-            raise ValueError("The model returned an empty project background.")
-        return value.strip()
-
-
 class BackgroundWithSummary(BackgroundResult):
     project_summary: ProjectSummary
 
@@ -517,37 +516,6 @@ class FindingAction(StrictModel):
 class MemberInput(StrictModel):
     login: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$")
     role: Literal["admin", "member"] = "member"
-
-
-class ReviewComment(BaseModel):
-    path: str = Field(min_length=1, max_length=2000)
-    content: str = Field(min_length=1, max_length=60000)
-    start_line: int = Field(ge=1)
-    end_line: int = Field(ge=1)
-    category: str = Field(default="other", max_length=50)
-    severity: Literal["critical", "high", "medium", "low"] = "medium"
-    existing_code: str = Field(default="", max_length=60000)
-    suggestion_code: str = Field(default="", max_length=60000)
-
-    @field_validator("path")
-    @classmethod
-    def relative_path(cls, value):
-        path = PurePosixPath(value)
-        if (
-            path.is_absolute()
-            or ".." in path.parts
-            or ".git" in path.parts
-            or "\\" in value
-            or "\x00" in value
-        ):
-            raise ValueError("Finding path must stay inside the repository")
-        return value
-
-    @model_validator(mode="after")
-    def ordered_lines(self):
-        if self.end_line < self.start_line:
-            raise ValueError("Finding end_line must follow start_line")
-        return self
 
 
 class ORMModel(BaseModel):
@@ -659,34 +627,6 @@ class RepositoryOut(ORMModel):
         if isinstance(value, dict) and "review_rules" in value:
             return {key: setting for key, setting in value.items() if key != "review_rules"}
         return value
-
-
-class SummaryGroup(StrictModel):
-    title: str = Field(min_length=1, max_length=150)
-    description: str = Field(min_length=1, max_length=1200)
-    paths: list[str] = Field(min_length=1, max_length=1000)
-
-
-class DiagramNode(StrictModel):
-    id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,31}$")
-    label: str = Field(min_length=1, max_length=120)
-    paths: list[str] = Field(min_length=1, max_length=8)
-
-
-class DiagramEdge(StrictModel):
-    source: str
-    target: str
-
-
-class SummaryDiagram(StrictModel):
-    nodes: list[DiagramNode] = Field(min_length=1, max_length=12)
-    edges: list[DiagramEdge] = Field(max_length=20)
-
-
-class SummaryResult(StrictModel):
-    narrative: str = Field(min_length=1, max_length=3000)
-    groups: list[SummaryGroup] = Field(max_length=12)
-    diagram: SummaryDiagram | None = None
 
 
 class SummaryState(StrictModel):
@@ -802,23 +742,6 @@ class ActivityOut(ORMModel):
     created_at: datetime
 
 
-class VerificationEvidence(StrictModel):
-    revision: Literal["original", "current"]
-    path: str = Field(min_length=1, max_length=2000)
-    start_line: int = Field(ge=1)
-    end_line: int = Field(ge=1)
-    quote: str = Field(min_length=1, max_length=60000)
-
-
-class VerificationResult(StrictModel):
-    verdict: Literal["fixed", "still_present", "uncertain"]
-    original_issue_present: bool
-    explanation: str = Field(min_length=1, max_length=10000)
-    change_explanation: str = Field(max_length=10000)
-    dismissal_recommended: bool
-    evidence: list[VerificationEvidence] = Field(max_length=30)
-
-
 class VerificationOut(ORMModel):
     id: str
     run_id: str
@@ -857,21 +780,6 @@ class OccurrenceOut(ORMModel):
     current_status: str | None = None
     resolution_state: Literal["resolved", "resolving", "awaiting_review", "not_resolved"] | None = None
     resolution_error: str | None = None
-
-
-class AssessmentResult(StrictModel):
-    verdict: Literal["confirmed", "rejected", "uncertain"]
-    relationship: Literal["new", "duplicate", "uncertain"]
-    finding_id: str | None
-    explanation: str = Field(min_length=1, max_length=10000)
-    cause: str = Field(max_length=10000)
-    trigger: str = Field(max_length=10000)
-    consequence: str = Field(max_length=10000)
-    history_explanation: str = Field(max_length=10000)
-    contradicts_prior: bool
-    changed_conditions: str = Field(max_length=10000)
-    suggestion_supported: bool
-    evidence: list[VerificationEvidence] = Field(max_length=30)
 
 
 class CandidateAttemptOut(BaseModel):

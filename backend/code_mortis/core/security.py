@@ -9,6 +9,7 @@ from heapq import merge
 from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
+from mortis_engine.security import digest as digest
 
 from code_mortis.core.config import settings
 
@@ -19,10 +20,6 @@ def seal(value: str) -> str:
 
 def unseal(value: str) -> str:
     return Fernet(settings().encryption_key.encode()).decrypt(value.encode()).decode() if value else ""
-
-
-def digest(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()
 
 
 def valid_signature(body: bytes, signature: str, secret: str) -> bool:

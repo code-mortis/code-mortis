@@ -1,6 +1,5 @@
 """Deterministic PR assignments from pinned Git objects; repository code is never executed."""
 
-import hashlib
 import json
 import re
 from dataclasses import asdict, dataclass, field
@@ -17,36 +16,23 @@ from code_mortis.core.errors import ReviewStopped
 
 LEGACY_VERSION = "mortis-pr-plan/v1"
 VERSION = "mortis-pr-plan/v2"
-RULES_VERSION = "mortis-rules/v1"
 TRUSTED_RULE_PATH = ".opencodereview/rule.json"
 MAX_TRUSTED_RULE_BYTES = 512 * 1024
 DEFAULT_UNIT_BYTES = 49152
-# Language admission is independent of the optional structural graph's parsers.
-CODE_SUFFIXES = set((
-    "java kt kts scala groovy py pyi js jsx ts tsx mjs cjs c h cpp cc cxx hpp hxx cs vb fs fsi fsx "
-    "go rs rb rake gemspec php phtml swift m mm sh bash zsh fish ps1 sql css scss sass less html htm "
-    "ftl ftlh ftlx hbs mustache jinja2 j2 pug astro vue ipynb svelte xml yaml yml json toml ini env "
-    "gradle cmake r lua pl pm ex exs erl hrl ets json5 dart tf graphql gql prisma jl hcl tfvars bicep "
-    "proto nix hs lhs nim nims nimble elm properties po pot jsonnet libsonnet zig thrift capnp ml mli "
-    "re rei v sv vh vhd vhdl sol vy rego"
-).split())
-DEFAULT_DIRS = set((
-    "__tests__ __snapshots__ testdata fixtures .ipynb_checkpoints oh_modules bower_components "
-    ".pnpm-store .svelte-kit .astro .angular .parcel-cache .docusaurus .bundle .gradle "
-    "site-packages .tox Pods Carthage .build obj .dart_tool .terraform .stack-work kitex_gen"
-).lower().split())
 # Engine 0.1.16 review-tests/v1: new runs pin this marker in their settings and review test files.
 # Runs without it keep the default test omissions below.
 TEST_TARGET_POLICY = native.TEST_TARGET_POLICY
 DEFAULT_TEST_PATTERNS = native.DEFAULT_TEST_PATTERNS
 DEFAULT_PATTERNS = native.DEFAULT_PATTERNS
+RULES_VERSION = native.RULES_VERSION
+CODE_SUFFIXES = native.CODE_SUFFIXES
+DEFAULT_DIRS = native.DEFAULT_DIRS
+fingerprint = native.fingerprint
+SelectedFile = native.SelectedFile
+
+
 def system_rule(path, prompt_version=native_engine.PROMPT_VERSION):
     return assessment_policy.review_rule(path, prompt_version=prompt_version)
-
-
-def fingerprint(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
-                                     separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
 def unit_byte_limit(prompt_token_ceiling):
@@ -298,17 +284,6 @@ class ReviewUnit:
     @property
     def source_only(self):
         return False
-
-
-@dataclass
-class SelectedFile:
-    path: str
-    old_path: str | None
-    status: str
-    source_sha: str
-    blob_sha: str | None = None
-    units: list[ReviewUnit] = field(default_factory=list)
-    error: str | None = None
 
 
 @dataclass

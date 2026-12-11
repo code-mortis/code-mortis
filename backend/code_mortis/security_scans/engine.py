@@ -35,18 +35,12 @@ from code_mortis.schemas.security import (
 )
 from code_mortis.security_scans import payload, policy
 
-POLICY = "code-mortis.security/v1"
-CITATION_CONTRACT = "source-selection/v1"
+POLICY, CITATION_CONTRACT = native.POLICY, native.CITATION_CONTRACT
 LEGACY_TASK_CONTRACT = "security-task/v3"
 TASK_CONTRACT = policy.TASK_CONTRACT
-SEVERITIES = {"low", "medium", "high", "critical"}
-EXCLUDED = {".git", "node_modules", "vendor", "dist", "build", "target", ".venv", "venv", "__pycache__", "coverage"}
-CODE_EXTENSIONS = {".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rs", ".rb",
-                   ".java", ".kt", ".kts", ".cs", ".c", ".h", ".cpp", ".hpp", ".swift", ".php", ".ex",
-                   ".exs", ".scala", ".sh", ".bash", ".vue", ".svelte", ".sql", ".tf", ".yaml", ".yml",
-                   ".json", ".toml", ".xml", ".ini", ".properties", ".astro"}
+SEVERITIES, EXCLUDED, CODE_EXTENSIONS = native.SEVERITIES, native.EXCLUDED, native.CODE_EXTENSIONS
 PROTECTED = {".agents", ".claude", ".codex", ".cursor", ".opencodereview", ".aws", ".ssh"}
-INSTRUCTION_FILES = {"AGENTS.md", "CLAUDE.md", "GEMINI.md", ".mcp.json", "copilot-instructions.md"}
+INSTRUCTION_FILES = native.INSTRUCTION_FILES
 INSTRUCTIONS = native.INSTRUCTIONS
 ASSESSMENT_INSTRUCTIONS = native.ASSESSMENT_INSTRUCTIONS
 relative_path = native.relative_path
@@ -325,7 +319,7 @@ def trivy(item, timeout, stopped, *, execution_limits=False):
     process.command([*fs_arguments(duration), "--scanners", "misconfig", "--skip-db-update", "--offline-scan", str(empty)],
                 item.root, env, timeout=duration, stopped=stopped)
     duration = remaining(timeout)
-    code, output, errors = process.command([sys.executable, "-m", "code_mortis.security_scans.scanner", *fs_arguments(duration),
+    code, output, errors = process.command([sys.executable, "-m", "mortis_engine.security_scans.sandbox", *fs_arguments(duration),
                                   "--scanners", scanners, "--format", "json", "--offline-scan", "--skip-check-update",
                                   "--skip-db-update", "--skip-java-db-update", "--list-all-pkgs", "--include-dev-deps", "--include-non-failures",
                                   "--parallel", "2", str(item.files)],

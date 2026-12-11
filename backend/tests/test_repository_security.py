@@ -682,6 +682,8 @@ def test_repository_scan_settings_default_independently_and_retry_keeps_saved_li
 @pytest.mark.parametrize("invalid", [{"effort": "maximum"}, {"exclusions": "fixtures/**,!tests/**"},
     {"max_output_tokens": 0}, {"max_output_tokens": 1_000_001}, {"assessment_token_budget": 999},
     {"verification_token_budget": 5000001}, {"assessment_token_budget": "1000"}])
+
+
 def test_repository_rejects_invalid_security_scan_settings(seed, client, security_github, invalid):
     body = {"enabled": False, "connection_id": "connection", "settings": seed["repo"].settings, "scan_settings": invalid}
     response = client.put("/api/v1/repositories/22", json=body)
@@ -1276,6 +1278,8 @@ def test_scan_verifies_dependency_removal_with_empty_npm_inventory(seed, securit
     (None, "nested/uv.lock", "uv", "1.0.0", "fixed"),
     ("2.0.0", "nested/yarn.lock", "yarn", "1.0.0", "fixed"),
 ])
+
+
 def test_retained_lockfile_does_not_hide_a_moved_dependency(local_version, other_target, other_type, other_version, expected):
     path = "package-lock.json"
     item = SimpleNamespace(
@@ -1399,6 +1403,8 @@ def test_independent_resolution_preserves_global_guards_and_finding_versions(see
     "version", "cancel", "unknown_usage", "replacement", "job_replaced", "transient", "finite_budget",
     "finite_refill", "finite_skip",
 ])
+
+
 def test_security_fix_verification_refills_and_keeps_resolution_guards(
     seed, security_github, monkeypatch, tmp_path, condition,
 ):
@@ -1757,6 +1763,8 @@ def test_reports_preserve_snapshots_after_triage(seed, security_github, client):
     ("1.0.8", "1.0.7, 1.1.4", True), ("2.0.0", "1.0.7, 1.1.4", True),
     ("1.2.3-rc.1", "1.2.3", False), ("1!2.0", "1!2.0", True), ("1.0", "", False),
 ])
+
+
 def test_dependency_resolution_does_not_guess_version_schemes(current, fixed, safe):
     assert security.safe_dependency_version(current, fixed) == safe
 
@@ -1764,6 +1772,8 @@ def test_dependency_resolution_does_not_guess_version_schemes(current, fixed, sa
 @pytest.mark.parametrize("case", ["valid", "other_package", "affected", "mixed", "prerelease", "original_unaffected",
     "complex_range", "missing_range", "wrong_package", "wrong_cve", "withdrawn", "unreviewed", "wrong_url",
     "missing_updated", "wrong_ecosystem", "unsupported_ecosystem", "malformed", "multiple", "short_version", "v_prefix", "leading_zero"])
+
+
 def test_dependency_advisory_range_requires_current_matching_reviewed_evidence(monkeypatch, case):
     evidence = {"package_type": "bun", "rule_id": "CVE-2026-93748", "package": "http-cache-semantics", "installed_version": "4.2.0"}
     advisory = deepcopy(DEPENDENCY_ADVISORY)
@@ -2304,6 +2314,8 @@ def test_partial_assessment_closes_only_independent_fixes(seed, security_github,
     ("analysis", "rejected", "uncertain"),
     (None, "rejected", "error"),
 ])
+
+
 def test_security_stage_status_only_reflects_its_own_results(
     seed, security_github, monkeypatch, tmp_path, earlier_error, assessment_result, verification_result,
 ):
@@ -2564,6 +2576,8 @@ def test_security_assessment_ignores_supporting_path_bridges_but_orders_finding_
     "queued", "in_flight", "same_wave", "late_later", "shared_expansion", "shared_expansion_uncertain",
     "shared_expansion_budget", "chained_overlap", "chained_overlap_rejected", "external_history", "late_quota", "late_unknown",
 ])
+
+
 @pytest.mark.parametrize("budget", [None, 200_000])
 def test_security_assessment_refills_free_slots_and_waits_for_saved_history(
     seed, security_github, monkeypatch, tmp_path, discovery, budget,
@@ -3507,6 +3521,8 @@ def test_legacy_citation_validation_keeps_recorded_nonverbatim_quotes_invalid(ca
     ('value = "' + "x" * 19990 + '"\n', '    value = "' + "x" * 19990 + '"', "app.py"),
 ], ids=["block-structure", "multiline-string", "f-string", "string-value", "number", "condition", "comment", "escaping",
         "invalid-fragment", "yaml", "json", "source-limit"])
+
+
 def test_legacy_citation_validation_rejects_changed_code_literals_comments_and_formatting(source, quote, path):
     citation = {"revision": "current", "path": path, "start_line": 1, "end_line": len(source.splitlines()), "quote": quote}
     original = citation.copy()
@@ -3610,6 +3626,8 @@ def test_security_scan_persists_selected_citations_and_preserves_uncertain_and_r
 @pytest.mark.parametrize("kind", ["api"])
 @pytest.mark.parametrize("invalid", ["unknown", "zero", "reversed", "overflow", "string_line", "boolean_line",
     "quote", "path", "revision", "empty", "blank", "oversized"])
+
+
 def test_security_source_selection_cannot_forge_evidence(tmp_path, monkeypatch, kind, invalid):
     item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
     sources = {"app.tsx": "line one\nline two\n", "long.tsx": "more\n" * 10}
@@ -3981,6 +3999,8 @@ def test_failed_expansion_keeps_already_consumed_tokens(tmp_path, monkeypatch):
     ("file_limit", "100-source-file evidence limit"),
     ("pass_limit", "four evidence passes"),
 ])
+
+
 def test_unavailable_security_evidence_reports_path_reason_and_usage(tmp_path, monkeypatch, kind, failure, reason):
     item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
     item.read = lambda *args: "safe"
@@ -4379,6 +4399,8 @@ def test_security_corrects_invalid_source_selections_once_with_known_usage(tmp_p
 @pytest.mark.parametrize(("tokens", "budget", "expected_calls", "expected_usage"), [
     (5, 100, 2, 10), (None, 100, 1, None), (5, 5, 1, 5),
 ])
+
+
 def test_security_citation_recovery_is_bounded_and_never_repeats_unknown_usage(
     tmp_path, monkeypatch, tokens, budget, expected_calls, expected_usage,
 ):
@@ -4466,6 +4488,8 @@ def test_secret_resolution_requires_rotation_and_repository_wide_removal(monkeyp
     ("2026-12-11T12:00:00Z\tWARN\tUsing severities from other vendors for some vulnerabilities. Read the docs.\n"
      "2026-12-11T12:00:00Z\tERROR\tAnalysis failed", True),
 ])
+
+
 def test_only_the_vendor_severity_notice_keeps_a_scan_complete(tmp_path, monkeypatch, errors, partial):
     cache = tmp_path / "cache"
     (cache / "db").mkdir(parents=True)
@@ -4516,7 +4540,7 @@ def test_scanner_database_freshness_and_trusted_options(tmp_path, monkeypatch, d
     assert bool(result["problems"]) == (data_age != 1)
     scan = next(args for args in calls if "--format" in args)
     assert "--offline-scan" in scan and "--skip-check-update" in scan and "--skip-java-db-update" in scan
-    assert "code_mortis.security_scans.scanner" in scan and "--show-secrets" not in scan
+    assert "mortis_engine.security_scans.sandbox" in scan and "--show-secrets" not in scan
 
 
 def test_unknown_severity_prevents_completion_and_grade(seed, security_github):
@@ -4548,6 +4572,8 @@ def test_cancel_saves_report_and_explicit_retry_creates_a_new_history_entry(seed
     ({"unsettled_candidates": []}, 409),
     ({"unsettled_candidates": [{"assessment": {"verdict": "uncertain"}}]}, 202),
 ])
+
+
 def test_completed_scan_retry_requires_an_unsettled_candidate(seed, security_github, client, report, expected_status):
     body = {"connection_id": "connection", "request_key": uid()}
     created = client.post("/api/v1/security/repositories/22/scans", json=body)
@@ -4767,6 +4793,8 @@ def test_bulk_issue_approval_is_explicit_and_idempotent(seed, security_github, c
     ("version", 409), ("resolved", 409), ("false_positive", 409), ("linked", 409), ("pending", 409),
     ("missing", 404), ("foreign", 404), ("visibility", 409), ("duplicate", 422), ("secret", 422), ("blank", 422),
 ])
+
+
 def test_bulk_issue_approval_revalidates_the_whole_selection_atomically(seed, security_github, client, change, status):
     with transaction() as db:
         scan = saved_scan(db, seed)

@@ -5,7 +5,9 @@ import re
 import tempfile
 import time
 from contextlib import contextmanager
-from pathlib import Path, PurePosixPath
+from pathlib import Path
+
+from mortis_engine.review.source import repository_path as repository_path
 
 from code_mortis.core.config import settings
 from code_mortis.core.errors import ReviewStopped
@@ -37,14 +39,6 @@ def git(directory: Path, env: dict, *args: str, stopped=lambda: False, timeout: 
             "Git could not fetch or inspect the requested PR commits. Check installation access and retry."
         )
     return output
-
-
-def repository_path(value):
-    path = PurePosixPath(value)
-    if (not value or not path.parts or path.as_posix() != value or path.is_absolute() or ".." in path.parts
-        or ".git" in path.parts or "\\" in value or any(ord(c) < 32 or ord(c) == 127 for c in value)):
-        raise ValueError("Source path must stay inside the repository.")
-    return value
 
 
 def read_source(repo, env, sha, path, stopped, *, git=git, literal=False):

@@ -4,12 +4,10 @@ import json
 import time
 
 import httpx
+from mortis_engine.discovery import MAX_BYTES, MAX_MODELS
 
 from code_mortis.core.security import safe_endpoint, unseal
 from code_mortis.schemas.common import ModelCatalog, ModelChoice
-
-MAX_MODELS = 5000
-MAX_BYTES = 2_000_000
 
 
 def choices(rows, id_key="id", name_key="display_name"):
