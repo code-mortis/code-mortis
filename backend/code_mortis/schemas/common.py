@@ -73,13 +73,16 @@ class ConnectionConfig(StrictModel):
     @field_validator("options")
     @classmethod
     def allowed_options(cls, value):
-        allowed = {"timeout_sec", "extra_body", "retry_codes", "aws_region", "aws_profile", "auth_header", "prompt_token_ceiling"}
+        allowed = {"timeout_sec", "extra_body", "retry_codes", "aws_region", "aws_profile", "auth_header", "prompt_token_ceiling",
+                   "prompt_caching"}
         if set(value) - allowed:
-            raise ValueError("Provider options contain an unsupported setting. Allowed keys: timeout_sec, extra_body, retry_codes, aws_region, aws_profile, auth_header, prompt_token_ceiling.")
+            raise ValueError("Provider options contain an unsupported setting. Allowed keys: timeout_sec, extra_body, retry_codes, aws_region, aws_profile, auth_header, prompt_token_ceiling, prompt_caching.")
         if "prompt_token_ceiling" in value and (
             type(value["prompt_token_ceiling"]) is not int or not 4096 <= value["prompt_token_ceiling"] <= 2_000_000
         ):
             raise ValueError("prompt_token_ceiling must be a whole number from 4096 to 2000000 tokens.")
+        if type(value.get("prompt_caching", True)) is not bool:
+            raise ValueError("prompt_caching must be true or false.")
         if "timeout_sec" in value and (
             type(value["timeout_sec"]) is not int or not 5 <= value["timeout_sec"] <= 900
         ):
@@ -274,8 +277,8 @@ class OrganizationReviewDefaults(StrictModel):
     auto_resolve: bool = False
     effort: Literal["low", "medium", "high"] = "medium"
     review_sensitivity: Literal["low_noise", "balanced", "broad"] = "balanced"
-    # Optional second discovery pass: every analyzed unit, or only units whose first pass nominated a candidate.
-    second_pass: Literal["off", "all", "candidates"] = "off"
+    # New repositories run the Engine's default pass. RepoSettings keeps "off" for repositories saved without a value.
+    second_pass: Literal["off", "all", "candidates"] = "candidates"
     language: str = Field(default="English", min_length=1, max_length=100)
 
     @field_validator("model")

@@ -544,6 +544,18 @@ def test_active_run_without_a_current_policy_is_not_reused(seed, marker, policy)
         assert again.id != first.id and again.config["settings"][marker] == policy
 
 
+@pytest.mark.parametrize("sensitivity, policy", [("low_noise", None), ("balanced", reviews.REVIEW_SCOPE_POLICY),
+                                                 ("broad", reviews.REVIEW_SCOPE_POLICY)])
+def test_low_noise_runs_leave_out_low_severity_issues(seed, sensitivity, policy):
+    with transaction() as db:
+        repo, pr, actor = db.get(Repository, 22), db.get(PullRequest, "pr"), db.get(User, 7)
+        repo.settings = {**repo.settings, "review_sensitivity": sensitivity}
+        db.flush()
+        first = reviews.create_run(db, pr, repo, "manual", actor)
+        assert first.config["settings"]["_review_scope_policy"] == policy
+        assert reviews.create_run(db, pr, repo, "manual", actor).id == first.id
+
+
 def test_supersession_refreshes_assessment_revision_before_withholding(seed):
     identity = new_run(assessed=True)
     with transaction() as db:

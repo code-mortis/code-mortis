@@ -966,7 +966,7 @@ function ConnectionForm({
         : connection?.has_key
           ? "Leave blank to keep the stored key. Keys are encrypted and never returned to the browser."
           : customEndpoint
-            ? "For a trusted local endpoint without authentication, enter a placeholder."
+            ? "For a trusted local endpoint without authentication, enter a placeholder of at least 8 characters."
             : "Keys are encrypted and never returned to the browser."}
     >
       {(id) => <Input id={id} type="password" autoComplete="new-password"
@@ -993,7 +993,7 @@ function ConnectionForm({
       {(id) => <Textarea id={id} rows={3} className="font-mono text-xs" value={headers}
         onChange={(event) => setHeaders(event.target.value)} placeholder={'{"X-Custom-Header": "value"}'} />}
     </Field>
-    <Field label="Provider options JSON" hint="Supports extra_body, retry_codes, aws_region, aws_profile, and auth_header. timeout_sec applies to connection tests and older saved jobs.">
+    <Field label="Provider options JSON" hint="Supports extra_body, prompt_caching, retry_codes, aws_region, aws_profile, and auth_header. timeout_sec applies to connection tests and older saved jobs.">
       {(id) => <Textarea id={id} rows={4} className="font-mono text-xs" value={options}
         onChange={(event) => setOptions(event.target.value)} />}
     </Field>

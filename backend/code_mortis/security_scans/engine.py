@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 from mortis_engine.security_scans import engine as native
+from mortis_engine.security_scans.scanner import SEVERITY_NOTICE
 from pydantic import ValidationError
 
 from code_mortis.core import analysis, file_policy, process
@@ -344,7 +345,7 @@ def trivy(item, timeout, stopped, *, execution_limits=False):
                           "secret_policy": "all built-in rules; no path skipping; no repository configuration",
                           "directory_summaries": json.loads(item.redact(json.dumps(result["directory_summaries"]))),
                           "inline_suppressions_disabled": policy_overrides}
-    if re.search(r"\b(?:WARN|ERROR|FATAL)\b", errors):
+    if any(re.search(r"\b(?:WARN|ERROR|FATAL)\b", line) for line in errors.splitlines() if not SEVERITY_NOTICE.match(line)):
         result["problems"].append("Trivy reported a warning or an analysis error; this scan cannot establish complete coverage.")
     if not fresh:
         result["problems"].append("Vulnerability database is missing or older than 24 hours.")

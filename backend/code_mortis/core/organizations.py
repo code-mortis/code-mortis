@@ -100,6 +100,7 @@ def apply_template(db, row, repo):
 
 def seed_new_repository(db, repo, account_id):
     """Give a newly synchronized repository its organization template. Reviews stay off."""
+    repo.settings = {"second_pass": OrganizationReviewDefaults().second_pass}
     row = db.get(OrganizationSettings, account_id) if account_id else None
     if row is not None:
         apply_template(db, row, repo)

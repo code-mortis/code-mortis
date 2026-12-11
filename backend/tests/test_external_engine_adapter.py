@@ -66,10 +66,12 @@ class ExternalEngineAdapterTests(TestCase):
     def test_saved_cache_key_preserves_replay_at_legacy_prompt_ceiling(self):
         value = plan([unit(), unit("other.py", key="u2")])
         policies = (analysis.OUTPUT_TOKEN_POLICY, analysis.WORKFLOW_OUTPUT_POLICY)
-        for protocol, policy, cache_key in product(PROTOCOLS, policies, ("custom", None, "审" * 25)):
-            with self.subTest(protocol=protocol, policy=policy, cache_key=cache_key):
+        # The Engine manages the cache key of Chat requests to OpenAI only.
+        hosts = ("https://provider.example/v1", "https://api.openai.com/v1")
+        for protocol, policy, cache_key, host in product(PROTOCOLS, policies, ("custom", None, "审" * 25), hosts):
+            with self.subTest(protocol=protocol, policy=policy, cache_key=cache_key, host=host):
                 options = {"extra_body": {"prompt_cache_key": cache_key}}
-                original = {**CONNECTION, "protocol": protocol}
+                original = {**CONNECTION, "protocol": protocol, "base_url": host}
                 saved = {**original, "options": options}
                 frozen = engine.prepare_batches(value, original, OPTIONS, dict(CREDENTIALS),
                     output_token_policy=policy)[0]

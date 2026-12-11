@@ -43,3 +43,26 @@ def test_unexpected_api_error_has_a_safe_message_and_request_reference(seed, cli
     assert "Code Mortis could not complete this request" in response.json()["detail"]
     assert response.headers["x-request-id"] in response.json()["detail"]
     assert response.headers["cache-control"] == "no-store"
+
+
+def test_connection_rejects_a_short_key_and_invalid_prompt_caching(seed, client):
+    body = {"name": "Local", "provider": "custom", "protocol": "anthropic", "model": "local",
+            "base_url": "https://example.com/v1"}
+    short = client.post("/api/v1/connections", json={**body, "api_key": "short"})
+    assert short.status_code == 422 and "at least 8 characters" in short.json()["detail"]
+    invalid = client.post("/api/v1/connections", json={**body, "api_key": "placeholder", "options": {"prompt_caching": "no"}})
+    assert invalid.status_code == 422 and "prompt_caching must be true or false" in invalid.json()["detail"]
+
+
+def test_prompt_caching_option_reaches_the_engine_request():
+    from code_mortis.integrations import llm
+    from code_mortis.schemas.common import ConnectionInput
+    from code_mortis.schemas.inference import Message, Request
+
+    for caching in (True, False):
+        saved = ConnectionInput(name="Claude", provider="anthropic", protocol="anthropic", model="claude",
+                                base_url="https://example.com", options={"prompt_caching": caching})
+        connection = llm.engine_connection(llm.workflow_connection(saved.model_dump()))
+        request = Request(messages=[Message(role="user", content="Check")], instructions="trusted", max_output_tokens=64)
+        body = llm.engine_http.encode_request("anthropic", connection, llm._engine_request(request))
+        assert isinstance(body["system"], list) is caching

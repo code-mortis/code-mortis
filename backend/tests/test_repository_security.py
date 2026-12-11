@@ -4459,6 +4459,35 @@ def test_secret_resolution_requires_rotation_and_repository_wide_removal(monkeyp
     assert security.deterministic_fix(item, old, {"targets": {}})["verdict"] == outcome
 
 
+@pytest.mark.parametrize("errors,partial", [
+    ("2026-12-11T12:00:00Z\tWARN\tUsing severities from other vendors for some vulnerabilities. Read the docs.", False),
+    ("2026-12-11T12:00:00Z\tWARN\tCould not parse \"x WARN Using severities from other vendors for some vulnerabilities.\"", True),
+    ("2026-12-11T12:00:00Z\tERROR\tAnalysis failed", True),
+])
+def test_only_the_vendor_severity_notice_keeps_a_scan_complete(tmp_path, monkeypatch, errors, partial):
+    cache = tmp_path / "cache"
+    (cache / "db").mkdir(parents=True)
+    (cache / "db/metadata.json").write_text(json.dumps({"UpdatedAt": now().isoformat()}))
+    monkeypatch.setattr(security_engine, "settings", lambda: SimpleNamespace(
+        trivy_cache_dir=cache, trivy_binary="trivy", trivy_version="0.77.0", encryption_key="synthetic-scanner-test-key"))
+    # Trivy lists a Go main module without a version.
+    report = {"SchemaVersion": 2, "Results": [{"Target": "go.mod", "Class": "lang-pkgs", "Type": "gomod", "Packages": [
+        {"Name": "example.com/app", "Relationship": "root"}, {"Name": "example.com/lib", "Version": "v1.0.0"}]}]}
+
+    def command(args, *rest, **kwargs):
+        if "--version" in args:
+            return 0, "Version: 0.77.0", ""
+        return (0, json.dumps(report), errors) if "--format" in args else (0, "", "")
+
+    monkeypatch.setattr(security_engine.process, "command", command)
+    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
+    (item.files / "go.mod").write_text("module example.com/app\n")
+    item.inventory["go.mod"] = {"sha": SHA, "hash": "h", "lines": 1, "code": False}
+    result = security_engine.trivy(item, 30, lambda: False)
+    assert any("warning" in problem for problem in result["problems"]) is partial
+    assert partial or result["problems"] == []
+
+
 @pytest.mark.parametrize("data_age", [None, 1, 25])
 def test_scanner_database_freshness_and_trusted_options(tmp_path, monkeypatch, data_age):
     cache = tmp_path / "cache"

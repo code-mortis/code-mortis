@@ -161,7 +161,8 @@ def create_run(
     # Organization exclusions and background join the repository values after per-source validation.
     options.update(execution_context(repo))
     options["_test_target_policy"] = planning.TEST_TARGET_POLICY
-    options["_review_scope_policy"] = REVIEW_SCOPE_POLICY
+    # Like the Engine, low noise leaves out minor consequences, so it keeps the original scope.
+    options["_review_scope_policy"] = None if options["review_sensitivity"] == "low_noise" else REVIEW_SCOPE_POLICY
     options["_final_repair_policy"] = FINAL_REPAIR_POLICY
     if original_rules_from is not None:
         original_rule_settings = original_rules_from.config["settings"]
