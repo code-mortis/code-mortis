@@ -8,8 +8,7 @@ from datetime import datetime
 from itertools import groupby
 from threading import Event
 
-from mortis_engine.review import assessment_policy
-from pydantic import Field, ValidationError
+from mortis_engine.review import assessment_policy, source_lines
 from sqlalchemy import case, func, select
 
 from code_mortis.core import source as git_source
@@ -36,7 +35,7 @@ from code_mortis.models import (
 )
 from code_mortis.reviews import context as review_context
 from code_mortis.reviews import verification
-from code_mortis.schemas.common import AssessmentProgress, AssessmentResult, AssessmentSummary
+from code_mortis.schemas.common import AssessmentProgress, AssessmentSummary
 
 POLICY_VERSION = 1
 ASSESSMENT_OUTCOMES = {"completed", "failed", "skipped"}
@@ -62,8 +61,11 @@ def assessment_instructions(options, version):
     return assessment_policy.instructions(options, {}, version=version) + SCOPE_INSTRUCTIONS
 
 
-class AssessmentResponse(AssessmentResult):
-    required_paths: list[str] = Field(default_factory=list, max_length=10)
+output_schema = assessment_policy.output_schema
+# The App numbers source lines as its saved runs did, until it adopts the Engine line policy.
+validate_response = source_lines.use(None)(assessment_policy.validate_response)
+validate_result = source_lines.use(None)(assessment_policy.validate_result)
+exact_repeat = source_lines.use(None)(assessment_policy.exact_repeat)
 
 
 class HistoryChanged(ReviewStopped):
@@ -73,48 +75,6 @@ class HistoryChanged(ReviewStopped):
 
 def assessment_only(run):
     return (run.progress.get("assessment_retry") or {}).get("assessment_only") is True
-
-
-def output_schema(context=None):
-    schema = AssessmentResponse.model_json_schema()
-    schema["required"] = list(schema["properties"])
-    if context is not None:
-        ids = sorted({item["id"] for item in context["history"]})
-        schema["properties"]["finding_id"] = {
-            "anyOf": [{"type": "string", "enum": ids}, {"type": "null"}] if ids else [{"type": "null"}],
-            "description": "Only an established finding ID from history for duplicate; otherwise null. Never a prior candidate ID.",
-        }
-        if not ids:
-            schema["properties"]["relationship"]["enum"] = ["new", "uncertain"]
-    return schema
-
-
-def validate_response(value, context):
-    try:
-        response = AssessmentResponse.model_validate(value, strict=True).model_dump()
-    except ValidationError as exc:
-        problems = exc.errors(include_input=False, include_url=False)
-        if any(not problem["loc"] or problem["loc"][0] not in {"finding_id", "evidence"} for problem in problems):
-            raise verification.ResultValidationError("Assessment does not match the requested schema.",
-                {"kind": "schema", "errors": problems}) from exc
-        problem = problems[0]
-        location = problem["loc"]
-        feedback = {"field": ".".join(map(str, location)), "reason": problem["type"]}
-        if location[0] == "evidence" and len(location) > 1 and isinstance(location[1], int):
-            feedback["field"] = f"evidence[{location[1]}]" + ("." + ".".join(map(str, location[2:])) if len(location) > 2 else "")
-            evidence = value.get("evidence") if isinstance(value, dict) else None
-            if isinstance(evidence, list) and location[1] < len(evidence) and isinstance(evidence[location[1]], dict):
-                feedback.update({key: str(evidence[location[1]][key])[:2000]
-                                 for key in ("revision", "path", "start_line", "end_line") if key in evidence[location[1]]})
-        raise verification.ResultValidationError("Assessment citation or finding ID has an invalid format. " + json.dumps(feedback), feedback) from exc
-    paths = response.pop("required_paths")
-    for path in paths:
-        if not path or len(path) > 2000:
-            raise ValueError("Requested evidence paths must contain 1 to 2000 characters.")
-        git_source.repository_path(path)
-    if paths and response["verdict"] != "uncertain":
-        raise ValueError("An assessment requiring more evidence must remain uncertain.")
-    return {**validate_result(response, context), "required_paths": list(dict.fromkeys(paths))}
 
 
 def enabled(run):
@@ -383,62 +343,6 @@ def expand_context(repo, env, run, context, paths, stopped):
     if repeated:
         raise verification.ResultValidationError("Some requested files are already supplied.",
             review_context.evidence_feedback(repeated, "required_paths"))
-
-
-def validate_result(value, context):
-    result = AssessmentResult.model_validate(value, strict=True).model_dump()
-    current = False
-    for index, evidence in enumerate(result["evidence"]):
-        source = context["sources"].get(evidence["revision"], {}).get(evidence["path"])
-        reason = None
-        if source is None:
-            reason = "unavailable source"
-        elif evidence["end_line"] < evidence["start_line"] or evidence["end_line"] > len(source.splitlines()):
-            reason = "invalid source line range"
-        elif not evidence["quote"].strip():
-            reason = "empty quote"
-        elif not review_context.quote_matches(source, evidence["start_line"], evidence["end_line"], evidence["quote"]):
-            reason = "quote is not verbatim text within the cited source lines"
-        if reason:
-            feedback = {"field": f"evidence[{index}]", "reason": reason,
-                        **{key: evidence[key] for key in ("revision", "path", "start_line", "end_line")}}
-            raise verification.ResultValidationError(
-                "Assessment evidence does not match the supplied source. " + json.dumps(feedback), feedback,
-            )
-        current |= evidence["revision"] == "current"
-    ids = {item["id"] for item in context["history"]}
-    if result["relationship"] == "duplicate":
-        if result["finding_id"] not in ids:
-            feedback = {"field": "finding_id", "reason": "ID is not an established finding in history; prior candidate IDs are not finding IDs"}
-            raise verification.ResultValidationError("Assessment references an unavailable finding. " + json.dumps(feedback), feedback)
-    elif result["finding_id"] is not None:
-        feedback = {"field": "finding_id", "reason": "Only duplicate may reference an established finding; otherwise use null"}
-        raise verification.ResultValidationError("Only a duplicate may reference an existing finding. " + json.dumps(feedback), feedback)
-    if result["verdict"] == "confirmed" and (
-        not current or result["relationship"] == "uncertain"
-        or any(not result[key].strip() for key in ("cause", "trigger", "consequence"))
-        or (context["history"] and not result["history_explanation"].strip())
-        or (result["contradicts_prior"] and not result["changed_conditions"].strip())
-        or context["finding"].get("source_sha", context["head_sha"]) != context["head_sha"]
-    ):
-        result["verdict"] = "uncertain"
-        result["explanation"] = "The AI could not fully support this proposed finding with current code or determine whether it repeats an earlier finding. " + result["explanation"]
-    return result
-
-
-def exact_repeat(context):
-    candidate = context["finding"]
-    for item in context["history"]:
-        previous = item.get("assessment")
-        if (item["sha"] == context["head_sha"] and previous and previous["verdict"] == "confirmed"
-            and item.get("review_sensitivity") == context.get("review_sensitivity")
-            and all(candidate.get(key) == item["snapshot"].get(key)
-                    for key in ("path", "start_line", "end_line", "content", "existing_code", "source_sha", "suggestion_code"))
-            and all(evidence["path"] in context["sources"].get(evidence["revision"], {})
-                    for evidence in previous["evidence"])):
-            return validate_result({**previous, "relationship": "duplicate", "finding_id": item["id"],
-                                    "history_explanation": "Identical accepted observation at the same revision."}, context)
-    return None
 
 
 def accept(db, run, row, result):
