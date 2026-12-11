@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 from mortis_engine.security_scans import engine as native
+from mortis_engine.security_scans.scanner import SEVERITY_NOTICE
 from pydantic import ValidationError
 
 from code_mortis.core import analysis, file_policy, process
@@ -34,18 +35,12 @@ from code_mortis.schemas.security import (
 )
 from code_mortis.security_scans import payload, policy
 
-POLICY = "code-mortis.security/v1"
-CITATION_CONTRACT = "source-selection/v1"
+POLICY, CITATION_CONTRACT = native.POLICY, native.CITATION_CONTRACT
 LEGACY_TASK_CONTRACT = "security-task/v3"
 TASK_CONTRACT = policy.TASK_CONTRACT
-SEVERITIES = {"low", "medium", "high", "critical"}
-EXCLUDED = {".git", "node_modules", "vendor", "dist", "build", "target", ".venv", "venv", "__pycache__", "coverage"}
-CODE_EXTENSIONS = {".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rs", ".rb",
-                   ".java", ".kt", ".kts", ".cs", ".c", ".h", ".cpp", ".hpp", ".swift", ".php", ".ex",
-                   ".exs", ".scala", ".sh", ".bash", ".vue", ".svelte", ".sql", ".tf", ".yaml", ".yml",
-                   ".json", ".toml", ".xml", ".ini", ".properties", ".astro"}
+SEVERITIES, EXCLUDED, CODE_EXTENSIONS = native.SEVERITIES, native.EXCLUDED, native.CODE_EXTENSIONS
 PROTECTED = {".agents", ".claude", ".codex", ".cursor", ".opencodereview", ".aws", ".ssh"}
-INSTRUCTION_FILES = {"AGENTS.md", "CLAUDE.md", "GEMINI.md", ".mcp.json", "copilot-instructions.md"}
+INSTRUCTION_FILES = native.INSTRUCTION_FILES
 INSTRUCTIONS = native.INSTRUCTIONS
 ASSESSMENT_INSTRUCTIONS = native.ASSESSMENT_INSTRUCTIONS
 relative_path = native.relative_path
@@ -75,24 +70,12 @@ def redact_secrets(text, values, rules=(), stopped=None):
     return native.redact_secrets(text, values, rules, check_stopped, key=key)
 
 
-def redacted_context(item, value, *, structural=False):
-    if isinstance(value, str):
-        try:
-            sanitized = item.redact(value)
-        except (ValueError, KeyError, TypeError, TimeoutError) as exc:
-            raise verification.VerificationOutputError("Security context could not be safely redacted; this task was withheld.",
-                {"tokens": 0}, feedback={"kind": "redaction", "reason": "Sanitization failed or exceeded its deadline"}) from exc
-        if structural and sanitized != value:
-            raise verification.VerificationOutputError("Security context contains credential material in an identifier; this task was withheld.",
-                {"tokens": 0}, feedback={"kind": "redaction", "reason": "Credential material in a structural identifier"})
-        return sanitized
-    if isinstance(value, dict):
-        identifiers = {"path", "assigned_path", "head_sha", "original_sha", "id", "source_id", "revision", "finding_id", "available_paths", "required_paths", "paths", "changed_paths", "current_path", "base_sha", "source_sha"}
-        return {redacted_context(item, key, structural=True): redacted_context(item, child, structural=key in identifiers)
-                for key, child in value.items()}
-    if isinstance(value, list):
-        return [redacted_context(item, child, structural=structural) for child in value]
-    return value
+def redacted_context(item, value, structural=False):
+    try:
+        return native.redacted_context(item, value, structural=structural)
+    except native.ResultValidationError as exc:
+        # App callers settle a withheld task with its usage.
+        raise verification.VerificationOutputError(str(exc), {"tokens": 0}, feedback=exc.feedback) from exc
 
 
 class Snapshot:
@@ -324,7 +307,7 @@ def trivy(item, timeout, stopped, *, execution_limits=False):
     process.command([*fs_arguments(duration), "--scanners", "misconfig", "--skip-db-update", "--offline-scan", str(empty)],
                 item.root, env, timeout=duration, stopped=stopped)
     duration = remaining(timeout)
-    code, output, errors = process.command([sys.executable, "-m", "code_mortis.security_scans.scanner", *fs_arguments(duration),
+    code, output, errors = process.command([sys.executable, "-m", "mortis_engine.security_scans.sandbox", *fs_arguments(duration),
                                   "--scanners", scanners, "--format", "json", "--offline-scan", "--skip-check-update",
                                   "--skip-db-update", "--skip-java-db-update", "--list-all-pkgs", "--include-dev-deps", "--include-non-failures",
                                   "--parallel", "2", str(item.files)],
@@ -344,7 +327,7 @@ def trivy(item, timeout, stopped, *, execution_limits=False):
                           "secret_policy": "all built-in rules; no path skipping; no repository configuration",
                           "directory_summaries": json.loads(item.redact(json.dumps(result["directory_summaries"]))),
                           "inline_suppressions_disabled": policy_overrides}
-    if re.search(r"\b(?:WARN|ERROR|FATAL)\b", errors):
+    if any(re.search(r"\b(?:WARN|ERROR|FATAL)\b", line) for line in errors.splitlines() if not SEVERITY_NOTICE.match(line)):
         result["problems"].append("Trivy reported a warning or an analysis error; this scan cannot establish complete coverage.")
     if not fresh:
         result["problems"].append("Vulnerability database is missing or older than 24 hours.")

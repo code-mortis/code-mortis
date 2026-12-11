@@ -110,7 +110,7 @@ def invoke(protocol, handler, callback, *, stopped=lambda: False):
 def fake_endpoint_resolution(monkeypatch):
     from mortis_engine import llm_http as engine_http
 
-    monkeypatch.setattr(llm, "settings", lambda: SimpleNamespace(
+    monkeypatch.setattr("code_mortis.core.security.settings", lambda: SimpleNamespace(
         allow_private_endpoints=False, trusted_endpoint_hosts=""))
     monkeypatch.setattr(llm, "safe_endpoint", lambda value: value)
     monkeypatch.setattr(engine_http, "safe_endpoint", lambda value: value)

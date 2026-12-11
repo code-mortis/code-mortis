@@ -18,19 +18,17 @@ from code_mortis.schemas.common import ReviewComment
 from code_mortis.schemas.inference import Message as Message
 from code_mortis.schemas.inference import ToolCall
 
-VERSION = "mortis-pr/v1"
+VERSION = native.VERSION
 PROMPT_VERSION = native.PROMPT_VERSION
 LEGACY_PROMPT_VERSION = "mortis-pr-prompt/v2"  # Runs created before the Engine assessment contract.
-SCHEMA_VERSION = "mortis-pr-result/v1"
+SCHEMA_VERSION = native.SCHEMA_VERSION
 SOURCE_TOOL_POLICY = "bounded-reads/v2"
-SOURCE_CODE_POLICY = "selected-lines/v1"
+SOURCE_CODE_POLICY = native.SOURCE_CODE_POLICY
 # Saved runs without this marker keep the repair limit they started with.
 FINAL_REPAIR_POLICY = native.FINAL_REPAIR_POLICY
 MALFORMED_RESULT = {"kind": "feedback", "code": "malformed_response", "validation": native.MALFORMED_FEEDBACK}
-MAX_READ_BYTES = 64 * 1024
-MAX_SOURCE_BYTES = 20_000_000
-MAX_READ_LINES = 400
-ROUNDS = {"low": 1, "medium": 2, "high": 4}
+MAX_READ_BYTES, MAX_SOURCE_BYTES, MAX_READ_LINES = native.MAX_READ_BYTES, native.MAX_SOURCE_BYTES, native.MAX_READ_LINES
+ROUNDS = native.ROUNDS
 MAX_REPAIRS = 2  # Contract repairs per bounded-reads/v2 task; frozen legacy plans keep one. ROUNDS bounds both,
 # except for the one final repair of a run with FINAL_REPAIR_POLICY.
 INSTRUCTIONS = native.INSTRUCTIONS

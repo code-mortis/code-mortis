@@ -1,189 +1,127 @@
 [
   {
     "name": "anthropic",
-    "displayName": "Anthropic Claude API",
-    "protocol": "anthropic",
-    "baseUrl": "https://api.anthropic.com"
+    "displayName": "Anthropic Claude API"
   },
   {
     "name": "baidu-qianfan",
-    "displayName": "Baidu Qianfan API",
-    "protocol": "openai",
-    "baseUrl": "https://qianfan.baidubce.com/v2"
+    "displayName": "Baidu Qianfan API"
   },
   {
     "name": "bedrock",
     "displayName": "AWS Bedrock (Anthropic models)",
-    "protocol": "anthropic-bedrock",
-    "baseUrl": "",
     "ambientAuth": true
   },
   {
     "name": "dashscope",
-    "displayName": "Alibaba DashScope API",
-    "protocol": "openai",
-    "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    "displayName": "Alibaba DashScope API"
   },
   {
     "name": "dashscope-tokenplan",
-    "displayName": "Alibaba DashScope Token Plan API",
-    "protocol": "openai",
-    "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+    "displayName": "Alibaba DashScope Token Plan API"
   },
   {
     "name": "deepseek",
-    "displayName": "DeepSeek API",
-    "protocol": "openai",
-    "baseUrl": "https://api.deepseek.com"
+    "displayName": "DeepSeek API"
   },
   {
     "name": "edenai",
-    "displayName": "Eden AI",
-    "protocol": "openai",
-    "baseUrl": "https://api.edenai.run/v3"
+    "displayName": "Eden AI"
   },
   {
     "name": "gemini",
-    "displayName": "Google Gemini API",
-    "protocol": "openai",
-    "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai"
+    "displayName": "Google Gemini API"
   },
   {
     "name": "hy-tokenplan",
-    "displayName": "Tencent Hunyuan Token Plan API",
-    "protocol": "openai",
-    "baseUrl": "https://api.lkeap.cloud.tencent.com/plan/v3"
+    "displayName": "Tencent Hunyuan Token Plan API"
   },
   {
     "name": "iflytek",
-    "displayName": "iFlytek Spark API",
-    "protocol": "openai",
-    "baseUrl": "https://spark-api-open.xf-yun.com/v1"
+    "displayName": "iFlytek Spark API"
   },
   {
     "name": "kimi",
-    "displayName": "Kimi Moonshot API",
-    "protocol": "openai",
-    "baseUrl": "https://api.moonshot.cn/v1"
+    "displayName": "Kimi Moonshot API"
   },
   {
     "name": "kimi-global",
-    "displayName": "Kimi Moonshot API (Global)",
-    "protocol": "openai",
-    "baseUrl": "https://api.moonshot.ai/v1"
+    "displayName": "Kimi Moonshot API (Global)"
   },
   {
     "name": "litellm",
-    "displayName": "LiteLLM AI Gateway",
-    "protocol": "openai",
-    "baseUrl": "http://localhost:4000/v1"
+    "displayName": "LiteLLM AI Gateway"
   },
   {
     "name": "mimo",
-    "displayName": "Xiaomi MiMo API",
-    "protocol": "openai",
-    "baseUrl": "https://api.xiaomimimo.com/v1"
+    "displayName": "Xiaomi MiMo API"
   },
   {
     "name": "minimax",
-    "displayName": "MiniMax API",
-    "protocol": "openai",
-    "baseUrl": "https://api.minimax.io/v1"
+    "displayName": "MiniMax API"
   },
   {
     "name": "minimax-cn",
-    "displayName": "MiniMax CN API",
-    "protocol": "openai",
-    "baseUrl": "https://api.minimaxi.com/v1"
+    "displayName": "MiniMax CN API"
   },
   {
     "name": "mistral",
-    "displayName": "Mistral AI",
-    "protocol": "openai",
-    "baseUrl": "https://api.mistral.ai/v1"
+    "displayName": "Mistral AI"
   },
   {
     "name": "novita",
-    "displayName": "Novita API",
-    "protocol": "openai",
-    "baseUrl": "https://api.novita.ai/openai"
+    "displayName": "Novita API"
   },
   {
     "name": "ollama-cloud",
-    "displayName": "Ollama Cloud API",
-    "protocol": "openai",
-    "baseUrl": "https://ollama.com/v1"
+    "displayName": "Ollama Cloud API"
   },
   {
     "name": "openai",
-    "displayName": "OpenAI API",
-    "protocol": "openai",
-    "baseUrl": "https://api.openai.com/v1"
+    "displayName": "OpenAI API"
   },
   {
     "name": "openai-responses",
-    "displayName": "OpenAI Responses API",
-    "protocol": "openai-responses",
-    "baseUrl": "https://api.openai.com/v1"
+    "displayName": "OpenAI Responses API"
   },
   {
     "name": "openrouter",
-    "displayName": "OpenRouter",
-    "protocol": "openai",
-    "baseUrl": "https://openrouter.ai/api/v1"
+    "displayName": "OpenRouter"
   },
   {
     "name": "siliconflow",
-    "displayName": "SiliconFlow API",
-    "protocol": "openai",
-    "baseUrl": "https://api.siliconflow.com/v1"
+    "displayName": "SiliconFlow API"
   },
   {
     "name": "siliconflow-cn",
-    "displayName": "SiliconFlow CN API",
-    "protocol": "openai",
-    "baseUrl": "https://api.siliconflow.cn/v1"
+    "displayName": "SiliconFlow CN API"
   },
   {
     "name": "tencent-tokenhub",
-    "displayName": "Tencent TokenHub API",
-    "protocol": "openai",
-    "baseUrl": "https://tokenhub.tencentmaas.com/v1"
+    "displayName": "Tencent TokenHub API"
   },
   {
     "name": "volcengine",
-    "displayName": "Volcano Engine Ark API",
-    "protocol": "openai",
-    "baseUrl": "https://ark.cn-beijing.volces.com/api/v3"
+    "displayName": "Volcano Engine Ark API"
   },
   {
     "name": "xai",
-    "displayName": "xAI Grok API",
-    "protocol": "openai",
-    "baseUrl": "https://api.x.ai/v1"
+    "displayName": "xAI Grok API"
   },
   {
     "name": "z-ai",
-    "displayName": "Z.AI API",
-    "protocol": "openai",
-    "baseUrl": "https://open.bigmodel.cn/api/paas/v4"
+    "displayName": "Z.AI API"
   },
   {
     "name": "z-ai-coding",
-    "displayName": "Z.AI Coding Plan API",
-    "protocol": "openai",
-    "baseUrl": "https://open.bigmodel.cn/api/coding/paas/v4"
+    "displayName": "Z.AI Coding Plan API"
   },
   {
     "name": "opencode",
-    "displayName": "OpenCode API",
-    "protocol": "openai-responses",
-    "baseUrl": "https://opencode.ai/zen/v1"
+    "displayName": "OpenCode API"
   },
   {
     "name": "custom",
-    "displayName": "Custom endpoint",
-    "protocol": "openai",
-    "baseUrl": ""
+    "displayName": "Custom endpoint"
   }
 ]

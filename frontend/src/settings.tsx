@@ -135,12 +135,13 @@ export const reviewSensitivities = [
 ] as const;
 
 export const secondPassOptions = [
+  { value: "default", label: "Engine default" },
   { value: "off", label: "Off" },
   { value: "candidates", label: "Files with first-pass findings" },
   { value: "all", label: "All reviewed files" },
 ] as const;
 export type SecondPass = (typeof secondPassOptions)[number]["value"];
-export const secondPassHint = "Runs a second discovery pass that looks for issues the first pass missed. It uses the same token budget, uses more tokens, and turns off incremental reviews.";
+export const secondPassHint = "Runs a second discovery pass that looks for issues the first pass missed. It uses the same token budget, uses more tokens, and turns off incremental reviews. Engine default runs it on files with first-pass findings, but never in an automatic review while incremental reviews are on, even when no earlier review exists.";
 
 export function ExecutionLimitField({ id, label, hint, min, max, value, fallback, unsetLabel = "Unlimited", onChange, onInvalidDraft }: {
   id: string;
@@ -962,14 +963,14 @@ function ConnectionForm({
     {(customEndpoint || tabbed) && endpointFields}
     <Field label={connection?.has_key ? "Replace API key (optional)" : "API key"}
       hint={protocol === "anthropic-bedrock"
-        ? "Bedrock can use the worker’s AWS credentials."
+        ? "Bedrock can use the worker’s AWS credentials. If you enter a key, it needs at least 8 characters."
         : connection?.has_key
-          ? "Leave blank to keep the stored key. Keys are encrypted and never returned to the browser."
+          ? "Leave blank to keep the stored key. A new key needs at least 8 characters. Keys are encrypted and never returned to the browser."
           : customEndpoint
-            ? "For a trusted local endpoint without authentication, enter a placeholder."
-            : "Keys are encrypted and never returned to the browser."}
+            ? "For a trusted local endpoint without authentication, enter a placeholder of at least 8 characters."
+            : "Enter at least 8 characters. Keys are encrypted and never returned to the browser."}
     >
-      {(id) => <Input id={id} type="password" autoComplete="new-password"
+      {(id) => <Input id={id} type="password" autoComplete="new-password" minLength={8}
         required={!connection?.has_key && protocol !== "anthropic-bedrock"}
         value={key} onChange={(event) => setKey(event.target.value)} />}
     </Field>
@@ -987,13 +988,13 @@ function ConnectionForm({
     {!tabbed && ceilingField}
     <Field label="Extra headers JSON"
       hint={connection?.header_names?.length
-        ? `Stored headers: ${connection.header_names!.join(", ")}. Leave blank to keep them; use {} to clear.`
-        : "Values are encrypted alongside the API key."}
+        ? `Stored headers: ${connection.header_names!.join(", ")}. Leave blank to keep them; use {} to clear. Each new value needs at least 8 characters.`
+        : "Values are encrypted alongside the API key. Each value needs at least 8 characters."}
     >
       {(id) => <Textarea id={id} rows={3} className="font-mono text-xs" value={headers}
-        onChange={(event) => setHeaders(event.target.value)} placeholder={'{"X-Custom-Header": "value"}'} />}
+        onChange={(event) => setHeaders(event.target.value)} placeholder={'{"X-Custom-Header": "header-value"}'} />}
     </Field>
-    <Field label="Provider options JSON" hint="Supports extra_body, retry_codes, aws_region, aws_profile, and auth_header. timeout_sec applies to connection tests and older saved jobs.">
+    <Field label="Provider options JSON" hint="Supports extra_body, prompt_caching, retry_codes, aws_region, aws_profile, and auth_header. timeout_sec applies to connection tests and older saved jobs.">
       {(id) => <Textarea id={id} rows={4} className="font-mono text-xs" value={options}
         onChange={(event) => setOptions(event.target.value)} />}
     </Field>

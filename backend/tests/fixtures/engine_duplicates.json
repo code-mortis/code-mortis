@@ -1,0 +1,18 @@
+[
+  "integrations/llm_http.py:__init__",
+  "integrations/llm_http.py:_bounded",
+  "integrations/llm_http.py:_drain",
+  "integrations/llm_http.py:_replay",
+  "integrations/llm_http.py:_retry_after",
+  "integrations/llm_http.py:_schema",
+  "integrations/llm_http.py:_strict_schema",
+  "integrations/llm_http.py:_usage",
+  "integrations/llm_http.py:refs",
+  "integrations/llm_http.py:unique",
+  "reviews/engine.py:_completed_outcomes",
+  "reviews/engine.py:check_access",
+  "reviews/planning.py:_binary_paths",
+  "reviews/planning.py:_entry",
+  "reviews/verification.py:expand_context",
+  "reviews/verification.py:read_requested_source"
+]

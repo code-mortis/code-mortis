@@ -10,6 +10,11 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 from uuid import NAMESPACE_URL, uuid5
 
+from mortis_engine.review.background import CONTEXT_BYTES as CONTEXT_BYTES
+from mortis_engine.review.background import EXCLUDED_DIRS as EXCLUDED_DIRS
+from mortis_engine.review.background import MANIFESTS as MANIFESTS
+from mortis_engine.review.background import SOURCE_EXTENSIONS as SOURCE_EXTENSIONS
+from mortis_engine.review.background import source_kind as source_kind
 from sqlalchemy import and_, or_, select
 
 from code_mortis.core import file_policy, source
@@ -63,13 +68,6 @@ SUMMARY_INSTRUCTIONS = (
 )
 STALE_CONTEXT = "The saved project context changed. Refresh the repository and try again."
 INTERRUPTED = "Background generation was interrupted; usage may have been consumed. Generate again to retry."
-CONTEXT_BYTES = 64_000
-MANIFESTS = {
-    "package.json", "pyproject.toml", "setup.cfg", "requirements.txt", "cargo.toml", "go.mod",
-    "gemfile", "composer.json", "pom.xml", "build.gradle", "build.gradle.kts", "mix.exs", "pubspec.yaml",
-}
-SOURCE_EXTENSIONS = {".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".rb", ".java", ".kt", ".cs", ".cpp", ".c", ".swift", ".ex", ".dart", ".vue", ".svelte"}
-EXCLUDED_DIRS = file_policy.EXCLUDED_DIRS
 
 
 class GenerationError(ValueError):
@@ -190,28 +188,6 @@ def job_out(job):
         project_summary=job.payload.get("project_summary") if job.status == "done" else None,
         error=job.error,
     )
-
-
-def source_kind(path):
-    if file_policy.excluded(path):
-        return None
-    parts = PurePosixPath(path.lower()).parts
-    if (not parts or path.startswith("/") or any(part in EXCLUDED_DIRS or part in {".", ".."} for part in parts)
-        or any(ord(char) < 32 for char in path)):
-        return None
-    name = parts[-1]
-    if (any(part.startswith(".env") or re.search(r"secret|credential|password|private[-_]?key|token", part) for part in parts)
-        or name in {"agents.md", "claude.md", "gemini.md"} or name.endswith((".lock", ".min.js", ".map"))):
-        return None
-    if name.startswith("readme") and PurePosixPath(name).suffix in {"", ".md", ".rst", ".txt"}:
-        return "readme"
-    if name in MANIFESTS:
-        return "manifest"
-    if name.endswith((".md", ".mdx", ".rst", ".txt", ".adoc")):
-        return "docs"
-    if PurePosixPath(name).suffix in SOURCE_EXTENSIONS:
-        return "code"
-    return None
 
 
 def collect(repo, env, sha, stopped, *, exclusions=""):

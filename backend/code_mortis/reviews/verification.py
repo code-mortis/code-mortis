@@ -1,13 +1,17 @@
 """Explicit fix verification. Persisted verdicts, never review absence, drive resolution."""
 
-import json
 import re
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from threading import Event, Lock
-from typing import Literal
 
-from pydantic import Field, ValidationError
+from mortis_engine.review import source_lines
+from mortis_engine.review import verification as engine_verification
+from mortis_engine.review.verification import ResultValidationError as ResultValidationError
+from mortis_engine.review.verification import VerificationResponse as VerificationResponse
+from mortis_engine.review.verification import VerificationSource as VerificationSource
+from mortis_engine.review.verification import check_context_size as check_context_size
+from mortis_engine.review.verification import output_schema as output_schema
 from sqlalchemy import or_, select
 
 from code_mortis.core import file_policy
@@ -35,7 +39,6 @@ from code_mortis.models import (
     User,
 )
 from code_mortis.reviews import context as review_context
-from code_mortis.schemas.common import StrictModel, VerificationResult
 
 INSTRUCTIONS = (
     "Explicitly verify the supplied original finding against its original source, subsequent changes, "
@@ -62,13 +65,9 @@ INSTRUCTIONS = (
 )
 
 
-class VerificationSource(StrictModel):
-    revision: Literal["original", "current"]
-    path: str = Field(min_length=1, max_length=2000)
-
-
-class VerificationResponse(VerificationResult):
-    required_sources: list[VerificationSource] = Field(default_factory=list, max_length=10)
+# The App numbers source lines as its saved runs did, until it adopts the Engine line policy.
+validate_response = source_lines.use(None)(engine_verification.validate_response)
+validate_result = source_lines.use(None)(engine_verification.validate_result)
 
 
 def enabled(run, repo):
@@ -151,76 +150,6 @@ def prepare(db, run, repo, token):
         # Missing synchronization access must not spend the remaining AI allowance.
         db.flush()
         skip_pending(db, run, str(exc))
-
-
-def output_schema():
-    schema = VerificationResponse.model_json_schema()
-    # Native structured output requires all properties, including nested objects.
-    schema["required"] = list(schema["properties"])
-    return schema
-
-
-def validate_response(value, context):
-    try:
-        response = VerificationResponse.model_validate(value, strict=True).model_dump()
-    except ValidationError as exc:
-        raise ResultValidationError("Verification does not match the requested schema.",
-            {"kind": "schema", "errors": exc.errors(include_input=False, include_url=False, include_context=False)}) from exc
-    requested = response.pop("required_sources")
-    for item in requested:
-        git_source.repository_path(item["path"])
-    if requested and response["verdict"] != "uncertain":
-        raise ValueError("Verification requiring additional source must remain uncertain.")
-    result = validate_result(response, context)
-    return {**result, "required_sources": requested} if requested else result
-
-
-def validate_result(value, context):
-    try:
-        result = VerificationResult.model_validate(value, strict=True).model_dump()
-    except ValidationError as exc:
-        problems = "; ".join(
-            f"{'.'.join(map(str, error['loc'])) or 'result'}: {error['type']}"
-            for error in exc.errors(include_input=False, include_url=False)[:8]
-        )
-        raise ValueError("The AI returned a fix verification result in an unsupported format. The finding remains open. Result details: " + problems) from exc
-    revisions, problems = set(), []
-    for index, item in enumerate(result["evidence"]):
-        source = context["sources"].get(item["revision"], {}).get(item["path"])
-        feedback = {"field": f"evidence[{index}]", **{
-            key: item[key] for key in ("revision", "path", "start_line", "end_line")
-        }}
-        if source is None:
-            feedback["reason"] = "unavailable source"
-        else:
-            lines = source.splitlines()
-            if item["end_line"] < item["start_line"] or item["end_line"] > len(lines):
-                feedback["reason"] = "invalid source line range"
-            else:
-                source_lines = "\n".join(lines[item["start_line"] - 1:item["end_line"]])
-                if not item["quote"].strip() or not review_context.quote_matches(source, item["start_line"], item["end_line"], item["quote"]):
-                    feedback.update(reason="quote is not verbatim text within the cited source lines", source_lines=source_lines)
-        if "reason" in feedback:
-            problems.append({**feedback, "quote": item["quote"]})
-        else:
-            revisions.add(item["revision"])
-    if problems:
-        feedback = {**problems[0], "errors": problems}
-        raise ResultValidationError("Verification evidence does not match the supplied code. " + json.dumps(feedback), feedback)
-    if result["verdict"] == "fixed" and (
-        not result["original_issue_present"] or result["dismissal_recommended"]
-        or not result["explanation"].strip() or not result["change_explanation"].strip() or not context.get("diff", "").strip()
-        or revisions != {"original", "current"}
-        or context.get("finding", {}).get("reviewed_sha", context.get("original_sha")) != context.get("original_sha")
-    ):
-        result["verdict"] = "uncertain"
-        result["explanation"] = "Fix confirmation was unsupported. " + result["explanation"]
-    if result["verdict"] == "still_present" and (
-        "current" not in revisions or not result["original_issue_present"] or result["dismissal_recommended"]
-    ):
-        result["verdict"] = "uncertain"
-        result["explanation"] = "The original defect was not confirmed in current code. " + result["explanation"]
-    return result
 
 
 def read_source(repo, env, sha, path, stopped):
@@ -324,13 +253,6 @@ def build_context(repo, env, fetch_env, original, original_sha, head_sha, option
     return context
 
 
-def check_context_size(context):
-    limit = 1_500_000
-    size = len(json.dumps({key: value for key, value in context.items() if key != "code_graph"}).encode())
-    if size > limit:
-        raise ValueError(f"Necessary verification context requires {size:,} bytes; limit is {limit:,} bytes.")
-
-
 def expand_context(repo, env, context, requested, options, stopped):
     missing = {(item["revision"], item["path"]) for item in requested
                if item["path"] not in context["sources"].get(item["revision"], {})}
@@ -366,12 +288,6 @@ def expand_context(repo, env, context, requested, options, stopped):
     if repeated:
         raise ResultValidationError("Some requested files are already supplied.",
             review_context.evidence_feedback(repeated, "required_sources"))
-
-
-class ResultValidationError(ValueError):
-    def __init__(self, message, feedback):
-        super().__init__(message)
-        self.feedback = feedback
 
 
 VerificationOutputError = InferenceOutputError

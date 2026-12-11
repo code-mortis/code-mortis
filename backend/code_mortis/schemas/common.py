@@ -1,9 +1,20 @@
 import json
 from datetime import date, datetime
 from operator import not_
-from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 
+# Mortis Engine owns the contracts of model results.
+from mortis_engine.review.contracts import ReviewComment as ReviewComment
+from mortis_engine.review.workflow_contracts import AssessmentResult as AssessmentResult
+from mortis_engine.review.workflow_contracts import BackgroundResult as BackgroundResult
+from mortis_engine.review.workflow_contracts import DiagramEdge as DiagramEdge
+from mortis_engine.review.workflow_contracts import DiagramNode as DiagramNode
+from mortis_engine.review.workflow_contracts import SummaryDiagram as SummaryDiagram
+from mortis_engine.review.workflow_contracts import SummaryGroup as SummaryGroup
+from mortis_engine.review.workflow_contracts import SummaryResult as SummaryResult
+from mortis_engine.review.workflow_contracts import VerificationEvidence as VerificationEvidence
+from mortis_engine.review.workflow_contracts import VerificationResult as VerificationResult
+from mortis_engine.schemas import ConnectionInput as EngineConnectionInput
 from pydantic import (
     UUID4,
     AwareDatetime,
@@ -11,6 +22,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    ValidationError,
     field_validator,
     model_validator,
 )
@@ -56,8 +68,12 @@ class ConnectionConfig(StrictModel):
         if self.kind == "api":
             if not self.provider or self.protocol == "native":
                 raise ValueError("API connections require a provider and supported API protocol")
-            if self.protocol != "anthropic-bedrock" and any(key.startswith("aws_") for key in self.options):
-                raise ValueError("AWS options require the Bedrock protocol")
+            try:
+                # Mortis Engine owns the rules for provider options and extra_body.
+                EngineConnectionInput(name="-", model="-", provider=self.provider, protocol=self.protocol,
+                                      options=self.options)
+            except ValidationError as exc:
+                raise ValueError(exc.errors(include_url=False)[0]["msg"].removeprefix("Value error, ")) from None
         else:
             if (
                 self.api_key
@@ -73,31 +89,12 @@ class ConnectionConfig(StrictModel):
     @field_validator("options")
     @classmethod
     def allowed_options(cls, value):
-        allowed = {"timeout_sec", "extra_body", "retry_codes", "aws_region", "aws_profile", "auth_header", "prompt_token_ceiling"}
-        if set(value) - allowed:
-            raise ValueError("Provider options contain an unsupported setting. Allowed keys: timeout_sec, extra_body, retry_codes, aws_region, aws_profile, auth_header, prompt_token_ceiling.")
-        if "prompt_token_ceiling" in value and (
-            type(value["prompt_token_ceiling"]) is not int or not 4096 <= value["prompt_token_ceiling"] <= 2_000_000
-        ):
-            raise ValueError("prompt_token_ceiling must be a whole number from 4096 to 2000000 tokens.")
-        if "timeout_sec" in value and (
-            type(value["timeout_sec"]) is not int or not 5 <= value["timeout_sec"] <= 900
-        ):
-            raise ValueError("timeout_sec must be a whole number from 5 to 900 seconds.")
-        if "extra_body" in value:
-            if not isinstance(value["extra_body"], dict):
-                raise ValueError("extra_body must be a JSON object with keys and values.")
-            if set(value["extra_body"]) & {"messages", "input", "tools", "model", "stream", "api_key"}:
-                raise ValueError("extra_body cannot replace review inputs, tools, or authentication")
-        if "retry_codes" in value and (
-            not isinstance(value["retry_codes"], list)
-            or any(type(code) is not int or not 400 <= code < 500 for code in value["retry_codes"])
-        ):
-            raise ValueError("retry_codes must be a list of whole HTTP status codes from 400 to 499.")
-        for key in ("aws_region", "aws_profile", "auth_header"):
-            if key in value and (not isinstance(value[key], str) or len(value[key]) > 150):
-                raise ValueError(f"{key} must be text no longer than 150 characters.")
-        return value
+        return EngineConnectionInput.allowed_options(value)
+
+    @field_validator("api_key")
+    @classmethod
+    def trim_key(cls, value):
+        return value.strip() if value else value
 
     @field_validator("extra_headers")
     @classmethod
@@ -106,7 +103,13 @@ class ConnectionConfig(StrictModel):
             "\n" in key + val or "\r" in key + val or len(val) > 20000 for key, val in value.items()
         ):
             raise ValueError("Extra header names and values must not contain line breaks; each value must be no longer than 20,000 characters.")
-        return value
+        if not value:
+            return value
+        trimmed = {key.strip(): val.strip() for key, val in value.items()}
+        # HTTP header names are case-insensitive, so "X-A" and "x-a " would send one header.
+        if "" in trimmed or len({key.lower() for key in trimmed}) != len(value):
+            raise ValueError("Extra header names must not be empty or repeat another name.")
+        return trimmed
 
 
 class ConnectionInput(ConnectionConfig):
@@ -274,8 +277,8 @@ class OrganizationReviewDefaults(StrictModel):
     auto_resolve: bool = False
     effort: Literal["low", "medium", "high"] = "medium"
     review_sensitivity: Literal["low_noise", "balanced", "broad"] = "balanced"
-    # Optional second discovery pass: every analyzed unit, or only units whose first pass nominated a candidate.
-    second_pass: Literal["off", "all", "candidates"] = "off"
+    # New repositories follow the Engine default. RepoSettings keeps "off" for repositories saved without a value.
+    second_pass: Literal["default", "off", "all", "candidates"] = "default"
     language: str = Field(default="English", min_length=1, max_length=100)
 
     @field_validator("model")
@@ -406,7 +409,8 @@ class RepoSettings(RunLimits):
     effort: Literal["low", "medium", "high"] = "medium"
     review_sensitivity: Literal["low_noise", "balanced", "broad"] = "balanced"
     # Optional second discovery pass: every analyzed unit, or only units whose first pass nominated a candidate.
-    second_pass: Literal["off", "all", "candidates"] = "off"
+    # "default" lets Mortis Engine decide when the run starts.
+    second_pass: Literal["default", "off", "all", "candidates"] = "off"
     language: str = Field(default="English", min_length=1, max_length=100)
     exclusions: str = Field(default="", max_length=4000)
     background: str = Field(default="", max_length=20000)
@@ -466,17 +470,6 @@ class BackgroundCancelInput(StrictModel):
     generation_id: UUID4
 
 
-class BackgroundResult(StrictModel):
-    background: str = Field(min_length=1, max_length=20000)
-
-    @field_validator("background")
-    @classmethod
-    def nonempty(cls, value):
-        if not value.strip():
-            raise ValueError("The model returned an empty project background.")
-        return value.strip()
-
-
 class BackgroundWithSummary(BackgroundResult):
     project_summary: ProjectSummary
 
@@ -509,37 +502,6 @@ class FindingAction(StrictModel):
 class MemberInput(StrictModel):
     login: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$")
     role: Literal["admin", "member"] = "member"
-
-
-class ReviewComment(BaseModel):
-    path: str = Field(min_length=1, max_length=2000)
-    content: str = Field(min_length=1, max_length=60000)
-    start_line: int = Field(ge=1)
-    end_line: int = Field(ge=1)
-    category: str = Field(default="other", max_length=50)
-    severity: Literal["critical", "high", "medium", "low"] = "medium"
-    existing_code: str = Field(default="", max_length=60000)
-    suggestion_code: str = Field(default="", max_length=60000)
-
-    @field_validator("path")
-    @classmethod
-    def relative_path(cls, value):
-        path = PurePosixPath(value)
-        if (
-            path.is_absolute()
-            or ".." in path.parts
-            or ".git" in path.parts
-            or "\\" in value
-            or "\x00" in value
-        ):
-            raise ValueError("Finding path must stay inside the repository")
-        return value
-
-    @model_validator(mode="after")
-    def ordered_lines(self):
-        if self.end_line < self.start_line:
-            raise ValueError("Finding end_line must follow start_line")
-        return self
 
 
 class ORMModel(BaseModel):
@@ -651,34 +613,6 @@ class RepositoryOut(ORMModel):
         if isinstance(value, dict) and "review_rules" in value:
             return {key: setting for key, setting in value.items() if key != "review_rules"}
         return value
-
-
-class SummaryGroup(StrictModel):
-    title: str = Field(min_length=1, max_length=150)
-    description: str = Field(min_length=1, max_length=1200)
-    paths: list[str] = Field(min_length=1, max_length=1000)
-
-
-class DiagramNode(StrictModel):
-    id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,31}$")
-    label: str = Field(min_length=1, max_length=120)
-    paths: list[str] = Field(min_length=1, max_length=8)
-
-
-class DiagramEdge(StrictModel):
-    source: str
-    target: str
-
-
-class SummaryDiagram(StrictModel):
-    nodes: list[DiagramNode] = Field(min_length=1, max_length=12)
-    edges: list[DiagramEdge] = Field(max_length=20)
-
-
-class SummaryResult(StrictModel):
-    narrative: str = Field(min_length=1, max_length=3000)
-    groups: list[SummaryGroup] = Field(max_length=12)
-    diagram: SummaryDiagram | None = None
 
 
 class SummaryState(StrictModel):
@@ -794,23 +728,6 @@ class ActivityOut(ORMModel):
     created_at: datetime
 
 
-class VerificationEvidence(StrictModel):
-    revision: Literal["original", "current"]
-    path: str = Field(min_length=1, max_length=2000)
-    start_line: int = Field(ge=1)
-    end_line: int = Field(ge=1)
-    quote: str = Field(min_length=1, max_length=60000)
-
-
-class VerificationResult(StrictModel):
-    verdict: Literal["fixed", "still_present", "uncertain"]
-    original_issue_present: bool
-    explanation: str = Field(min_length=1, max_length=10000)
-    change_explanation: str = Field(max_length=10000)
-    dismissal_recommended: bool
-    evidence: list[VerificationEvidence] = Field(max_length=30)
-
-
 class VerificationOut(ORMModel):
     id: str
     run_id: str
@@ -849,21 +766,6 @@ class OccurrenceOut(ORMModel):
     current_status: str | None = None
     resolution_state: Literal["resolved", "resolving", "awaiting_review", "not_resolved"] | None = None
     resolution_error: str | None = None
-
-
-class AssessmentResult(StrictModel):
-    verdict: Literal["confirmed", "rejected", "uncertain"]
-    relationship: Literal["new", "duplicate", "uncertain"]
-    finding_id: str | None
-    explanation: str = Field(min_length=1, max_length=10000)
-    cause: str = Field(max_length=10000)
-    trigger: str = Field(max_length=10000)
-    consequence: str = Field(max_length=10000)
-    history_explanation: str = Field(max_length=10000)
-    contradicts_prior: bool
-    changed_conditions: str = Field(max_length=10000)
-    suggestion_supported: bool
-    evidence: list[VerificationEvidence] = Field(max_length=30)
 
 
 class CandidateAttemptOut(BaseModel):

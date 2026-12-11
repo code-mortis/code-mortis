@@ -230,7 +230,7 @@ def test_bedrock_stream_signs_the_final_path(monkeypatch):
     from botocore.auth import SigV4Auth
 
     credentials = Credentials("ACCESS", "SECRET")
-    monkeypatch.setattr(chat_bedrock.llm_bedrock, "_session", lambda _: (SimpleNamespace(get_credentials=lambda: credentials), Lock()))
+    monkeypatch.setattr(chat_bedrock.llm_bedrock, "aws_session", lambda _: (SimpleNamespace(get_credentials=lambda: credentials), Lock()))
     paths = []
     original = SigV4Auth.add_auth
 
@@ -252,7 +252,7 @@ def test_bedrock_stream_signs_the_final_path(monkeypatch):
 
 
 def test_bedrock_stream_reuses_mortis_structured_validation(monkeypatch):
-    monkeypatch.setattr(llm, "settings", lambda: SimpleNamespace(
+    monkeypatch.setattr("code_mortis.core.security.settings", lambda: SimpleNamespace(
         allow_private_endpoints=False, trusted_endpoint_hosts=""))
     monkeypatch.setattr(llm, "safe_endpoint", lambda url: url)
     monkeypatch.setattr(chat_bedrock.llm_bedrock, "safe_endpoint", lambda url: url)

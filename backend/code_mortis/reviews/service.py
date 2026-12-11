@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from difflib import unified_diff
 from pathlib import PurePosixPath
 
-from mortis_engine.review.policy import REVIEW_SCOPE_POLICY
+from mortis_engine.review import run_policy
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -54,7 +54,6 @@ from code_mortis.reviews import (
     verification,
 )
 from code_mortis.reviews import summary as pr_summary
-from code_mortis.reviews.engine import FINAL_REPAIR_POLICY
 from code_mortis.schemas.common import RepoSettings
 
 ACTIVE = {"queued", "running", "blocked"}
@@ -126,6 +125,22 @@ def connection_snapshot(connection: Connection, *, workflow=False) -> dict:
     return llm.workflow_connection(snapshot) if workflow else snapshot
 
 
+# Engine policies that the App planner and review loop cannot run yet. A new run saves them as off,
+# so an Engine upgrade cannot turn one on in a saved run. Remove an entry when the App adopts the policy.
+UNSUPPORTED_POLICIES = ("_affected_caller_policy", "_assessment_attribution", "_assessment_history_policy",
+                        "_assessment_task_key_policy", "_evidence_policy", "_source_line_policy",
+                        "_validation_recovery_policy")
+SECOND_PASS = {"default": None, "off": False, "all": True, "candidates": "candidates"}
+
+
+def new_run_policies(options, *, compares):
+    """Mortis Engine decides the policies of a new run. The App saves them with the run."""
+    policies = run_policy.new_run(review_sensitivity=options["review_sensitivity"],
+                                  second_pass=SECOND_PASS[options["second_pass"]], compares=compares)
+    second_pass = {False: "off", True: "all", "candidates": "candidates"}[policies["second_pass"]]
+    return {**policies, **dict.fromkeys(UNSUPPORTED_POLICIES), "second_pass": second_pass}
+
+
 def create_run(
     db: Session,
     pr: PullRequest,
@@ -160,9 +175,6 @@ def create_run(
     options = RepoSettings.for_execution(repo.settings)
     # Organization exclusions and background join the repository values after per-source validation.
     options.update(execution_context(repo))
-    options["_test_target_policy"] = planning.TEST_TARGET_POLICY
-    options["_review_scope_policy"] = REVIEW_SCOPE_POLICY
-    options["_final_repair_policy"] = FINAL_REPAIR_POLICY
     if original_rules_from is not None:
         original_rule_settings = original_rules_from.config["settings"]
         options["rules"] = original_rule_settings.get("rules")
@@ -187,6 +199,10 @@ def create_run(
     config["planner_version"] = planning.VERSION
     if graph := graph_context.configuration(db, repo, connection, actor, engine=config):
         config["code_graph"] = graph
+    # Like the Engine, decide from the settings: the comparison signature includes second_pass, so the run
+    # cannot wait for a baseline. An automatic incremental review without graph context compares.
+    options.update(new_run_policies(options, compares=bool(
+        options.get("incremental_reviews") and trigger == "automatic" and not graph)))
     if options["model"]:
         config["connection"]["model"] = options["model"]
     if not config["connection"]["model"].strip():

@@ -4843,10 +4843,10 @@ export interface components {
             review_sensitivity: "low_noise" | "balanced" | "broad";
             /**
              * Second Pass
-             * @default off
+             * @default default
              * @enum {string}
              */
-            second_pass: "off" | "all" | "candidates";
+            second_pass: "default" | "off" | "all" | "candidates";
             /**
              * Language
              * @default English
@@ -5151,7 +5151,7 @@ export interface components {
              * @default off
              * @enum {string}
              */
-            second_pass: "off" | "all" | "candidates";
+            second_pass: "default" | "off" | "all" | "candidates";
             /**
              * Language
              * @default English

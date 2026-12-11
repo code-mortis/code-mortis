@@ -5,7 +5,13 @@ import json
 from collections.abc import Callable
 
 import httpx
-from mortis_engine.llm_http import MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, InferenceError, _json, _request_id
+from mortis_engine.llm_http import (
+    MAX_REQUEST_BYTES,
+    MAX_RESPONSE_BYTES,
+    InferenceError,
+    request_id,
+    response_json,
+)
 
 STREAM_PROTOCOLS = {"openai", "openai-responses", "anthropic"}
 MAX_EVENT_BYTES = 1024 * 1024
@@ -161,7 +167,7 @@ class StreamResult:
                 message = {"content": self.text, "refusal": self.refused}
                 return {"id": self.id, "usage": self.usage,
                         "choices": [{"finish_reason": self.stop, "message": message}]}
-            event = _json(frame)
+            event = response_json(frame)
             if not isinstance(event, dict):
                 raise ValueError
             if event.get("error") or event.get("type") == "error":
@@ -195,7 +201,7 @@ class StreamingClient:
     async def send(self, request, **kwargs):
         if request.method != "POST":
             return await self.client.send(request, **kwargs)
-        payload = _json(request.content)
+        payload = response_json(request.content)
         payload["stream"] = True
         if self.protocol == "openai":
             payload["stream_options"] = {**(payload.get("stream_options") or {}), "include_usage": True}
@@ -224,7 +230,7 @@ class StreamingClient:
             code = exc.code if isinstance(exc, StreamError) else "invalid_response"
             message = str(exc) if isinstance(exc, StreamError) else "The provider returned a malformed inference stream."
             # Usage on progress events may be cumulative only through the last received chunk.
-            raise InferenceError(code, message, request_id=_request_id(
+            raise InferenceError(code, message, request_id=request_id(
                 response.headers.get("x-request-id") or response.headers.get("request-id") or stream.id),
                 retryable=False, consumption_unknown=True) from None
         finally:

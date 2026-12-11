@@ -4,12 +4,11 @@ import json
 import time
 
 import httpx
+from mortis_engine.discovery import MAX_BYTES, MAX_MODELS
+from mortis_engine.http_transport import PinnedHTTPTransport
 
-from code_mortis.core.security import safe_endpoint, unseal
+from code_mortis.core.security import safe_endpoint, share_endpoint_policy, unseal
 from code_mortis.schemas.common import ModelCatalog, ModelChoice
-
-MAX_MODELS = 5000
-MAX_BYTES = 2_000_000
 
 
 def choices(rows, id_key="id", name_key="display_name"):
@@ -61,6 +60,7 @@ def api_models(connection, credentials):
             message="Model discovery is not supported for Bedrock. Enter a custom model ID.",
         )
     base = safe_endpoint(connection.base_url)
+    share_endpoint_policy()
     anthropic = connection.protocol == "anthropic"
     url = base + ("/v1/models" if anthropic and not base.endswith("/v1") else "/models")
     key = credentials.get("api_key", "")
@@ -78,7 +78,7 @@ def api_models(connection, credentials):
         if anthropic:
             headers["anthropic-version"] = "2023-06-01"
         headers.update(credentials.get("extra_headers", {}))
-        with httpx.Client(follow_redirects=False) as client:
+        with httpx.Client(follow_redirects=False, trust_env=False, transport=PinnedHTTPTransport()) as client:
             for _ in range(20):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:

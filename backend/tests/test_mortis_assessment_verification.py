@@ -193,3 +193,11 @@ def test_mortis_verification_retains_resolution_evidence_or_interrupted_reservat
         assert row.verdict == "fixed" and row.resolution == "pending"
         assert {item["revision"] for item in row.result["evidence"]} == {"original", "current"}
     assert len(calls) == 1
+
+
+def test_selection_instructions_keep_the_text_that_saved_tasks_hash():
+    # Saved verification and assessment tasks fail as immutable when this text changes.
+    assert review_context.SELECTION_INSTRUCTIONS == (
+        " Select evidence using only source_id, start_line and end_line from citation_sources. "
+        "Code Mortis constructs quotes, paths and revisions. Select finding_id only from supplied "
+        "history references; never copy an ID from prior_candidates.")

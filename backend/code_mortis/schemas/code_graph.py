@@ -28,7 +28,6 @@ from mortis_engine.code_graph.contracts import (
     Digest,
     FileStatus,
     GitSha,
-    GraphFailure,
     GraphText,
     ParseDiagnostic,
     RepositoryPath,
@@ -38,6 +37,7 @@ from mortis_engine.code_graph.contracts import (
     source_lines,
     stored_text,
 )
+from pydantic import Field
 
 __all__ = [
     "EXTRACTION_SECONDS", "EXTRACTOR_VERSION", "MAX_FACTS", "MAX_FILE_BYTES", "MAX_FILES", "MAX_INDEXED_FILE_BYTES",
@@ -47,3 +47,13 @@ __all__ = [
     "GraphText", "ParseDiagnostic", "RepositoryPath", "StrictModel", "blob_sha", "repository_path", "source_lines",
     "stored_text",
 ]
+
+
+class GraphFailure(StrictModel):
+    # Saved with a snapshot. The App owns this model, because the Engine does not use it.
+    code: str
+    stage: str
+    message: str
+    recovery: str
+    measurements: dict[str, int] = Field(default_factory=dict)
+    attempt_reference: str | None = None

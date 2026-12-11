@@ -2,6 +2,8 @@ import json
 from importlib.resources import files
 
 from fastapi import APIRouter, HTTPException
+from mortis_engine.providers import PRESETS
+from mortis_engine.security import check_new_secret
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -28,7 +30,11 @@ router = APIRouter()
 
 @router.get("/providers")
 def providers(user: USER) -> list[dict]:
-    return json.loads(files("code_mortis.integrations").joinpath("providers.json").read_text())
+    # Mortis Engine owns the endpoints and protocols; this file holds only the names shown in the App.
+    shown = {row["name"]: row for row in json.loads(files("code_mortis.integrations").joinpath("providers.json").read_text())}
+    return [{"name": name, "displayName": shown.get(name, {}).get("displayName", preset.label), "protocol": preset.protocol,
+             "baseUrl": preset.base_url, **({"ambientAuth": True} if shown.get(name, {}).get("ambientAuth") else {})}
+            for name, preset in PRESETS.items()]
 
 
 @router.get("/connections", response_model=list[ConnectionOut])
@@ -102,6 +108,13 @@ def save_connection(db: Session, body: ConnectionInput, connection: Connection |
         raise HTTPException(
             422, "Enter an API key; use a placeholder for local models that do not require one."
         )
+    try:
+        # Saved short values stay valid, so an administrator can edit other fields of an earlier connection.
+        check_new_secret(body.api_key or "")
+        for value in (body.extra_headers or {}).values():
+            check_new_secret(value, "Extra header values")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
     url = safe_endpoint(body.base_url) if body.kind == "api" and body.protocol != "anthropic-bedrock" else ""
     if connection is None:
         connection = Connection(kind=body.kind, owner_id=owner_id if body.kind != "api" else None)

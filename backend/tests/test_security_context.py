@@ -9,6 +9,8 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
+from mortis_engine.security_scans import context as native
+
 from code_mortis.core.errors import ReviewStopped
 from code_mortis.security_scans import context
 
@@ -113,7 +115,7 @@ class SourceNavigationTests(TestCase):
     def test_scan_and_hint_limits_are_explicit(self):
         item, reads = self.snapshot({"00_boundary.py": "def verify():\n    pass\n",
                                      **{f"{number:02}_route.py": "verify()" for number in range(1, 8)}})
-        with patch.multiple(context, MAX_FILES=4, MAX_HINT_PATHS=2):
+        with patch.multiple(native, MAX_FILES=4, MAX_HINT_PATHS=2):
             result = self.navigate(item, {"00_boundary.py": item.source("00_boundary.py")})
         self.assertEqual(result["searched_files"], 4)
         self.assertEqual(result["omissions"]["scan_limit"], 4)
@@ -125,7 +127,7 @@ class SourceNavigationTests(TestCase):
         item, reads = self.snapshot({"00_boundary.py": "def guard():\n    pass\n",
                                      "01_large.py": "guard()\n" + "#" * 200,
                                      "02_route.py": "guard()\n"})
-        with patch.multiple(context, MAX_FILE_BYTES=100, MAX_BYTES=24):
+        with patch.multiple(native, MAX_FILE_BYTES=100, MAX_BYTES=24):
             result = self.navigate(item, {"00_boundary.py": item.source("00_boundary.py")})
         self.assertNotIn("01_large.py", reads)
         self.assertNotIn("02_route.py", reads)
@@ -180,7 +182,7 @@ class SourceNavigationTests(TestCase):
     def test_hint_payload_has_a_separate_byte_limit(self):
         item, _ = self.snapshot({"boundary.py": "def guard():\n    pass\n",
                                  "route.py": "guard()", "worker.py": "guard()"})
-        with patch.object(context, "MAX_HINT_BYTES", 150):
+        with patch.object(native, "MAX_HINT_BYTES", 150):
             result = self.navigate(item, {"boundary.py": item.source("boundary.py")})
         self.assertEqual(len(result["hints"]), 1)
         self.assertLessEqual(len(json.dumps(result["hints"]).encode()), 150)
@@ -207,7 +209,7 @@ class SourceNavigationTests(TestCase):
                  "guard.py": "def check(value):\n    return value\n", "client.ts": "verify(value)"}
         item, reads = self.snapshot(files)
         supplied = {path: text for path, text in files.items() if path.endswith(".py")}
-        with patch.object(context, "_tree", side_effect=AssertionError("Redundant source parsing")):
+        with patch.object(native, "_tree", side_effect=AssertionError("Redundant source parsing")):
             result = self.navigate(item, supplied)
         self.assertEqual(reads, [])
         self.assertFalse(hasattr(item, "_security_source_navigation"))

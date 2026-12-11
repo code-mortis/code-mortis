@@ -1,7 +1,7 @@
 {
   "schema_version": "code-mortis.engine-scope/v1",
   "source_baseline": "0cfebd5",
-  "policy_version": 4,
+  "policy_version": 5,
   "note": "Deterministic policy/admission fixtures, not independently adjudicated model-quality cases. Policy eligibility alone does not prove OCR selected a file.",
   "graph_defaults": {"max_files": 1000, "max_file_bytes": 1048576, "max_source_bytes": 8388608},
   "graph_maxima": {"max_files": 5000, "max_file_bytes": 4194304, "max_source_bytes": 33554432},
@@ -46,7 +46,12 @@
     {"id": "review-folder-under-dot-dir", "path": ".github/actions/code-review/action.yml", "eligible": true},
     {"id": "key-part-in-source-name", "path": "src/api.key.ts", "eligible": true},
     {"id": "key-part-in-data-name", "path": "certs/server.pem.json", "eligible": false},
-    {"id": "key-template", "path": "certs/cert.pem.in", "eligible": false}
+    {"id": "key-template", "path": "certs/cert.pem.in", "eligible": false},
+    {"id": "npm-credentials", "path": "packages/app/.npmrc", "eligible": false},
+    {"id": "ssh-key-copy", "path": "keys/id_rsa_backup", "eligible": false},
+    {"id": "named-env-file", "path": "deploy/prod.env", "eligible": false},
+    {"id": "env-directory-source", "path": "deploy/prod.env/settings.py", "eligible": false},
+    {"id": "secret-name-in-source", "path": "src/netrc.py", "eligible": true}
   ],
   "graph_cases": [
     {

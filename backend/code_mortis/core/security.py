@@ -2,13 +2,14 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import os
 import re
 import socket
-from collections.abc import Iterable
-from heapq import merge
 from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
+from mortis_engine.security import clean_text as clean_text
+from mortis_engine.security import digest as digest
 
 from code_mortis.core.config import settings
 
@@ -19,10 +20,6 @@ def seal(value: str) -> str:
 
 def unseal(value: str) -> str:
     return Fernet(settings().encryption_key.encode()).decrypt(value.encode()).decode() if value else ""
-
-
-def digest(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()
 
 
 def valid_signature(body: bytes, signature: str, secret: str) -> bool:
@@ -61,49 +58,13 @@ def safe_endpoint(url: str) -> str:
     return url.rstrip("/")
 
 
-_BEARER_TOKEN = re.compile(r"(?i)bearer\s+([\w.~+/=\-]+)")
-_PREFIXED_TOKEN = re.compile(
-    r"cm_pat_[A-Za-z0-9_-]{43}|\b(?:gh[pour]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]+)\b"
-)
-_INSTALLATION_TOKEN = re.compile(r"(?:\b|(?<=\\[nrt]))ghs_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){0,2}")
-
-
-def _literal_spans(text, lines, separator):
-    literal = separator.join(lines)
-    start = text.find(literal)
-    while start >= 0:
-        end = start + len(literal)
-        for line in lines:
-            if line:
-                yield start, start + len(line)
-            start += len(line) + len(separator)
-        start = text.find(literal, end)
-
-
-def clean_text(value: str, secrets: Iterable[str] = (), *, preserve_lines: bool = False) -> str:
-    # Match the original text so a shorter credential cannot split an installation token
-    # and masking a token cannot split a longer stored credential.
-    spans = [
-        (match.span(1) for match in _BEARER_TOKEN.finditer(value)),
-        (match.span() for match in _PREFIXED_TOKEN.finditer(value)),
-        (match.span() for match in _INSTALLATION_TOKEN.finditer(value)),
-    ]
-    for secret in set(filter(None, secrets)):
-        lines = secret.split("\n") if preserve_lines else [secret]
-        spans.append(_literal_spans(value, lines, "\n"))
-        if preserve_lines:
-            escaped = [json.dumps(line)[1:-1] for line in lines]
-            if escaped != lines or len(lines) > 1:
-                spans.append(_literal_spans(value, escaped, r"\n"))
-
-    parts = []
-    end = 0
-    for start, stop in merge(*spans):
-        if start >= end:
-            parts.extend((value[end:start], "[redacted]"))
-        end = max(end, stop)
-    parts.append(value[end:])
-    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", "".join(parts))
+def share_endpoint_policy():
+    """The Engine reads the endpoint policy from the environment. The App also accepts .env settings."""
+    config = settings()
+    if config.allow_private_endpoints:
+        os.environ.setdefault("CM_ALLOW_PRIVATE_ENDPOINTS", "true")
+    if config.trusted_endpoint_hosts:
+        os.environ.setdefault("CM_TRUSTED_ENDPOINT_HOSTS", config.trusted_endpoint_hosts)
 
 
 def safe_repo_name(value: str) -> str:

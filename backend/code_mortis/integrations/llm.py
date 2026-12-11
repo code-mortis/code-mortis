@@ -2,22 +2,19 @@
 
 import asyncio
 import json
-import os
 import random
 import time
 from collections.abc import Callable
 from contextlib import suppress
 from urllib.parse import quote, urlsplit
 
-import httpx
 from mortis_engine import gateway as engine_gateway
 from mortis_engine import llm_http as engine_http
 from mortis_engine.schemas import Request as EngineRequest
 
 from code_mortis.core import analysis, inference_admission
-from code_mortis.core.config import settings
 from code_mortis.core.db import now, transaction
-from code_mortis.core.security import safe_endpoint
+from code_mortis.core.security import safe_endpoint, share_endpoint_policy
 from code_mortis.integrations import llm_http
 from code_mortis.integrations.llm_http import InferenceError
 from code_mortis.models import AnalysisBudget, AnalysisPlan, AnalysisTask
@@ -25,9 +22,9 @@ from code_mortis.schemas.inference import Message, Request, Response, Tool
 
 
 def http_client():
-    """One pool per run/event loop, shared across its concurrent tasks and tool rounds."""
-    return httpx.AsyncClient(trust_env=False, follow_redirects=False,
-                             limits=httpx.Limits(max_connections=8, max_keepalive_connections=8))
+    """One pool per run/event loop. The Engine client connects only to the address that passed the endpoint policy."""
+    share_endpoint_policy()
+    return engine_gateway.http_client()
 
 
 def input_fingerprint(request: Request):
@@ -64,8 +61,10 @@ def engine_connection(connection, *, preserve_cache_key_budget=False):
         cache_key = extra["prompt_cache_key"]
         if cache_key is None or isinstance(cache_key, str):
             value_bytes = len(json.dumps(cache_key, ensure_ascii=False).encode())
-            # Native planning sees a quoted 64-digit hash for Responses and no field for other protocols.
-            delta = 66 - value_bytes if protocol == "openai-responses" else -len(',"prompt_cache_key":') - value_bytes
+            # Native planning sees a quoted 64-digit hash for Responses and for Chat on api.openai.com, and no field otherwise.
+            managed = protocol == "openai-responses" or (
+                protocol == "openai" and urlsplit(connection.get("base_url", "")).hostname == "api.openai.com")
+            delta = 66 - value_bytes if managed else -len(',"prompt_cache_key":') - value_bytes
             options["prompt_token_ceiling"] = ceiling + delta
     return {**connection, "options": options}
 
@@ -115,15 +114,10 @@ async def send(connection, credentials, request, *, client, stopped=lambda: Fals
     if connection.get("execution_limits") == analysis.EXECUTION_LIMITS:
         try:
             started = time.monotonic()
-            # The package reads endpoint policy from the environment. The app also accepts .env settings.
-            config = settings()
-            if config.allow_private_endpoints:
-                os.environ.setdefault("CM_ALLOW_PRIVATE_ENDPOINTS", "true")
-            if config.trusted_endpoint_hosts:
-                os.environ.setdefault("CM_TRUSTED_ENDPOINT_HOSTS", config.trusted_endpoint_hosts)
+            share_endpoint_policy()
             if connection.get("base_url"):
                 try:
-                    await engine_http._bounded(asyncio.to_thread(safe_endpoint, connection["base_url"]), stopped, timeout)
+                    await engine_http.bounded(asyncio.to_thread(safe_endpoint, connection["base_url"]), stopped, timeout)
                 except ValueError as exc:
                     raise InferenceError("endpoint_policy", str(exc), consumption_unknown=False) from exc
                 except engine_http.InferenceError as exc:

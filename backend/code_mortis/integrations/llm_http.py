@@ -16,6 +16,8 @@ from urllib.parse import urlsplit
 import httpx
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError, ValidationError
+from mortis_engine.http_transport import EndpointPolicyError
+from mortis_engine.security import EndpointLookupError
 
 from code_mortis.core.security import clean_text, digest, safe_endpoint
 from code_mortis.schemas.inference import Request, Response, ToolCall, Usage
@@ -569,6 +571,12 @@ async def post_json(client: httpx.AsyncClient, url: str, headers, body: dict | b
                 return data, identity
             finally:
                 await response.aclose()
+        except EndpointLookupError as exc:
+            # The shared Engine client resolves and checks the endpoint inside send().
+            raise InferenceError("endpoint_dns", str(exc), retryable=exc.retryable, consumption_unknown=False) from exc
+        except EndpointPolicyError as exc:
+            raise InferenceError("endpoint_policy", "The selected inference endpoint failed address validation.",
+                                 consumption_unknown=False) from exc
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
             _log_transport_failure("connection", exc)
             raise InferenceError("connection", "Could not connect to the selected inference endpoint.",

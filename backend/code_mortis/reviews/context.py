@@ -3,10 +3,14 @@
 import copy
 from types import SimpleNamespace
 
+from mortis_engine.review.context import evidence_feedback as evidence_feedback
+from mortis_engine.review.context import source_id as source_id
+
 from code_mortis.core.errors import ReviewStopped
-from code_mortis.core.security import digest
 
 TASK_CONTRACT = "review-task/v2"
+# Saved verification and assessment tasks hash these exact words; the Engine text differs ("Mortis constructs").
+# shortcut: App-owned copy, replace with the Engine constant only together with a task contract version bump.
 SELECTION_INSTRUCTIONS = (
     " Select evidence using only source_id, start_line and end_line from citation_sources. "
     "Code Mortis constructs quotes, paths and revisions. Select finding_id only from supplied "
@@ -40,17 +44,6 @@ def sanitize(value, credentials, stopped=lambda: False, *, usage=None):
         if usage is not None:
             exc.usage = usage
         raise
-
-
-def source_id(revision, path):
-    return "source_" + digest(revision + "\0" + path)[:32]
-
-
-def quote_matches(source, start_line, end_line, quote):
-    # Selections retain original endings; legacy quoted responses use the rendered LF source view.
-    original = "".join(source.splitlines(keepends=True)[start_line - 1:end_line])
-    rendered = "\n".join(source.splitlines()[start_line - 1:end_line])
-    return quote in original or quote in rendered
 
 
 def selection_context(context, schema):
@@ -99,12 +92,6 @@ def selected_result(raw, supplied, history_ids):
                 {"kind": "history_selection", "allowed_values": [*history_ids, None]})
         result["finding_id"] = history_ids[result["finding_id"]]
     return result
-
-
-def evidence_feedback(paths, field):
-    return {"kind": "evidence", "field": field, "required_paths": sorted(paths),
-            "reason": "These complete files are already supplied, including empty files. "
-                      "Use their source blocks and request only absent paths."}
 
 
 def unavailable_evidence_feedback(paths, field):
