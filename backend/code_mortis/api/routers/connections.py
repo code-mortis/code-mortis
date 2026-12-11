@@ -3,6 +3,7 @@ from importlib.resources import files
 
 from fastapi import APIRouter, HTTPException
 from mortis_engine.providers import PRESETS
+from mortis_engine.security import check_new_secret
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -107,10 +108,13 @@ def save_connection(db: Session, body: ConnectionInput, connection: Connection |
         raise HTTPException(
             422, "Enter an API key; use a placeholder for local models that do not require one."
         )
-    # Redaction replaces every occurrence of these values, so a short one would corrupt paths and source.
-    # Saved short values stay valid, so an administrator can edit other fields of an earlier connection.
-    if any(value and len(value) < 8 for value in (body.api_key, *(body.extra_headers or {}).values())):
-        raise HTTPException(422, "API keys and extra header values must have at least 8 characters. Use a longer placeholder for local models.")
+    try:
+        # Saved short values stay valid, so an administrator can edit other fields of an earlier connection.
+        check_new_secret(body.api_key or "")
+        for value in (body.extra_headers or {}).values():
+            check_new_secret(value, "Extra header values")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
     url = safe_endpoint(body.base_url) if body.kind == "api" and body.protocol != "anthropic-bedrock" else ""
     if connection is None:
         connection = Connection(kind=body.kind, owner_id=owner_id if body.kind != "api" else None)

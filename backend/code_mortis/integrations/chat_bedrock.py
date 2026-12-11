@@ -30,7 +30,7 @@ def stream_request(request, profile):
             raise ValueError("Invalid Bedrock signing region")
         for key in ("Authorization", "X-Amz-Date", "X-Amz-Security-Token"):
             headers.pop(key, None)
-        session, lock = llm_bedrock._session(profile)
+        session, lock = llm_bedrock.aws_session(profile)
         with lock:
             credentials = session.get_credentials()
             if credentials is None:
@@ -59,7 +59,7 @@ async def assemble(response, on_text):
             event = frame.headers.get(":event-type")
             if frame.headers.get(":message-type") != "event":
                 raise ValueError("Bedrock interrupted the response")
-            data = llm_http._json(frame.payload)
+            data = llm_http.response_json(frame.payload)
             if not isinstance(data, dict):
                 raise ValueError("Invalid Bedrock event")
             if event == "messageStart" and not message_started and data.get("role") == "assistant":
@@ -107,7 +107,7 @@ class ConverseStreamClient:
         if (not response.is_success
                 or response.headers.get("content-type", "").partition(";")[0].strip().lower() != STREAM_TYPE):
             return response
-        identity = llm_http._request_id(response.headers.get("x-amzn-requestid"))
+        identity = llm_http.request_id(response.headers.get("x-amzn-requestid"))
         try:
             body = await assemble(response, self.on_text)
             return httpx.Response(response.status_code, json=body,

@@ -1,5 +1,4 @@
 [
-  "core/security.py:clean_text",
   "integrations/llm_http.py:__init__",
   "integrations/llm_http.py:_bounded",
   "integrations/llm_http.py:_drain",

@@ -128,7 +128,7 @@ async def send(connection, credentials, request, *, client, stopped=lambda: Fals
             share_endpoint_policy()
             if connection.get("base_url"):
                 try:
-                    await engine_http._bounded(asyncio.to_thread(safe_endpoint, connection["base_url"]), stopped, timeout)
+                    await engine_http.bounded(asyncio.to_thread(safe_endpoint, connection["base_url"]), stopped, timeout)
                 except ValueError as exc:
                     raise InferenceError("endpoint_policy", str(exc), consumption_unknown=False) from exc
                 except engine_http.InferenceError as exc:
