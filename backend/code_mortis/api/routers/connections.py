@@ -2,6 +2,7 @@ import json
 from importlib.resources import files
 
 from fastapi import APIRouter, HTTPException
+from mortis_engine.providers import PRESETS
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -28,7 +29,11 @@ router = APIRouter()
 
 @router.get("/providers")
 def providers(user: USER) -> list[dict]:
-    return json.loads(files("code_mortis.integrations").joinpath("providers.json").read_text())
+    # Mortis Engine owns the endpoints and protocols; this file holds only the names shown in the App.
+    shown = {row["name"]: row for row in json.loads(files("code_mortis.integrations").joinpath("providers.json").read_text())}
+    return [{"name": name, "displayName": shown.get(name, {}).get("displayName", preset.label), "protocol": preset.protocol,
+             "baseUrl": preset.base_url, **({"ambientAuth": True} if shown.get(name, {}).get("ambientAuth") else {})}
+            for name, preset in PRESETS.items()]
 
 
 @router.get("/connections", response_model=list[ConnectionOut])
