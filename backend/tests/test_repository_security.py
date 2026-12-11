@@ -4463,6 +4463,8 @@ def test_secret_resolution_requires_rotation_and_repository_wide_removal(monkeyp
     ("2026-12-11T12:00:00Z\tWARN\tUsing severities from other vendors for some vulnerabilities. Read the docs.", False),
     ("2026-12-11T12:00:00Z\tWARN\tCould not parse \"x WARN Using severities from other vendors for some vulnerabilities.\"", True),
     ("2026-12-11T12:00:00Z\tERROR\tAnalysis failed", True),
+    ("2026-12-11T12:00:00Z\tWARN\tUsing severities from other vendors for some vulnerabilities. Read the docs.\n"
+     "2026-12-11T12:00:00Z\tERROR\tAnalysis failed", True),
 ])
 def test_only_the_vendor_severity_notice_keeps_a_scan_complete(tmp_path, monkeypatch, errors, partial):
     cache = tmp_path / "cache"

@@ -64,7 +64,7 @@ def engine_connection(connection, *, preserve_cache_key_budget=False):
         cache_key = extra["prompt_cache_key"]
         if cache_key is None or isinstance(cache_key, str):
             value_bytes = len(json.dumps(cache_key, ensure_ascii=False).encode())
-            # Native planning sees a quoted 64-digit hash for Responses and OpenAI Chat, and no field otherwise.
+            # Native planning sees a quoted 64-digit hash for Responses and for Chat on api.openai.com, and no field otherwise.
             managed = protocol == "openai-responses" or (
                 protocol == "openai" and urlsplit(connection.get("base_url", "")).hostname == "api.openai.com")
             delta = 66 - value_bytes if managed else -len(',"prompt_cache_key":') - value_bytes

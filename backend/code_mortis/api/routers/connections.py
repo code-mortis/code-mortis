@@ -102,9 +102,10 @@ def save_connection(db: Session, body: ConnectionInput, connection: Connection |
         raise HTTPException(
             422, "Enter an API key; use a placeholder for local models that do not require one."
         )
-    # Redaction replaces every occurrence of the key, so a short key would corrupt paths and source.
-    if body.api_key and len(body.api_key) < 8:
-        raise HTTPException(422, "API keys must have at least 8 characters. Use a longer placeholder for local models.")
+    # Redaction replaces every occurrence of these values, so a short one would corrupt paths and source.
+    # Saved short values stay valid, so an administrator can edit other fields of an earlier connection.
+    if any(value and len(value.strip()) < 8 for value in (body.api_key, *(body.extra_headers or {}).values())):
+        raise HTTPException(422, "API keys and extra header values must have at least 8 characters. Use a longer placeholder for local models.")
     url = safe_endpoint(body.base_url) if body.kind == "api" and body.protocol != "anthropic-bedrock" else ""
     if connection is None:
         connection = Connection(kind=body.kind, owner_id=owner_id if body.kind != "api" else None)

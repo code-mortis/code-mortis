@@ -969,7 +969,7 @@ function ConnectionForm({
             ? "For a trusted local endpoint without authentication, enter a placeholder of at least 8 characters."
             : "Keys are encrypted and never returned to the browser."}
     >
-      {(id) => <Input id={id} type="password" autoComplete="new-password"
+      {(id) => <Input id={id} type="password" autoComplete="new-password" minLength={8}
         required={!connection?.has_key && protocol !== "anthropic-bedrock"}
         value={key} onChange={(event) => setKey(event.target.value)} />}
     </Field>
@@ -988,10 +988,10 @@ function ConnectionForm({
     <Field label="Extra headers JSON"
       hint={connection?.header_names?.length
         ? `Stored headers: ${connection.header_names!.join(", ")}. Leave blank to keep them; use {} to clear.`
-        : "Values are encrypted alongside the API key."}
+        : "Values are encrypted alongside the API key. Each value needs at least 8 characters."}
     >
       {(id) => <Textarea id={id} rows={3} className="font-mono text-xs" value={headers}
-        onChange={(event) => setHeaders(event.target.value)} placeholder={'{"X-Custom-Header": "value"}'} />}
+        onChange={(event) => setHeaders(event.target.value)} placeholder={'{"X-Custom-Header": "header-value"}'} />}
     </Field>
     <Field label="Provider options JSON" hint="Supports extra_body, prompt_caching, retry_codes, aws_region, aws_profile, and auth_header. timeout_sec applies to connection tests and older saved jobs.">
       {(id) => <Textarea id={id} rows={4} className="font-mono text-xs" value={options}

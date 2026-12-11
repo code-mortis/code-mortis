@@ -546,7 +546,7 @@ def test_active_run_without_a_current_policy_is_not_reused(seed, marker, policy)
 
 @pytest.mark.parametrize("sensitivity, policy", [("low_noise", None), ("balanced", reviews.REVIEW_SCOPE_POLICY),
                                                  ("broad", reviews.REVIEW_SCOPE_POLICY)])
-def test_low_noise_runs_leave_out_low_severity_issues(seed, sensitivity, policy):
+def test_low_noise_runs_keep_the_original_review_scope(seed, sensitivity, policy):
     with transaction() as db:
         repo, pr, actor = db.get(Repository, 22), db.get(PullRequest, "pr"), db.get(User, 7)
         repo.settings = {**repo.settings, "review_sensitivity": sensitivity}

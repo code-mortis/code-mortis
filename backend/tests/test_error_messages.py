@@ -3,6 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from code_mortis.api.routers import connections
 from code_mortis.integrations import github
 from code_mortis.main import app
 
@@ -45,13 +46,20 @@ def test_unexpected_api_error_has_a_safe_message_and_request_reference(seed, cli
     assert response.headers["cache-control"] == "no-store"
 
 
-def test_connection_rejects_a_short_key_and_invalid_prompt_caching(seed, client):
+def test_connection_rejects_short_secrets_and_invalid_prompt_caching(seed, client, monkeypatch):
+    monkeypatch.setattr(connections, "safe_endpoint", lambda url: url)
     body = {"name": "Local", "provider": "custom", "protocol": "anthropic", "model": "local",
-            "base_url": "https://example.com/v1"}
-    short = client.post("/api/v1/connections", json={**body, "api_key": "short"})
-    assert short.status_code == 422 and "at least 8 characters" in short.json()["detail"]
-    invalid = client.post("/api/v1/connections", json={**body, "api_key": "placeholder", "options": {"prompt_caching": "no"}})
+            "base_url": "https://example.com/v1", "api_key": "12345678"}
+    for secret, change in (("x7k9q2z", {"api_key": "x7k9q2z"}), ("x7k9q2z", {"api_key": "x7k9q2z "}),
+                           ("m4v8t1p", {"extra_headers": {"X-Mode": "m4v8t1p"}})):
+        short = client.post("/api/v1/connections", json={**body, **change})
+        assert short.status_code == 422 and "at least 8 characters" in short.json()["detail"]
+        assert secret not in short.text
+    invalid = client.post("/api/v1/connections", json={**body, "options": {"prompt_caching": "no"}})
     assert invalid.status_code == 422 and "prompt_caching must be true or false" in invalid.json()["detail"]
+    assert body["api_key"] not in invalid.text
+    saved = client.post("/api/v1/connections", json={**body, "extra_headers": {"X-Mode": "87654321"}})
+    assert saved.status_code == 201, saved.text
 
 
 def test_prompt_caching_option_reaches_the_engine_request():
@@ -65,4 +73,5 @@ def test_prompt_caching_option_reaches_the_engine_request():
         connection = llm.engine_connection(llm.workflow_connection(saved.model_dump()))
         request = Request(messages=[Message(role="user", content="Check")], instructions="trusted", max_output_tokens=64)
         body = llm.engine_http.encode_request("anthropic", connection, llm._engine_request(request))
-        assert isinstance(body["system"], list) is caching
+        cached = [{"type": "text", "text": "trusted", "cache_control": {"type": "ephemeral"}}]
+        assert body["system"] == (cached if caching else "trusted")

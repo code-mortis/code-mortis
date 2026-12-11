@@ -89,15 +89,20 @@ def test_new_repositories_copy_the_template_and_stay_disabled(remote, client):
     ({}, "candidates"),  # A template saved before the setting existed.
     ({"second_pass": "off"}, "off"),
 ])
-def test_new_repositories_run_the_second_pass_by_default(remote, client, review, expected):
+def test_new_repositories_run_the_second_pass_by_default(remote, review, expected):
     remote["repositories"].append({"id": 23, "full_name": "owner/new", "private": True})
     with transaction() as db:
         if review is not None:
             db.add(OrganizationSettings(account_id=7, review=review))
-    for _ in range(2):  # A later sync keeps the saved value.
-        jobs.sync_repositories(10)
+    jobs.sync_repositories(10)
     with transaction() as db:
-        assert db.get(Repository, 23).settings["second_pass"] == expected
+        repo = db.get(Repository, 23)
+        assert repo.settings["second_pass"] == expected
+        repo.settings = {**repo.settings, "second_pass": "all"}
+    jobs.sync_repositories(10)
+    with transaction() as db:
+        # A later sync keeps the saved value.
+        assert db.get(Repository, 23).settings["second_pass"] == "all"
         # An existing repository saved without a value keeps one pass.
         existing = db.get(Repository, 22)
         assert "second_pass" not in existing.settings
