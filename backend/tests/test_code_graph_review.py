@@ -2,6 +2,7 @@ import copy
 import json
 
 import pytest
+from mortis_engine.review import engine
 from sqlalchemy import select
 from test_code_graph_workflow import fixture_git, run
 from test_code_graph_workflow import graph as graph
@@ -19,7 +20,7 @@ from code_mortis.models import (
     Repository,
     User,
 )
-from code_mortis.reviews import engine, graph_context, planning, verification
+from code_mortis.reviews import graph_context, planning, verification
 from code_mortis.schemas.common import RepoSettings
 
 

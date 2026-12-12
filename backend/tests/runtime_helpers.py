@@ -16,6 +16,30 @@ def file_limit_result(paths, maximum):
     }, []
 
 
+REVIEW_CONNECTION = {"id": "test", "kind": "api", "protocol": "openai", "model": "fixture", "options": {}}
+REVIEW_OPTIONS = {"language": "Spanish", "effort": "medium", "review_sensitivity": "balanced", "exclusions": "", "concurrency": 1}
+REVIEW_CREDENTIALS = {"api_key": "fixture-key", "extra_headers": {}}
+
+
+def review_unit(path="app.py", *, key="u1", start=1, source="value = 1\n"):
+    """One unit of a Mortis Engine review plan, without a Git repository."""
+    from mortis_engine.review import planning
+
+    return planning.ReviewUnit(key, path, None, "M", "b" * 40, start,
+        max(start, start + len(source.splitlines()) - 1), source,
+        f"@@ -{start},1 +{start},1 @@\n-value = 0\n+{source.rstrip()}\n", "Check defects", "c" * 64)
+
+
+def review_plan(units=None):
+    from mortis_engine.review import planning
+
+    units = units or [review_unit()]
+    return planning.ReviewPlan("a" * 40, "b" * 40, "a" * 40, "d" * 64, "e" * 64,
+        {"layers": [{"rules": [], "include": [], "exclude": []}]},
+        [planning.SelectedFile(path, None, "M", "b" * 40, units=[u for u in units if u.path == path])
+         for path in sorted({u.path for u in units})], [], units, [units])
+
+
 def scan_repository(tmp_path, *commits):
     """A local Git repository for a security scan: each commit is {path: text or None}. Returns its root and the commit ids."""
     import subprocess

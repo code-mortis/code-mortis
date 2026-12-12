@@ -8,7 +8,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
-from mortis_engine.review import assessment_policy
+from mortis_engine.review import assessment_policy, engine
 from pydantic import ValidationError
 from sqlalchemy import select
 from test_pr_planning import plan, write
@@ -20,7 +20,7 @@ from code_mortis.core import process
 from code_mortis.core.db import now, transaction
 from code_mortis.core.errors import ReviewStopped
 from code_mortis.models import Job, PullRequest, Repository, ReviewRun
-from code_mortis.reviews import engine, planning
+from code_mortis.reviews import planning
 from code_mortis.reviews import service as reviews
 from code_mortis.schemas.common import RepoSettings
 

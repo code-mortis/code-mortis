@@ -98,7 +98,8 @@ def execute(connection, credentials, context, *, instructions, schema, validator
     dispatch_deadline = time.monotonic() + timeout if timeout is not None else None
     if prepared:
         request, accept = prepared
-        request = request.model_copy(update={"session_id": analysis.fingerprint([job_id, stage, task_key])})
+        # The Engine chose which requests share a provider session, for example the rounds of one analysis batch.
+        request = request.model_copy(update={"session_id": analysis.fingerprint([job_id, request.session_id])})
         # The Engine sanitized the request; its content identifies the task input.
         supplied = {"request": llm.input_fingerprint(request)}
     else:
@@ -133,7 +134,7 @@ def execute(connection, credentials, context, *, instructions, schema, validator
             elif job.kind == "generate_summary":
                 if stage != "summary" or run.progress.get("summary_retry") != job.id:
                     raise ReviewStopped("The summary retry was replaced")
-            elif job.kind != "review" or run.progress.get("execution") != claim or stage not in {"assessment", "verification", "summary"}:
+            elif job.kind != "review" or run.progress.get("execution") != claim or stage not in {"analysis", "assessment", "verification", "summary"}:
                 raise ReviewStopped("The review no longer owns this stage")
             if (not target_matches(run, pr.head_sha, pr.base_sha, pr.state) or pr.ignored
                     or not repo.enabled or (job.kind != "generate_summary" and run.status != "running")):
@@ -289,14 +290,24 @@ def execute(connection, credentials, context, *, instructions, schema, validator
     def state():
         with transaction() as db:
             task = db.get(AnalysisTask, task_id)
-            attempts = list(db.scalars(select(AnalysisAttempt).where(AnalysisAttempt.task_id == task_id)))
+            attempts = list(db.scalars(select(AnalysisAttempt).where(AnalysisAttempt.task_id == task_id)
+                                       .order_by(AnalysisAttempt.number)))
             amount = sum(row.usage_tokens for row in attempts) if all(row.usage_state == "known" for row in attempts) else None
             budget, unknown, running, *scoped = analysis.budget_state(db, plan_id, stage, scoped_stage=budget_stage)
-            return task.status, task.result, amount, budget, unknown, running, next(iter(scoped), None)
+            error = attempts[-1].error_code if attempts else None
+            return task.status, task.result, amount, budget, unknown, running, next(iter(scoped), None), error
 
     def validate(response):
         if prepared:
-            return accept(response)
+            try:
+                return accept(response)
+            except ReviewStopped:
+                raise
+            except ValueError as exc:
+                # The answer cannot be saved, for example credential material in a path. This request fails
+                # with its usage known; it is not a host failure. The message has no provider text.
+                raise llm.InferenceError("invalid_result", "The provider result could not be accepted.",
+                                         usage=response.usage, request_id=response.request_id) from exc
         try:
             result = validator(response.output, supplied)
             if not isinstance(result, dict):
@@ -316,25 +327,27 @@ def execute(connection, credentials, context, *, instructions, schema, validator
             try:
                 while True:
                     await asyncio.to_thread(check_local)
-                    status, result, amount, budget, unknown, running, stage_remaining = await asyncio.to_thread(state)
+                    status, result, amount, budget, unknown, running, stage_remaining, error = await asyncio.to_thread(state)
                     if status == "completed":
                         await asyncio.to_thread(fresh_authority)
                         return result, {"tokens": amount}
                     if status not in {"pending", "running"}:
-                        raise InferenceOutputError("The saved request failed or its consumption is uncertain", {"tokens": amount})
+                        raise InferenceOutputError("The saved request failed or its consumption is uncertain", {"tokens": amount},
+                                                   code=error or status)
                     required = llm.reservation(connection, request) + (
                         1 if workflow_budget and output_cap is not None else max(1, request.max_output_tokens)
                         if workflow_budget else request.max_output_tokens)
                     if status == "pending" and token_budget is not None and required > token_budget:
-                        raise budget_error("The request exceeds the remaining workflow allowance", {"tokens": 0})
+                        raise budget_error("The request exceeds the remaining workflow allowance", {"tokens": 0}, code="budget")
                     deadline = budget.deadline_at
                     if unknown or deadline and now() >= deadline:
-                        raise InferenceOutputError("The stage deadline or unknown consumption prevents inference", {"tokens": amount})
+                        raise InferenceOutputError("The stage deadline or unknown consumption prevents inference", {"tokens": amount},
+                                                   code="usage_unknown" if unknown else "deadline")
                     if (budget.token_limit is not None and budget.charged_tokens + required > budget.token_limit and not running):
-                        raise budget_error("The stage token budget cannot admit this request", {"tokens": amount})
+                        raise budget_error("The stage token budget cannot admit this request", {"tokens": amount}, code="budget")
                     if stage_remaining is not None and stage_remaining < required and not running:
                         raise InferenceStageBudgetError("The configured scan stage token budget cannot admit this request",
-                                                        {"tokens": amount})
+                                                        {"tokens": amount}, code="budget")
                     response = await llm.execute_task(task_id, job_id, job_attempt, request, credentials, client=client,
                         authorize=fresh_authority, authorize_admission=check_local, validate_result=validate, stopped=stopped,
                         timeout=max(0, dispatch_deadline - time.monotonic()) if dispatch_deadline is not None else None,
@@ -345,7 +358,8 @@ def execute(connection, credentials, context, *, instructions, schema, validator
                     if response is not None:
                         continue
                     if time.monotonic() >= until:
-                        raise InferenceOutputError("Timed out waiting for shared inference capacity", {"tokens": amount})
+                        raise InferenceOutputError("Timed out waiting for shared inference capacity", {"tokens": amount},
+                                                   code="capacity_timeout")
                     await asyncio.sleep(0.2)
             finally:
                 await asyncio.to_thread(inference_admission.cancel_task_waiter, task_id, job_id, job_attempt)
@@ -354,7 +368,7 @@ def execute(connection, credentials, context, *, instructions, schema, validator
         result, usage = asyncio.run(dispatch())
     except llm.InferenceError as exc:
         amount = state()[2]
-        raise InferenceOutputError(str(exc), {"tokens": amount}) from exc
+        raise InferenceOutputError(str(exc), {"tokens": amount}, code=exc.code) from exc
     except ReviewStopped as exc:
         exc.usage = {"tokens": state()[2]}
         raise

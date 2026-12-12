@@ -206,9 +206,9 @@ def test_recovered_analysis_completes_assessment_summary_and_publication(workflo
         assert run.report["summary"]["total_tokens"] == 36 and analytics.run_tokens(db, run) == 60
         assert len(run.report["manifest"]["coverage"]["completed"]) == 2
         assert run.publication == "published" and db.scalar(select(ReviewCandidate)).result["verdict"] == "confirmed"
-        tasks = list(db.scalars(select(AnalysisTask).where(AnalysisTask.stage == "analysis")))
-        assert len(tasks) == 3 and sum(task.status == "failed" for task in tasks) == 1
-        assert all(task.status == "completed" for task in tasks if ":unit:" in task.key)
+        # The truncated request failed; its narrowed request and the request of the other file completed.
+        tasks = list(db.scalars(select(AnalysisTask).where(AnalysisTask.key.startswith("workflow:analysis:"))))
+        assert sorted(task.status for task in tasks) == ["completed", "completed", "failed"]
 
 
 @pytest.mark.parametrize("parallel", [False, True])
@@ -232,14 +232,14 @@ def test_full_mortis_workflow_retains_history_reports_and_authorized_readers(wor
         assert db.scalar(select(func.count()).select_from(Occurrence)) == 1
         assert run.publication == "published" and len(state["reviews"]) == 1
         assert "Prompt to fix with AI" in json.dumps(run.publication_plan)
-        assert analytics.run_tokens(db, run) == 36
+        assert analytics.run_tokens(db, run) == 48  # Two analysis requests (one for each file), assessment and summary.
         plan = db.scalar(select(AnalysisPlan).where(AnalysisPlan.job_id == "mortis-job"))
         assert set(plan.snapshot["budgets"]) == {"analysis", "assessment", "verification", "summary"}
         assert plan.snapshot["settings"]["workflow_contract"] == "mortis-workflow/v1"
         tasks = list(db.scalars(select(AnalysisTask).where(AnalysisTask.plan_id == plan.id)))
         assert {task.stage for task in tasks} >= {"analysis", "assessment"}
         assert all(task.status == "completed" for task in tasks)
-        assert db.get(AnalysisBudget, (plan.id, "analysis")).charged_tokens == 12
+        assert db.get(AnalysisBudget, (plan.id, "analysis")).charged_tokens == 24
         assert db.get(AnalysisBudget, (plan.id, "assessment")).charged_tokens == 12
         assert all(attempt.usage_tokens == 12 for attempt in db.scalars(select(AnalysisAttempt)))
         finding_id = finding.id
@@ -249,7 +249,7 @@ def test_full_mortis_workflow_retains_history_reports_and_authorized_readers(wor
     assert detail.status_code == 200, detail.text
     data = detail.json()
     assert data["run"]["engine"] == "mortis" and data["run"]["report"]["engine"] == "mortis"
-    assert data["total_tokens"] == 36 and data["assessment"]["new_findings"] == 1
+    assert data["total_tokens"] == 48 and data["assessment"]["new_findings"] == 1
     assert data["occurrences"][0]["finding_id"] == finding_id
     saved = client.get("/api/v1/runs/mortis-run/findings")
     assert saved.status_code == 200, saved.text
@@ -287,7 +287,7 @@ def test_full_mortis_workflow_retains_history_reports_and_authorized_readers(wor
     client.cookies.clear()
     pat_response = client.get("/api/v1/runs/mortis-run", headers={"Authorization": "Bearer " + created.json()["token"]})
     assert pat_response.status_code == 200, pat_response.text
-    assert pat_response.json()["total_tokens"] == 36
+    assert pat_response.json()["total_tokens"] == 48
     assert len(state["requests"]) == before_reads, "Saved browser/MCP/PAT reads must not start inference"
 
     state["findings_enabled"] = False
@@ -298,7 +298,7 @@ def test_full_mortis_workflow_retains_history_reports_and_authorized_readers(wor
         assert db.scalar(select(func.count()).select_from(Finding)) == 1
         assert db.scalar(select(func.count()).select_from(Occurrence)) == 1
         assert not db.scalar(select(ReviewCandidate.id).where(ReviewCandidate.run_id == "absent-run"))
-        assert analytics.run_tokens(db, db.get(ReviewRun, "absent-run")) == 24
+        assert analytics.run_tokens(db, db.get(ReviewRun, "absent-run")) == 36
 
     state["findings_enabled"] = True
     finish_workflow(state, "repeat-run", clone_run(state, "repeat-run", parallel=parallel), parallel=parallel)

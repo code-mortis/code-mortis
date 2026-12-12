@@ -66,7 +66,8 @@ class DurableSession(Session):
             self.before(key, self.context)
         if self.tokens is None:
             # Unknown usage is never zero: no further request, not even a repair, runs on this session.
-            raise InferenceOutputError("Token usage is unknown; further inference is blocked.", {"tokens": None})
+            raise InferenceOutputError("Token usage is unknown; further inference is blocked.", {"tokens": None},
+                                       code="usage_unknown")
         timeout = max(1, timeout_at - time.monotonic()) if timeout_at != float("inf") else None
         try:
             value, usage = await asyncio.to_thread(

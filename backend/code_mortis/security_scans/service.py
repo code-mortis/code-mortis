@@ -18,6 +18,7 @@ from code_mortis.core import file_policy
 from code_mortis.core.analysis import (
     EXECUTION_LIMITS,
     ROLLING_BUDGET,
+    attempts_usage,
     engine_snapshot,
     fingerprint,
     job_live,
@@ -32,7 +33,6 @@ from code_mortis.core.security import clean_text, digest, safe_repo_name, unseal
 from code_mortis.core.shared_execution import RETIRED_MESSAGE, is_shared
 from code_mortis.integrations import github
 from code_mortis.models import (
-    AnalysisAttempt,
     AnalysisPlan,
     AnalysisTask,
     Connection,
@@ -399,13 +399,8 @@ def plan_usage(db, scan_id, *, pending=False, task=None):
 
     `pending` also counts a request in flight as unknown. `task` limits the answer to one durable task key.
     """
-    query = (select(AnalysisAttempt.usage_state, AnalysisAttempt.usage_tokens)
-             .join(AnalysisTask, AnalysisAttempt.task_id == AnalysisTask.id)
-             .join(AnalysisPlan, AnalysisTask.plan_id == AnalysisPlan.id).where(AnalysisPlan.scan_id == scan_id))
-    rows = db.execute(query.where(AnalysisTask.key == task) if task else query).all()
-    if any(state == "unknown" or pending and state == "reserved" for state, _ in rows):
-        return None
-    return sum(tokens for state, tokens in rows if state == "known")
+    return attempts_usage(db, AnalysisPlan.scan_id == scan_id, *([AnalysisTask.key == task] if task else []),
+                          pending=pending)
 
 
 def checkpoint(scan_id, key, state, *, claim=None, **values):

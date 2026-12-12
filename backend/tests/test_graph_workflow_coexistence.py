@@ -7,21 +7,23 @@ from threading import Barrier, Event
 
 import httpx
 import pytest
+from mortis_engine.review import engine as pr_engine
+from mortis_engine.review import execution
 from mortis_engine.review import file_policy as engine_file_policy
+from mortis_engine.schemas import Response
 from mortis_engine.security_scans import engine as native
 from mortis_engine.security_scans import inference
 from mortis_engine.security_scans.policy import SCAN_POLICY
+from mortis_engine.workflow import Session as EngineSession
 from test_code_graph_review import related as related
 from test_code_graph_workflow import graph as graph  # noqa: F401
 from test_code_graph_workflow import run as graph_run
-from test_pr_engine import Ledger, final, response
 
 from code_mortis.code_graph import client, service
 from code_mortis.core import process
 from code_mortis.core.db import transaction
 from code_mortis.integrations import llm
 from code_mortis.models import CodeGraphSnapshot, Connection, Repository, User
-from code_mortis.reviews import engine as pr_engine
 from code_mortis.reviews import graph_context, planning
 from code_mortis.schemas.common import RepoSettings
 from code_mortis.security_scans import engine as security_engine
@@ -31,7 +33,7 @@ def test_indexing_pr_and_security_overlap_without_crossing_context_policies(rela
     indexing, release_index = Event(), Event()
     inference_overlap = Barrier(2)
     parse = client.extract
-    pr_requests, security_requests, scanner_inventories, state = [], [], [], {}
+    pr_requests, security_requests, scanner_inventories = [], [], []
     options = RepoSettings(concurrency=1, exclusions="skip.py", token_budget=200000).model_dump()
     connection = {"id": "connection", "kind": "api", "model": "fixture", "protocol": "openai", "options": {}}
     credentials = {"api_key": "private-fixture-value"}
@@ -46,13 +48,17 @@ def test_indexing_pr_and_security_overlap_without_crossing_context_policies(rela
         assert release_index.wait(20), "The bounded coexistence probe did not release its parser"
         return parse(payload, stopped)
 
-    async def execute(*args, **kwargs):
-        supplied = json.loads(args[3].messages[0].content)
-        if not pr_requests:
-            assert indexing.is_set() and not release_index.is_set()
-            inference_overlap.wait(timeout=10)
-        pr_requests.append(supplied)
-        return await state["ledger"].execute(*args, **kwargs)
+    class PullSession(EngineSession):
+        """Answers each review request of the Engine loop with a complete result without findings."""
+
+        async def send(self, stage, key, request, *, accept, **kwargs):
+            supplied = json.loads(request.messages[0].content)
+            if not pr_requests:
+                assert indexing.is_set() and not release_index.is_set()
+                inference_overlap.wait(timeout=10)
+            pr_requests.append(supplied)
+            return accept(Response(output={"task_key": supplied["task_key"], "findings": [],
+                                           "completed_units": [unit["key"] for unit in supplied["assigned_units"]]}))
 
     def scanner(item, *args, **kwargs):
         scanner_inventories.append(set(item.inventory))
@@ -63,10 +69,10 @@ def test_indexing_pr_and_security_overlap_without_crossing_context_policies(rela
         selected, supporting = graph_context.prepare(graph_options, "a.py", related["head"], related["source"], {}, options,
             credentials, lambda: False, remaining=graph_context.MAX_RUN_BYTES, base_sha=related["first"], trusted_rules=plan.rules)
         assert selected["reason"] == "used" and supporting["snapshot_id"] == related["snapshot"]
-        batches = pr_engine.prepare_batches(plan, connection, options, credentials, graph_by_path={"a.py": supporting})
-        ledger = state["ledger"] = Ledger(batches, [response(final(batch)) for batch in batches])
-        result = pr_engine.review(related["source"], {}, plan, batches, job_id="coexistence-pr", job_attempt=1,
-            credentials=credentials, authorize=lambda: None, register_task=ledger.register, load_task=ledger.rows.get)
+        batches = pr_engine.prepare_batches(plan, connection, planning.engine_options(options), credentials,
+                                            graph_by_path={"a.py": supporting})
+        result = execution.execute(related["source"], {}, plan, batches, credentials,
+                                   session=PullSession(connection, credentials))
         return result, plan
 
     def security_work():
@@ -97,7 +103,6 @@ def test_indexing_pr_and_security_overlap_without_crossing_context_policies(rela
         return scanner_result, result
 
     monkeypatch.setattr(client, "extract", paused_parser)
-    monkeypatch.setattr(llm, "execute_task", execute)
     monkeypatch.setattr(llm, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(
         lambda request: pytest.fail("Unexpected provider HTTP request")), trust_env=False))
     monkeypatch.setattr(security_engine, "trivy", scanner)
