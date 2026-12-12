@@ -2,7 +2,12 @@
 
 ## Unreleased
 
-- The App bundles [Mortis Engine 0.1.19](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.19), which includes [0.1.18](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.18).
+- The App bundles [Mortis Engine 0.1.20](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.20), which includes [0.1.19](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.19) and [0.1.18](https://github.com/code-mortis/mortis-engine/releases/tag/v0.1.18).
+- Reviews, security scans, assessments, fix verification, summaries and model lists now run through Mortis Engine. The App keeps no copy of the Engine logic. Repair of an invalid model answer and the narrowed request after an output limit follow the Engine rules. The first request of each file is the same as before.
+- A review saved by the earlier review workflow that has no saved analysis cannot continue. The App cancels it with a message. Start a new review. The first automatic review of each pull request after the upgrade is a full review, not an incremental one.
+- Template files follow the Engine rule: a source template such as `config.py.in` is reviewed, a `Dockerfile.j2` is not.
+- A security scan no longer fails when one saved finding is invalid. The scan sets that finding aside, continues with the others and is partial. The problem names the finding, and its row stays as it is. A saved secret finding with invalid redaction metadata still fails the scan, before any source is read, and the error now names the finding.
+- A provider answer of HTTP 402 (no credit balance) is reported as a quota error. Before, it was a provider error with unknown token use, which could block a whole review.
 - Connections to Anthropic and Amazon Bedrock request prompt caching, so later tool rounds of a review read their earlier input from the cache at a lower price. When the model calls no tool, the input of that request can cost up to 25% more. If an endpoint or model rejects the cache fields, set `{"prompt_caching": false}` in **Provider options JSON**.
 - Security scans work again for Go repositories. Trivy's notice that a severity came from another vendor no longer makes a scan partial.
 - Reviews, chat, the graph and the AI part of scans exclude more credential files, such as `.npmrc`, `.netrc`, `id_rsa` and `*.env`. The file policy version changes from 4 to 5.
