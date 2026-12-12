@@ -445,6 +445,10 @@ def generate(run_id, repo_path, env, connection, credentials, claim, *, retry_jo
                     pipeline.update(current, "summary", "running", tokens=None)
         # Mortis Engine builds the context, asks, validates and repairs. The session runs each request as a durable task.
         session = DurableSession(connection, credentials, claim=claim, stopped=stopped, run_id=run_id, authorize=authorize)
+        if run.config.get("execution_limits") == EXECUTION_LIMITS:
+            # The Engine sizes the summary context from this ceiling (default 58888); runs with execution limits used 128000.
+            session.connection = {**session.connection, "options": {"prompt_token_ceiling": 128000,
+                                                                     **session.connection.get("options", {})}}
         outcome = asyncio.run(workflows.generate_summary(
             repo_path, env, {"base_sha": run.base_sha, "head_sha": run.head_sha,
                              "coverage": ((report or {}).get("manifest") or {}).get("coverage") or {}},

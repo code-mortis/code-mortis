@@ -96,7 +96,7 @@ class ReviewSession(DurableSession):
     async def send(self, stage, key, request, **options):
         try:
             return await super().send(stage, key, request, **options)
-        except (ReviewStopped, TimeoutError):
+        except (ReviewStopped, TimeoutError, InferenceError):
             raise
         except analysis.ImmutableTaskError:
             # The Engine fails the units of this batch as `saved_input_mismatch`.

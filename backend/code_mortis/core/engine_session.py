@@ -7,6 +7,8 @@ one durable task with its reservation, fencing and authorization (`workflow_infe
 import asyncio
 import time
 
+from mortis_engine.llm_http import InferenceError
+from mortis_engine.schemas import Usage
 from mortis_engine.security_scans import scanner
 from mortis_engine.workflow import Session
 
@@ -16,6 +18,8 @@ from code_mortis.core.errors import InferenceOutputError
 
 # Saved secret identities and redaction use the App key, not a key file in the worker's home.
 scanner.use_identity_key(settings().encryption_key.encode())
+# Provider failures with known usage that an Engine workflow recovers from with one more request.
+RECOVERABLE = {"malformed_response", "output_limit"}
 
 
 class DurableSession(Session):
@@ -62,6 +66,9 @@ class DurableSession(Session):
         return await super().ask(stage, key, context=context, **request)
 
     async def send(self, stage, key, request, *, client, timeout_at, token_budget, stopped, accept):
+        if time.monotonic() >= timeout_at:
+            # The check of `Session._attempt`, which this method replaces: no request after the deadline.
+            raise InferenceError("deadline", "The stage deadline has expired.", consumption_unknown=False)
         if self.before:
             self.before(key, self.context)
         if self.tokens is None:
@@ -77,6 +84,10 @@ class DurableSession(Session):
         except Exception as exc:
             self.interrupted = not hasattr(exc, "usage")
             self._charge(getattr(exc, "usage", None), key)
+            tokens = (getattr(exc, "usage", None) or {}).get("tokens")
+            if isinstance(exc, InferenceOutputError) and exc.code in RECOVERABLE and type(tokens) is int:
+                # The Engine repairs a malformed answer and narrows an output-limit request only on its own error.
+                raise InferenceError(exc.code, str(exc), usage=Usage(total_tokens=tokens), consumption_unknown=False) from exc
             raise
         self._charge(usage, key)
         return value

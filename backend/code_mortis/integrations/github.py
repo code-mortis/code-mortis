@@ -159,6 +159,11 @@ def request(method: str, path: str, token: str, *, retry_server_errors: bool = F
     if cache_key:
         with _get_cache_lock:
             _get_cache.pop(cache_key, None)
+    if response.status_code == 401:
+        # GitHub revoked the token, for example after a suspension: do not reuse a cached installation token.
+        with _installation_tokens_lock:
+            for key in [key for key, (value, _) in _installation_tokens.items() if value == token]:
+                del _installation_tokens[key]
     if response.status_code >= 300:
         retry = response.headers.get("retry-after", "0")
         retry_after = int(retry) if retry.isdigit() else 0

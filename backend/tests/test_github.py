@@ -395,7 +395,14 @@ def test_installation_token_is_reused_until_ten_minutes_before_expiry(monkeypatc
     assert github.installation_token_from_jwt(app_jwt, 10, checks=True) == "issued-3"
     clock[0] += 50 * 60 + 1  # Past the reuse limit: 10 minutes before the expiry.
     assert github.installation_token_from_jwt(app_jwt, 10) == "issued-4"
+    # GitHub revoked the reused token: the next call gets a new one.
+    rejected = Mock(return_value=httpx.Response(401))
+    monkeypatch.setattr(github.http_client(), "request", rejected)
+    with pytest.raises(github.GitHubError):
+        github.request("GET", "/repos/team/project", "issued-4")
+    monkeypatch.setattr(github.http_client(), "request", request)
+    assert github.installation_token_from_jwt(app_jwt, 10) == "issued-5"
     # A response without an expiry is not reused.
     request.side_effect = lambda *a, **k: httpx.Response(201, json={"token": f"plain-{request.call_count}"})
-    assert github.installation_token_from_jwt(app_jwt, 12) == "plain-5"
     assert github.installation_token_from_jwt(app_jwt, 12) == "plain-6"
+    assert github.installation_token_from_jwt(app_jwt, 12) == "plain-7"

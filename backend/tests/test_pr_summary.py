@@ -1150,3 +1150,16 @@ def test_summary_retry_rechecks_fresh_claim_before_final_result_save(
         assert job.status == "failed" and "execution claim" in job.error
         assert run.summary["status"] == "failed" and not run.summary.get("result")
         assert run.summary["tokens"] is None
+
+
+def test_summary_context_uses_the_ceiling_of_runs_with_execution_limits(seed, generation, monkeypatch):
+    identity = ready_run()
+    ceilings = []
+
+    def build(repo, env, run, stopped, **kwargs):
+        ceilings.append(run.config["connection"]["options"].get("prompt_token_ceiling"))
+        return copy.deepcopy(CONTEXT)
+
+    monkeypatch.setattr(engine_summary, "build_context", build)
+    generate(identity)
+    assert ceilings and set(ceilings) == {128000}  # The Engine default is 58888.
