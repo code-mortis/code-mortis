@@ -1363,7 +1363,7 @@ def test_context_tracks_renames_and_preserves_literal_case(tmp_path, monkeypatch
     context = engine_assessment.build_context(repo, {}, run, {**COMMENT, "path": "new.py", "source_sha": head}, previous, lambda: False)
     assert [item["id"] for item in context["history"]] == ["moved-block", "different-literal"]
     # The second finding is connected through the first finding's path, despite its distinct literal.
-    assert assessment.related_history(repo, {}, {}, head, {**COMMENT, "path": "new.py"},
+    assert engine_assessment.related_history(repo, {}, head, {**COMMENT, "path": "new.py"},
         {"findings": previous["findings"][1:], "prior_candidates": []}, lambda: False)[0] == []
     previous["prior_candidates"], previous["findings"] = previous["findings"], []
     monkeypatch.setattr(engine_verification, "filter_context", lambda repo, env, sources, options, stopped, **kwargs: set(sources) - {"another.py"})

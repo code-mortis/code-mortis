@@ -325,7 +325,8 @@ def test_assessment_waits_for_concurrent_verification_history(verification_scena
         return {**copy.deepcopy(FIXED), "verdict": verification_outcome}, {"tokens": 50}
 
     monkeypatch.setattr(mortis, "review", engine)
-    monkeypatch.setattr(assessment.git_source, "git", lambda *a, **k: "")
+    monkeypatch.setattr(git_source, "git", lambda *a, **k: "")
+    monkeypatch.setattr(engine_assessment.git_source, "git", lambda *a, **k: "")
     monkeypatch.setattr(engine_assessment, "build_context", context)
     route_requests(monkeypatch, infer)
     # Analysis finishes first; candidates must remain queued until the other worker stops writing history.

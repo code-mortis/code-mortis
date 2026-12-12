@@ -15,12 +15,11 @@ from mortis_engine.review import assessment as engine_assessment
 from mortis_engine.review import assessment_policy, source_lines, workflows
 from sqlalchemy import case, func, select
 
-from code_mortis.core import source as git_source
 from code_mortis.core.analysis import require_execution_engine, rolling_budget_enabled
 from code_mortis.core.db import now, transaction, uid
 from code_mortis.core.engine_session import DurableSession
 from code_mortis.core.errors import ReviewStopped, RunnerBlocked
-from code_mortis.core.review_results import fingerprint, report_tokens
+from code_mortis.core.review_results import report_tokens
 from code_mortis.core.security import clean_text, digest
 from code_mortis.core.shared_execution import require_shared
 from code_mortis.integrations import github
@@ -195,65 +194,6 @@ def history(db, run, *, lock=False):
     ]
     value = {"findings": findings, "prior_candidates": prior_candidates}
     return value, digest(json.dumps(value, sort_keys=True))
-
-
-def related_history(repo, env, fetch_env, head, snapshot, previous, stopped, renamed=None, *, connected_keys=None):
-    # shortcut: copy of the Engine `assessment.related_history`, kept for the parallel scheduler, which needs
-    # `connected_keys`. Delete it when the Engine function returns those keys.
-    if renamed is None:
-        renamed = {}
-
-    def keys(value, sha=None):
-        sha = sha or value.get("source_sha")
-        if stopped():
-            raise ReviewStopped("Review stopped while selecting related history.")
-        citations = value.get("evidence", [])
-        paths = {value["path"], *(citation["path"] for citation in citations)}
-        if sha and sha != head:
-            if sha not in renamed:
-                try:
-                    try:
-                        git_source.git(repo, env, "cat-file", "-e", f"{sha}^{{commit}}", stopped=stopped)
-                    except ValueError:
-                        git_source.git(repo, fetch_env, "fetch", "--no-tags", "origin", sha, stopped=stopped)
-                    rows = git_source.git(repo, env, "diff", "--find-renames", "--name-status", "-z",
-                                   sha, head, stopped=stopped).rstrip("\0").split("\0")
-                    mapping, index = {}, 0
-                    while index < len(rows) and rows[index]:
-                        status, old = rows[index:index + 2]
-                        index += 2
-                        if status.startswith(("R", "C")):
-                            target = rows[index]
-                            index += 1
-                            if status.startswith("R"):
-                                mapping[old] = target
-                    renamed[sha] = mapping
-                except ValueError:
-                    renamed[sha] = {}  # Stored paths and citation anchors remain usable without the commit.
-            paths.update(renamed[sha].get(path, path) for path in list(paths))
-        anchors = {value.get("existing_code", "").strip(),
-                   *(citation.get("quote", "").strip() for citation in citations)} - {""}
-        return {("path", path) for path in paths} | {("anchor", anchor) for anchor in anchors}
-
-    entries = []
-    for item in previous["findings"]:
-        evidence = (item.get("assessment") or {}).get("evidence", [])
-        entries.append(("finding", item, keys({**item["snapshot"], "evidence": evidence}, item["sha"])))
-    for item in previous["prior_candidates"]:
-        entries.append(("candidate", item, keys({**item["snapshot"],
-            "evidence": (item.get("result") or {}).get("evidence", [])})))
-    connected = keys(snapshot, snapshot.get("source_sha"))
-    while True:
-        expanded = connected.union(*(group for _, _, group in entries if connected & group))
-        if expanded == connected:
-            break
-        connected = expanded
-    if connected_keys is not None:
-        connected_keys.update(connected)
-    related = [item for kind, item, group in entries if kind == "finding" and connected & group]
-    related.sort(key=lambda item: item["fingerprint"] != fingerprint(snapshot))
-    prior_candidates = [item for kind, item, group in entries if kind == "candidate" and connected & group]
-    return related, prior_candidates
 
 
 def accept(db, run, row, result):
@@ -574,7 +514,7 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
                                 current_path = contexts[row.id].get("current_path")
                                 if current_path:
                                     keys[row.id].add(("path", current_path))
-                            related, related_prior = related_history(repo_path, env, fetch_env, run.head_sha, snapshot,
+                            related, related_prior = engine_assessment.related_history(repo_path, env, run.head_sha, snapshot,
                                 previous, stopped, renamed, connected_keys=keys[row.id])
                             keys[row.id].update(("finding", item["id"]) for item in related)
                             keys[row.id].update(("prior_candidate", item["id"]) for item in related_prior)

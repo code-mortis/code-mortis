@@ -8,8 +8,8 @@ from mortis_engine.review import assessment as engine_assessment
 from mortis_engine.review import source_lines
 from mortis_engine.review import verification as engine_verification
 
-from code_mortis.reviews import assessment, verification
 from code_mortis.reviews import context as review_context
+from code_mortis.reviews import verification
 
 
 @pytest.mark.parametrize("stage", ["assessment", "verification"])
@@ -53,14 +53,14 @@ def test_unavailable_history_commit_does_not_abort_unrelated_current_assessment(
     def git(*args, **kwargs):
         calls.append(args)
         raise ValueError("historical commit unavailable")
-    monkeypatch.setattr(assessment.git_source, "git", git)
+    monkeypatch.setattr(engine_assessment.git_source, "git", git)
     previous = {"findings": [{"id": "old", "snapshot": {"path": "unrelated.py", "existing_code": "old"},
                  "sha": "a" * 40, "fingerprint": "old"}], "prior_candidates": []}
     for _ in range(2):
-        assert assessment.related_history(Path("/tmp"), {}, {}, "b" * 40,
+        assert engine_assessment.related_history(Path("/tmp"), {}, "b" * 40,
             {"path": "current.py", "existing_code": "current", "content": "different defect"}, previous, lambda: False, renamed) == ([], [])
-    assert len(calls) == 2
-    assert assessment.related_history(Path("/tmp"), {}, {}, "b" * 40,
+    assert len(calls) == 1
+    assert engine_assessment.related_history(Path("/tmp"), {}, "b" * 40,
         {"path": "current.py", "existing_code": "old", "content": "same defect"}, previous, lambda: False, renamed)[0][0]["id"] == "old"
 
 
@@ -81,12 +81,12 @@ def test_historical_secret_matching_remains_in_worker_memory_and_keeps_usage():
 def test_rejected_candidate_history_follows_renames_and_connects_secondary_citations(monkeypatch):
     def git(*args, **kwargs):
         return "R100\0old.py\0new.py\0" if "--name-status" in args else ""
-    monkeypatch.setattr(assessment.git_source, "git", git)
+    monkeypatch.setattr(engine_assessment.git_source, "git", git)
     previous = {"findings": [], "prior_candidates": [{"id": "rejected", "snapshot": {
         "path": "old.py", "source_sha": "a" * 40, "existing_code": "previous"},
         "result": {"verdict": "rejected", "evidence": [{"path": "helper.py", "quote": "guard"}]}}]}
     for path in ("new.py", "helper.py"):
-        findings, prior = assessment.related_history(Path("/tmp"), {}, {}, "b" * 40,
+        findings, prior = engine_assessment.related_history(Path("/tmp"), {}, "b" * 40,
             {"path": path, "existing_code": "different", "content": "current defect"}, previous, lambda: False)
         assert findings == [] and [item["id"] for item in prior] == ["rejected"]
 

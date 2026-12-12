@@ -60,7 +60,6 @@ STAGES = ("snapshot", "trivy", "analysis", "assessment", "verification", "report
 RATING_POLICY = "highest-unresolved-severity/v1"
 ASSESSMENT_TARGETS = "direct-history/v1"
 EARLIER_FLOW_MESSAGE = "This security scan was saved by an earlier scan workflow and cannot continue. Start a new scan."
-NO_TARGETS_MESSAGE = "No supported security analysis targets were available."
 
 
 class ScanStopped(ReviewStopped):
@@ -956,23 +955,28 @@ def perform(scan_id, claim):
             except ScanStopped as exc:
                 cause = exc.__cause__
                 raise cause if isinstance(cause, (TransientAuthorizationError, RunnerBlocked)) else ValueError(str(exc)) from None
+            except engine_service.HistoryError as exc:
+                # No source was read. The message names the saved finding that needs correction.
+                old = known.get(exc.finding_id)
+                raise ValueError(f"{exc} Finding {exc.finding_id}: {old['title']} ({old['path']})." if old else str(exc)) from None
         if report["status"] == "failed":
             # Trivy did not complete: Mortis Engine withheld the AI analysis.
             raise ValueError(report["stages"]["trivy"].get("error") or report["problems"][0])
         # The App closes findings by its own rules: a coverage problem, which includes an assessment that did not
         # finish, blocks every closure; an unsettled candidate blocks its related findings. `finish` adds the
         # messages for verdicts, severity and missing targets, so the Engine versions are left out.
-        engine_only = ("Proposed security finding requires further verification: ", "Fix verification remains uncertain for ",
-                       "Unresolved findings have unknown severity", NO_TARGETS_MESSAGE)
-        problems.extend(problem for problem in report["problems"]
-                        if not (isinstance(problem, str) and problem.startswith(engine_only)))
+        # A finding that the Engine set aside (`invalid_history`) is a coverage problem: its row stays as it is.
+        engine_only = {engine_service.PROBLEM_ASSESSMENT_UNCERTAIN, engine_service.PROBLEM_VERIFICATION_UNCERTAIN,
+                       engine_service.PROBLEM_GRADE_UNKNOWN, engine_service.PROBLEM_NO_TARGETS}
+        codes = {row["code"] for row in report["problem_details"]}
+        problems.extend(row["message"] for row in report["problem_details"] if row["code"] not in engine_only)
         stage(scan_id, "verification", "partial" if any(row["verdict"] == "uncertain" for row in verdicts.values())
               else "completed", claim=claim, findings=len(verdicts))
         if stopped():
             raise ReviewStopped("Security scan cancelled.")
         fresh = branch_head(full_name, fresh_installation_token())
         finish(scan_id, {old["id"]: verdicts[old["id"]] for old in previous if old["id"] in verdicts}, problems, fresh,
-               NO_TARGETS_MESSAGE not in report["problems"], claim=claim, assessment_blockers=assessment_blockers)
+               engine_service.PROBLEM_NO_TARGETS not in codes, claim=claim, assessment_blockers=assessment_blockers)
     except TransientAuthorizationError:
         with transaction() as db:
             if row := settlement_row(db):

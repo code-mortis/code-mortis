@@ -383,3 +383,50 @@ def test_host_error_before_a_request_fails_its_unit_and_keeps_the_usage_known(ca
         assert scan.status == "partial" and statuses == ["completed", "failed"], scan.error
         assert "immutable" in scan.error and "Token usage is unknown" not in scan.error
         assert scan.progress["tokens"] == 12 * (len(case["wire"]) - 1)
+
+
+def saved_finding(case, kind, **evidence):
+    """An open finding of an earlier scan, saved with the given scanner evidence."""
+    with transaction() as db:
+        earlier = SecurityScan(id=uid(), repository_id=case["repo"].id, actor_id=case["user"].id, connection_id="connection",
+                               request_key=uid(), branch="main", head_sha=case["sha"], config={}, status="completed",
+                               progress={}, stages={})
+        db.add(earlier)
+        db.flush()
+        evidence = {"kind": kind, "fingerprint": digest(kind), "title": "Saved finding", "path": "bun.lock", "severity": "high",
+                    "source_sha": case["sha"], "source_hash": digest("old"), "sources": ["trivy"], **evidence}
+        finding = SecurityFinding(id=uid(), repository_id=case["repo"].id, fingerprint=evidence["fingerprint"], state="open",
+                                  kind=kind, severity="high", title="Saved finding", path="bun.lock", first_scan_id=earlier.id,
+                                  last_scan_id=earlier.id, evidence=evidence, version=1, issue={})
+        db.add(finding)
+        return finding.id
+
+
+def test_invalid_saved_finding_is_set_aside_and_the_scan_continues(case):
+    # The dependency evidence has no installed version: Mortis Engine cannot use the finding as history.
+    finding_id = saved_finding(case, "dependency", rule_id="CVE-2026-1", package="example", fixed_version="1.1.0")
+    identity = start(case)
+    perform(identity)
+    with transaction() as db:
+        scan = db.get(SecurityScan, identity)
+        assert scan.status == "partial"
+        assert f"Previous security finding {finding_id} was set aside" in scan.error
+        assert scan.error in scan.report["problems"][0]
+        # The finding is not closed, not verified and not observed; its row stays as it was.
+        finding = db.get(SecurityFinding, finding_id)
+        assert (finding.state, finding.version, finding.last_scan_id != identity) == ("open", 1, True)
+        assert not db.scalar(select(SecurityOccurrence.id).where(SecurityOccurrence.finding_id == finding_id))
+        # The scan continued: the analysis found and saved the code finding.
+        assert db.scalar(select(SecurityFinding.id).where(SecurityFinding.kind == "code", SecurityFinding.last_scan_id == identity))
+
+
+def test_saved_secret_with_invalid_redaction_metadata_fails_the_scan_and_names_the_finding(case):
+    finding_id = saved_finding(case, "secret", rule_id="fixture", identity="0" * 64, match_offset=0)  # No `match_bytes`.
+    identity = start(case)
+    perform(identity)
+    with transaction() as db:
+        scan = db.get(SecurityScan, identity)
+        assert (scan.status, scan.error) == ("failed", "Historical secret metadata is invalid; source cannot be safely "
+                                             f"redacted. Finding {finding_id}: Saved finding (bun.lock).")
+        assert db.get(SecurityFinding, finding_id).state == "open"
+    assert not case["wire"]
