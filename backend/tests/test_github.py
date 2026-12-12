@@ -10,8 +10,10 @@ from code_mortis.models import User
 @pytest.fixture(autouse=True)
 def clear_conditional_responses():
     github._get_cache.clear()
+    github._installation_tokens.clear()
     yield
     github._get_cache.clear()
+    github._installation_tokens.clear()
 
 
 def test_conditional_get_revalidates_and_does_not_share_mutated_results(monkeypatch):
@@ -371,3 +373,29 @@ def test_api_lifespan_closes_github_pool():
     with TestClient(app):
         pooled = github.http_client()
     assert pooled.is_closed
+
+
+def test_installation_token_is_reused_until_ten_minutes_before_expiry(monkeypatch):
+    from datetime import timedelta
+
+    import jwt as pyjwt
+
+    from code_mortis.core.db import now
+
+    app_jwt = pyjwt.encode({"iss": "123"}, "secret", algorithm="HS256")
+    expires = (now() + timedelta(hours=1)).isoformat()
+    request = Mock(side_effect=lambda *a, **k: httpx.Response(201, json={
+        "token": f"issued-{request.call_count}", "expires_at": expires, "permissions": {"checks": "write"}}))
+    monkeypatch.setattr(github.http_client(), "request", request)
+    clock = [1000.0]
+    monkeypatch.setattr(github.time, "monotonic", lambda: clock[0])
+    assert github.installation_token_from_jwt(app_jwt, 10) == github.installation_token_from_jwt(app_jwt, 10) == "issued-1"
+    # Another installation or another permission check gets its own token.
+    assert github.installation_token_from_jwt(app_jwt, 11) == "issued-2"
+    assert github.installation_token_from_jwt(app_jwt, 10, checks=True) == "issued-3"
+    clock[0] += 50 * 60 + 1  # Past the reuse limit: 10 minutes before the expiry.
+    assert github.installation_token_from_jwt(app_jwt, 10) == "issued-4"
+    # A response without an expiry is not reused.
+    request.side_effect = lambda *a, **k: httpx.Response(201, json={"token": f"plain-{request.call_count}"})
+    assert github.installation_token_from_jwt(app_jwt, 12) == "plain-5"
+    assert github.installation_token_from_jwt(app_jwt, 12) == "plain-6"
