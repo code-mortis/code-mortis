@@ -26,9 +26,3 @@ def excluded_source_paths(value, ai_policy=None, *, additional_only=False):
     collect(value)
     excluded = file_policy.additionally_excluded if additional_only else file_policy.excluded
     return sorted(path for path in paths if excluded(path, ai_policy))
-
-
-def reusable_source_context(checkpoint, ai_policy=None):
-    paths = checkpoint.get("context_paths")
-    return (not excluded_source_paths(checkpoint, ai_policy)
-            and (checkpoint.get("source_packing") is not True or isinstance(paths, list) and bool(paths)))

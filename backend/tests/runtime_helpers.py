@@ -16,21 +16,93 @@ def file_limit_result(paths, maximum):
     }, []
 
 
-def ask_security(*args, **kwargs):
-    """Exercise the security workflow with an explicit Mortis gateway callback."""
-    from code_mortis.core import workflow_inference
+def scan_repository(tmp_path, *commits):
+    """A local Git repository for a security scan: each commit is {path: text or None}. Returns its root and the commit ids."""
+    import subprocess
+
+    root = tmp_path / "scan-repository"
+    root.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com", *args],
+                              cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "--quiet")
+    shas = []
+    for files in commits:
+        for path, text in files.items():
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text) if text is not None else target.unlink()
+        git("add", "--all")
+        git("commit", "--quiet", "--allow-empty", "-m", "commit")
+        shas.append(git("rev-parse", "HEAD"))
+    return root, shas
+
+
+def use_scan_repository(monkeypatch, root, sha, trivy=None):
+    """Scan `root` at `sha` as the default-branch head. `trivy()` returns the scanner result; the default finds nothing."""
+    from contextlib import nullcontext
+
+    from code_mortis.integrations import github
     from code_mortis.security_scans import engine
 
-    def infer(context, *, schema, instructions, validator, budget, timeout, round):
-        if budget is not None and budget <= 0:
-            from code_mortis.core.errors import InferenceOutputError
+    remote = {"id": 22, "private": True, "default_branch": "main", "permissions": {"pull": True, "push": True}}
+    monkeypatch.setattr(github, "authorize_repo", lambda *args, **kwargs: remote)
+    monkeypatch.setattr(github, "request", lambda method, path, token, **kwargs: {"sha": sha} if "/commits/" in path else remote)
+    monkeypatch.setattr(engine, "fetched", lambda *args: nullcontext(root))
+    monkeypatch.setattr(engine, "trivy", lambda item, timeout, stopped: trivy(item) if trivy else {
+        "findings": [], "targets": {}, "problems": [], "metadata": {"database_fresh": True}})
 
-            raise InferenceOutputError("No allowance remains for new inference.", {"tokens": 0}, "skipped")
-        return workflow_inference.execute(args[1], args[2], context, schema=schema, instructions=instructions,
-            validator=validator, token_budget=budget, timeout=timeout, stopped=args[7],
-            claim="fixture:1", stage="security", task_key=f"fixture:{round}")
 
-    return engine.ask(*args, infer=kwargs.pop("infer", infer), **kwargs)
+def answer_scan(monkeypatch, answer, *, tokens=1):
+    """Answer each scan request of Mortis Engine with `answer(task, request)`; the durable tasks stay real.
+
+    `task` is "analysis", "assessment" or "verification". `answer` returns the model result, or an awaitable
+    of it. Returns the list of `(task, request)` that were sent.
+    """
+    import inspect
+    import json
+
+    from code_mortis.integrations import llm
+    from code_mortis.schemas.inference import Response, Usage
+
+    calls = []
+
+    async def send(connection, credentials, request, **kwargs):
+        properties = request.output_schema["properties"]
+        task = "analysis" if "findings" in properties else "assessment" if "finding_id" in properties else "verification"
+        calls.append((task, request))
+        result = answer(task, request)
+        if inspect.isawaitable(result):
+            result = await result
+        return Response(content=json.dumps(result), output=result, usage=Usage(total_tokens=tokens))
+
+    monkeypatch.setattr(llm, "send", send)
+    return calls
+
+
+def scan_metadata(request):
+    """The structured part of a scan request: assigned_path, proposal, finding, history, citation_sources."""
+    import json
+
+    return json.JSONDecoder().raw_decode(request.messages[0].content.split("\n\n", 1)[1])[0]
+
+
+def scan_citations(request, *selected):
+    """Evidence selections for `(revision, path)` pairs of the sources that a scan request supplies (line 1)."""
+    sources = scan_metadata(request)["citation_sources"]
+    return [{"source_id": next(key for key, value in sources.items() if (value["revision"], value["path"]) == pair),
+             "start_line": 1, "end_line": 1} for pair in selected]
+
+
+
+
+def scan_proposal(path, *, line=1, title=None, severity="high"):
+    """A valid analysis finding that cites one line of its assigned file."""
+    return {"title": title or "Finding in " + path, "category": "authorization", "severity": severity, "path": path,
+            "explanation": "Synthetic.", "trigger": "Input.", "impact": "Impact.", "remediation": "Fix.",
+            "verification": "Test.", "evidence": [{"source_id": "source_1", "start_line": line, "end_line": line}]}
 
 
 def perform_security(identity, claim):

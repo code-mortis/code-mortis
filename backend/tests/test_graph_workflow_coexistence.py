@@ -1,12 +1,16 @@
 """Bounded coexistence: real indexing/Git, mocked scanner and inference; no provider calls."""
 
+import asyncio
 import json
-import shutil
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event
 
 import httpx
 import pytest
+from mortis_engine.review import file_policy as engine_file_policy
+from mortis_engine.security_scans import engine as native
+from mortis_engine.security_scans import inference
+from mortis_engine.security_scans.policy import SCAN_POLICY
 from test_code_graph_review import related as related
 from test_code_graph_workflow import graph as graph  # noqa: F401
 from test_code_graph_workflow import run as graph_run
@@ -68,22 +72,28 @@ def test_indexing_pr_and_security_overlap_without_crossing_context_policies(rela
     def security_work():
         root = tmp_path / "security"
         root.mkdir()
-        item = security_engine.Snapshot(root, related["head"], process.child_environment(), lambda: False)
-        shutil.copytree(related["source"], item.git)
+        item = native.Snapshot(root, related["head"], process.child_environment(), lambda: False,
+                               git=related["source"], key=b"k" * 32)
+        item.policy = engine_file_policy.policy({})
         item.secret_values.append(credentials["api_key"])
         item.populate()
         scanner_result = security_engine.trivy(item, 20, lambda: False)
 
-        def infer(supplied, *, validator, **kwargs):
-            assert indexing.is_set() and not release_index.is_set()
-            security_requests.append(supplied)
-            inference_overlap.wait(timeout=10)
-            return validator({"findings": [], "required_paths": []}, supplied), {"tokens": 7}
+        class Session:
+            def __init__(self):
+                self.credentials = credentials
 
-        result = security_engine.ask(item, connection, credentials, "analysis", {
-            "assigned_path": "a.py", "task_contract": security_engine.TASK_CONTRACT,
-            "sources": {"current": {"a.py": item.source("a.py")}}, "diff": "",
-        }, 200000, 20, lambda: False, "coexistence-security", infer=infer)
+            async def ask(self, stage, key, *, context, validate, **kwargs):
+                assert indexing.is_set() and not release_index.is_set()
+                security_requests.append(context)
+                await asyncio.to_thread(inference_overlap.wait, timeout=10)
+                return validate({"findings": [], "required_paths": []})
+
+        result, _, complete = asyncio.run(inference.ask(item, Session(), "analysis", {
+            "assigned_path": "a.py", "head_sha": related["head"], "diff": "",
+            "sources": {"current": {"a.py": item.source("a.py")}},
+        }, "analysis:a.py", {"language": "English", "effort": "high", "_scan_policy": SCAN_POLICY}))
+        assert complete
         return scanner_result, result
 
     monkeypatch.setattr(client, "extract", paused_parser)
@@ -97,7 +107,7 @@ def test_indexing_pr_and_security_overlap_without_crossing_context_policies(rela
             assert indexing.wait(10), "Index extraction never started"
             pr_future, security_future = workers.submit(pr_work), workers.submit(security_work)
             (status, report, comments), plan = pr_future.result(timeout=15)
-            scanner_result, (security_result, usage) = security_future.result(timeout=15)
+            scanner_result, security_result = security_future.result(timeout=15)
             assert not index_future.done()
             with transaction() as db:
                 assert db.get(CodeGraphSnapshot, indexing_id).status == "running"
@@ -114,6 +124,6 @@ def test_indexing_pr_and_security_overlap_without_crossing_context_policies(rela
     assert graph_payload["commit_sha"] == related["head"] and graph_payload["sources"]
     assert all("skip.py" not in {unit["path"] for unit in payload["assigned_units"]} for payload in pr_requests)
     assert scanner_inventories and "skip.py" in scanner_inventories[0]
-    assert scanner_result["metadata"]["database_fresh"] and security_result["findings"] == [] and usage == {"tokens": 7}
+    assert scanner_result["metadata"]["database_fresh"] and security_result["findings"] == []
     assert security_requests and all("code_graph" not in payload for payload in security_requests)
     assert credentials["api_key"] not in json.dumps([pr_requests, security_requests])

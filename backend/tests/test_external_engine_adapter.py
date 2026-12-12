@@ -3,8 +3,6 @@
 import asyncio
 import json
 from itertools import product
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -18,7 +16,6 @@ from code_mortis.core.errors import ReviewStopped
 from code_mortis.core.security import digest
 from code_mortis.integrations import llm
 from code_mortis.reviews import engine, planning
-from code_mortis.security_scans import engine as security_engine
 
 
 class ExternalEngineAdapterTests(TestCase):
@@ -126,28 +123,3 @@ class ExternalEngineAdapterTests(TestCase):
         with self.assertRaises(ReviewStopped):
             engine.prepare_batches(plan(), CONNECTION, OPTIONS, CREDENTIALS, stopped=lambda: True)
 
-    def test_new_scanner_uses_one_remaining_workflow_deadline(self):
-        for timeout in (None, 900):
-            with self.subTest(timeout=timeout), TemporaryDirectory() as directory:
-                root = Path(directory)
-                config = SimpleNamespace(encryption_key="test-key", trivy_cache_dir=root / "cache",
-                                         trivy_binary="trivy", trivy_version="0.76.0")
-                clock, durations, cli_durations = [0], [], []
-
-                def command(args, directory, env, *, timeout, stopped, durations=durations, clock=clock,
-                            cli_durations=cli_durations):
-                    durations.append(timeout)
-                    clock[0] += 1
-                    if "--version" in args:
-                        return 0, "Version: 0.76.0", ""
-                    cli_durations.append(args[args.index("--timeout") + 1])
-                    return 0, json.dumps({"SchemaVersion": 2, "Results": []}), ""
-
-                with patch.object(security_engine, "settings", return_value=config), \
-                        patch.object(security_engine.time, "monotonic", side_effect=lambda clock=clock: clock[0]), \
-                        patch.object(security_engine.process, "command", side_effect=command):
-                    item = security_engine.Snapshot(root, "a" * 40, {}, lambda: False)
-                    security_engine.trivy(item, timeout, lambda: False, execution_limits=True)
-                self.assertEqual(durations, [None] * 4 if timeout is None else [900, 899, 898, 897])
-                self.assertEqual(cli_durations, ["9223372036854775807ns"] * 3 if timeout is None
-                                 else ["899000000000ns", "898000000000ns", "897000000000ns"])

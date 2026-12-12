@@ -74,7 +74,8 @@ def test_review_snapshot_is_credential_scoped_checks_head_and_cleans_up(tmp_path
 def test_review_and_graph_exclusions_do_not_change_scanner_inventory(tmp_path, monkeypatch):
     root = tmp_path / "security"
     root.mkdir()
-    item = security.Snapshot(root, "a" * 40, process.child_environment(), lambda: False)
+    item = security.native.Snapshot(root, "a" * 40, process.child_environment(), lambda: False,
+                                    git=root / "git", key=b"k" * 32)
     item.git.mkdir()
     source.git(item.git, item.env, "init", "--quiet")
     entries = {"package-lock.json": '{"lockfileVersion":3}\n', "credentials.py": 'API_KEY = "synthetic"\n',

@@ -73,11 +73,13 @@ def chat_finding_scope(config, task_key, context):
 def execute(connection, credentials, context, *, instructions, schema, validator, claim, stage, task_key,
             run_id=None, scan_id=None, repository_id=None, revisions=None, stopped=lambda: False,
             authorize=None, effort="medium", token_budget=None, timeout=None, budget_demand=None, scan_phase=None,
-            on_text: Callable[[str], None] | None = None, prepared=None):
+            on_text: Callable[[str], None] | None = None, prepared=None, reuse=None):
     """Run one structured request as a durable task and return its validated result and usage.
 
     `prepared` is `(request, accept)` from a Mortis Engine session: the Engine built the request and
     `accept(response)` validates it. The saved task result is then what `accept` returns.
+    `reuse` lists earlier scans of the same commit and settings: a completed task of one of them with
+    this exact request supplies the result, and no request is sent.
     """
     from code_mortis.reviews import context as review_context
     from code_mortis.reviews.service import authorize_connection, execution_identity, target_matches
@@ -274,8 +276,15 @@ def execute(connection, credentials, context, *, instructions, schema, validator
                         scope=[{"identity": analysis.fingerprint(task_key), "context": analysis.fingerprint(supplied),
                                 **(chat_finding_scope(config, task_key, supplied) if stage == "chat" else {}),
                                 **({"budget_stage": budget_stage} if budget_stage else {})}])
-        task = analysis.workflow_task(db, plan.id, job_attempt, spec)
-        plan_id, task_id = plan.id, task.id
+        earlier = reuse and db.scalar(select(AnalysisTask.result).join(AnalysisPlan, AnalysisTask.plan_id == AnalysisPlan.id).where(
+            AnalysisPlan.scan_id.in_(reuse), AnalysisTask.key == key, AnalysisTask.input_hash == spec.input_hash,
+            AnalysisTask.status == "completed").limit(1))
+        if not earlier:
+            task = analysis.workflow_task(db, plan.id, job_attempt, spec)
+            plan_id, task_id = plan.id, task.id
+    if earlier:
+        fresh_authority()  # The same check as for a saved result of this job.
+        return earlier, {"tokens": 0, "reused": True}
 
     def state():
         with transaction() as db:

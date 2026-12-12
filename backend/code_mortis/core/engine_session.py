@@ -44,10 +44,18 @@ class DurableSession(Session):
     async def __aexit__(self, *exc):
         return None
 
-    def _charge(self, usage):
+    def _charge(self, usage, key=None):
         amount = (usage or {}).get("tokens")
         known = type(amount) is int and amount >= 0 and self.tokens is not None
         self.tokens = self.tokens + amount if known else None
+
+    def allowance(self, token_budget):
+        """Tokens that the next request may use: the budget of its Engine stage, less the usage of this session."""
+        return None if token_budget is None else max(0, token_budget - (self.tokens or 0))
+
+    def task(self, stage, key):
+        """The owner and plan stage of one durable task, as `workflow_inference.execute` takes them."""
+        return {"stage": self.stages.get(stage, stage), **self.owner}
 
     async def ask(self, stage, key, *, context, **request):
         self.context = context  # The input of the requests that this call sends, also of a repair.
@@ -60,15 +68,14 @@ class DurableSession(Session):
             # Unknown usage is never zero: no further request, not even a repair, runs on this session.
             raise InferenceOutputError("Token usage is unknown; further inference is blocked.", {"tokens": None})
         timeout = max(1, timeout_at - time.monotonic()) if timeout_at != float("inf") else None
-        remaining = None if token_budget is None else max(0, token_budget - (self.tokens or 0))
         try:
             value, usage = await asyncio.to_thread(
                 workflow_inference.execute, self.durable_connection, self.credentials, None, instructions=None, schema=None,
-                validator=None, prepared=(request, accept), claim=self.claim, stage=self.stages.get(stage, stage),
-                task_key=key, stopped=self.stopped, token_budget=remaining, timeout=timeout, **self.owner)
+                validator=None, prepared=(request, accept), claim=self.claim, task_key=key, stopped=self.stopped,
+                token_budget=self.allowance(token_budget), timeout=timeout, **self.task(stage, key))
         except Exception as exc:
             self.interrupted = not hasattr(exc, "usage")
-            self._charge(getattr(exc, "usage", None))
+            self._charge(getattr(exc, "usage", None), key)
             raise
-        self._charge(usage)
+        self._charge(usage, key)
         return value

@@ -1,18 +1,11 @@
 """Offline Mortis security routing; scanner evidence remains independent of PR exclusions."""
 
-import asyncio
 import json
-from concurrent.futures import ThreadPoolExecutor
-from copy import deepcopy
-from threading import Barrier, Event
 
 import pytest
 
 from code_mortis.core.security import digest
 from code_mortis.security_scans import engine
-
-SHA = "a" * 40
-OLD = "b" * 40
 
 
 def selected_result(task, *, required=None):
@@ -28,149 +21,23 @@ def selected_result(task, *, required=None):
             "change_explanation": "", "original_issue_present": True})}
 
 
-@pytest.mark.parametrize("task", ["analysis", "assessment", "verification"])
-def test_mortis_callback_preserves_security_evidence_expansion_and_redaction(tmp_path, monkeypatch, task):
-    item = engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    secret = "synthetic-雪-credential"
-    item.secret_values.append(secret)
-    # Scanner inventory retains lockfiles; model supporting evidence uses permitted manifests.
-    item.inventory = {path: {"hash": digest("safe")} for path in ["app.py", "uv.lock", "pyproject.toml"]}
-    reads, calls = [], []
-    item.read = lambda path, revision=None: reads.append((path, revision)) or "resolved package"
-    context = {"assigned_path": "app.py", "sources": {"current": {"app.py": "unsafe " + secret}},
-               "diff": "changed", "history": [], "original_sha": OLD}
-    original = deepcopy(context)
-
-    def legacy(*args, **kwargs):
-        pytest.fail("Mortis called the legacy OCR transport")
-
-    def safe_infer(supplied, **kwargs):
-        calls.append((deepcopy(supplied), kwargs["round"], kwargs["budget"]))
-        assert secret not in json.dumps(supplied, ensure_ascii=False)
-        assert "uv.lock" not in supplied["available_paths"]
-        assert "pyproject.toml" in supplied["available_paths"]
-        raw = selected_result(task, required=["pyproject.toml"] if len(calls) == 1 else [])
-        if task == "analysis":
-            raw["findings"][0]["explanation"] = secret
-        else:
-            raw["explanation"] = secret
-        return kwargs["validator"](raw, supplied), {"tokens": 7}
-
-    result, usage = engine.ask(item, {"id": "shared", "kind": "api", "model": "selected"}, {}, task,
-        context, 100, 60, lambda: False, "task", infer=safe_infer)
-    assert usage == {"tokens": 14}
-    assert context == original
-    assert secret not in json.dumps(result, ensure_ascii=False)
-    assert [(round, budget) for _, round, budget in calls] == [(0, 100), (1, 93)]
-    assert reads == [("pyproject.toml", None)] + ([("pyproject.toml", OLD)] if task == "verification" else [])
-    assert calls[1][0]["sources"]["current"]["pyproject.toml"] == "resolved package"
-    evidence = result["findings"][0]["evidence"] if task == "analysis" else result["evidence"]
-    assert evidence[0]["quote"] == "unsafe [redacted]"
-
-
-def test_mortis_callback_rejects_citations_before_persistence(tmp_path):
-    item = engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {"app.py": {}}
-    checked = []
-
-    def infer(supplied, **kwargs):
-        raw = selected_result("analysis")
-        raw["findings"][0]["evidence"][0]["source_id"] = "not-authorized"
-        with pytest.raises(engine.verification.ResultValidationError):
-            kwargs["validator"](raw, supplied)
-        checked.append(True)
-        raise engine.verification.VerificationOutputError("Invalid citation", {"tokens": 7})
-
-    with pytest.raises(engine.verification.VerificationOutputError) as caught:
-        engine.ask(item, {"kind": "api"}, {}, "analysis", {"assigned_path": "app.py", "sources": {
-            "current": {"app.py": "unsafe"}}}, 100, 60, lambda: False, "task", infer=infer)
-    assert checked and caught.value.usage == {"tokens": 7}
-
-
-@pytest.mark.parametrize("path", ["uv.lock", ".env", "agents.md", "src/credentials.py"])
-def test_model_source_boundaries_deny_mandatory_exclusions_without_affecting_raw_scanner_reads(tmp_path, path):
-    item = engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {"app.py": {}, path: {}}
-    reads = []
-    item.read = lambda current, sha=None: reads.append(current) or "EXCLUDED_SOURCE"
-    with pytest.raises(ValueError):
-        item.source(path)
-    assert reads == []
-    assert item.read(path) == "EXCLUDED_SOURCE"
-    reads.clear()
-    with pytest.raises(engine.verification.VerificationOutputError, match="excluded") as caught:
-        engine.ask(item, {"kind": "api"}, {}, "analysis", {"assigned_path": "app.py", "sources": {
-            "current": {"app.py": "unsafe", path: "EXCLUDED_SOURCE"}}}, 100, 60, lambda: False, "test",
-            infer=lambda *args, **kwargs: pytest.fail("Excluded source reached inference"))
-    assert caught.value.usage == {"tokens": 0} and reads == []
-
-    def infer(supplied, **kwargs):
-        assert path not in supplied["available_paths"] and "EXCLUDED_SOURCE" not in json.dumps(supplied)
-        return kwargs["validator"]({"findings": [], "required_paths": [path]}, supplied), {"tokens": 7}
-
-    with pytest.raises(engine.verification.VerificationOutputError) as caught:
-        engine.ask(item, {"kind": "api"}, {}, "analysis", {"assigned_path": "app.py", "sources": {
-            "current": {"app.py": "unsafe"}}}, 100, 60, lambda: False, "test", infer=infer)
-    assert caught.value.feedback["kind"] == "evidence" and reads == []
-
-
-def test_pinned_navigation_cannot_restore_excluded_source(tmp_path):
-    item = engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {"app.py": {}}
-    with pytest.raises(engine.verification.VerificationOutputError, match="navigation includes excluded") as caught:
-        engine.ask(item, {"kind": "api"}, {}, "analysis", {"task_contract": engine.TASK_CONTRACT,
-            "assigned_path": "app.py", "sources": {"current": {"app.py": "unsafe"}}}, 100, 60, lambda: False, "test",
-            navigation={"hints": [{"path": "src/credentials.py"}]},
-            infer=lambda *args, **kwargs: pytest.fail("Excluded navigation reached inference"))
-    assert caught.value.usage == {"tokens": 0}
-
-
-@pytest.mark.parametrize("record,excluded", [
-    ({"context_paths": ["app.py", "uv.lock"]}, ["uv.lock"]),
-    ({"source_navigation": {"hints": [{"path": "app.py", "from_path": "src/credentials.py"}]}}, ["src/credentials.py"]),
-    ({"result": {"findings": [{"path": "app.py", "evidence": [{"path": "uv.lock"}]}]}}, ["uv.lock"]),
-    ({"sources": {"original": {".env": "hidden"}}}, [".env"]),
-    ({"available_paths": ["uv.lock"], "explanation": "The uv.lock source was unavailable.", "context_paths": ["app.py"]}, []),
-])
-def test_checkpoint_policy_uses_recorded_source_paths_without_interpreting_free_text(record, excluded):
-    assert engine.payload.excluded_source_paths(record) == excluded
-
-
-@pytest.mark.parametrize("record,reusable", [
-    ({"source_packing": True}, False),
-    ({"source_packing": True, "context_paths": []}, False),
-    ({"source_packing": True, "context_paths": ["app.py"]}, True),
-    ({"source_packing": False}, True),
-    ({}, True),
-    ({"context_paths": ["uv.lock"]}, False),
-])
-def test_packed_checkpoint_requires_recorded_permitted_source_provenance(record, reusable):
-    assert engine.payload.reusable_source_context(record) is reusable
-
-
 @pytest.fixture
 def scan_workflow(seed, github_stub, tmp_path, monkeypatch):
-    from contextlib import nullcontext
     from datetime import timedelta
+
+    from runtime_helpers import scan_repository, use_scan_repository
 
     from code_mortis.core.analysis import engine_snapshot
     from code_mortis.core.db import now, transaction, uid
-    from code_mortis.integrations import github, llm
+    from code_mortis.integrations import llm
     from code_mortis.models import Job
     from code_mortis.schemas.security import SecurityScanInput
     from code_mortis.security_scans import service
 
-    remote = {"id": 22, "private": True, "default_branch": "main", "permissions": {"pull": True, "push": True}}
-    monkeypatch.setattr(github, "authorize_repo", lambda *a, **kw: remote)
-    monkeypatch.setattr(github, "request", lambda method, path, token, **kw: {"sha": SHA} if "/commits/" in path else remote)
-    item = engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {"app.py": {"code": True, "hash": digest("unsafe provider-secret"), "lines": 1},
-                      "uv.lock": {"code": False, "hash": digest("resolved package"), "lines": 1}}
-    item.read = lambda path, sha=None: "unsafe provider-secret" if path == "app.py" else "resolved package"
-    item.renamed = lambda sha, path: path
-    monkeypatch.setattr(engine, "snapshot", lambda *a: nullcontext(item))
-    state = {"calls": [], "stale": False, "usage": 12, "after_response": None, "item": item, "send": llm.send}
-    monkeypatch.setattr(engine, "trivy", lambda *a, **kwargs: {"findings": [], "targets": {},
+    root, (old, head) = scan_repository(tmp_path, {"app.py": "unsafe\n", "uv.lock": "resolved package\n"},
+                                        {"app.py": "unsafe provider-secret\n"})
+    state = {"calls": [], "stale": False, "usage": 12, "after_response": None, "send": llm.send, "root": root, "old": old}
+    use_scan_repository(monkeypatch, root, head, lambda item: {"findings": [], "targets": {},
         "problems": ["Advisory database is stale"] if state["stale"] else [], "metadata": {"database_fresh": not state["stale"]}})
     with transaction() as db:
         scan = service.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
@@ -240,64 +107,6 @@ def test_security_workflow_uses_durable_gateway_and_keeps_scanner_freshness(scan
     assert all("provider-secret" not in message.content for request in scan_workflow["calls"] for message in request.messages)
 
 
-def test_finite_scan_analysis_refills_and_counts_validated_files(scan_workflow, monkeypatch):
-    from sqlalchemy import select
-
-    from code_mortis.core import analysis
-    from code_mortis.core.db import transaction
-    from code_mortis.integrations import llm
-    from code_mortis.models import AnalysisBudget, AnalysisPlan, AnalysisTask, SecurityScan
-    from code_mortis.schemas.inference import Response, Usage
-    from code_mortis.security_scans import service
-
-    item = scan_workflow["item"]
-    paths = ["fast.py", "slow1.py", "slow2.py", "slow3.py", "zz.py"]
-    item.inventory = {path: {"code": True, "hash": digest("value = 1"), "lines": 1} for path in paths}
-    item.read = lambda *args: "value = 1"
-    scan_id = scan_workflow["scan_id"]
-    with transaction() as db:
-        scan = db.get(SecurityScan, scan_id)
-        limits = {**scan.config["limits"], "concurrency": 4}
-        scan.config = {**scan.config, "limits": limits}
-
-    barrier, refilled, release = Barrier(4), Event(), Event()
-
-    async def send(connection, credentials, request, **kwargs):
-        context = json.loads(request.messages[0].content.split("\n\n", 2)[1])
-        path = context["assigned_path"]
-        if path == "zz.py":
-            refilled.set()
-        else:
-            await asyncio.to_thread(barrier.wait, 10)
-        if path != "fast.py":
-            assert await asyncio.to_thread(release.wait, 10)
-        result = {"findings": [], "required_paths": []}
-        return Response(content=json.dumps(result), output=result, usage=Usage(total_tokens=12))
-
-    monkeypatch.setattr(llm, "send", send)
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        worker = executor.submit(service.perform, scan_id, scan_workflow["claim"])
-        try:
-            assert refilled.wait(10), "The fifth file must start while three peers are still running."
-            with transaction() as db:
-                scan = db.get(SecurityScan, scan_id)
-                public = service.public_scan(scan)
-                assert public.stages["analysis"]["completed"] == 1
-                assert scan.progress["tasks"]["analysis:fast.py"]["status"] == "completed"
-                plan = db.scalar(select(AnalysisPlan))
-                assert plan.snapshot["versions"]["budget_schedule"] == analysis.ROLLING_BUDGET
-                assert db.get(AnalysisBudget, (plan.id, "security")).charged_tokens <= limits["token_budget"]
-                assert sum(row.status == "running" for row in db.scalars(select(AnalysisTask))) == 4
-        finally:
-            release.set()
-        worker.result(timeout=10)
-    with transaction() as db:
-        scan = db.get(SecurityScan, scan_id)
-        assert scan.status == "completed", scan.error
-        assert scan.stages["analysis"]["completed"] == 5
-        assert scan.progress["tokens"] == 60
-
-
 def test_security_unknown_gateway_usage_stops_later_stages(scan_workflow):
     from sqlalchemy import select
 
@@ -337,41 +146,36 @@ def test_security_permission_revocation_during_gateway_response_blocks_persisten
     assert len(scan_workflow["calls"]) == 1
 
 
-def test_security_semantic_fix_uses_original_and_current_source_before_resolution(scan_workflow, seed, monkeypatch):
+def test_security_semantic_fix_uses_original_and_current_source_before_resolution(seed, github_stub, tmp_path, monkeypatch):
+    from datetime import timedelta
+
+    from runtime_helpers import scan_repository, use_scan_repository
     from sqlalchemy import select
     from test_repository_security import saved_finding, saved_scan
 
-    from code_mortis.core.db import transaction
+    from code_mortis.core.db import now, transaction, uid
     from code_mortis.integrations import llm
-    from code_mortis.models import AnalysisAttempt, SecurityFinding, SecurityOccurrence, SecurityScan
+    from code_mortis.models import AnalysisAttempt, Job, SecurityFinding, SecurityOccurrence, SecurityScan
     from code_mortis.schemas.inference import Response, Usage
+    from code_mortis.schemas.security import SecurityScanInput
     from code_mortis.security_scans import service
 
+    root, (old, head) = scan_repository(tmp_path, {"app.py": "unsafe\n"}, {"app.py": "safe\n"})
+    use_scan_repository(monkeypatch, root, head)
     with transaction() as db:
-        earlier = saved_scan(db, seed, status="completed", sha=OLD)
-        finding_id = saved_finding(db, seed, earlier).id
-        dependency_id = saved_finding(db, seed, earlier, kind="dependency").id
-        scan = db.get(SecurityScan, scan_workflow["scan_id"])
-        scan.config = {**scan.config, "limits": {**scan.config["limits"], "concurrency": 8}}
-
-    item = scan_workflow["item"]
-    item.read = lambda path, sha=None: "unsafe" if sha == OLD else "safe"
-    item.diff = lambda original, **kwargs: "-unsafe\n+safe"
-    item.inventory["app.py"]["hash"] = digest("safe")
-    checking_dependency, model_admitted = Event(), Event()
-
-    def deterministic(*args, **kwargs):
-        checking_dependency.set()
-        assert model_admitted.wait(10)
-        return {"verdict": "fixed", "explanation": "The dependency check passed."}
+        earlier = saved_scan(db, seed, status="completed", sha=old)
+        finding_id = saved_finding(db, seed, earlier, source_sha=old).id
+        scan_id = service.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
+            connection_id="connection", request_key=uid(), concurrency=8, token_budget=200_000)).id
+        job = db.query(Job).filter(Job.kind == "security_scan").one()
+        job.status, job.attempts, job.lease_until = "running", 1, now() + timedelta(minutes=10)
+    calls = []
 
     async def send(connection, credentials, request, **kwargs):
-        scan_workflow["calls"].append(request)
+        calls.append(request)
         if "findings" in request.output_schema["properties"]:
             result = {"findings": [], "required_paths": []}
         else:
-            assert await asyncio.to_thread(checking_dependency.wait, 10)
-            model_admitted.set()
             result = {"verdict": "fixed", "original_issue_present": True, "explanation": "The original guard was missing.",
                 "change_explanation": "The current guard rejects a different owner.", "required_paths": [], "evidence": [
                     {"source_id": "source_1", "start_line": 1, "end_line": 1},
@@ -379,42 +183,20 @@ def test_security_semantic_fix_uses_original_and_current_source_before_resolutio
         return Response(content=json.dumps(result), output=result, usage=Usage(total_tokens=12))
 
     monkeypatch.setattr(llm, "send", send)
-    monkeypatch.setattr(service, "deterministic_fix", deterministic)
-    service.perform(scan_workflow["scan_id"], scan_workflow["claim"])
+    service.perform(scan_id, f"{job.id}:1")
     with transaction() as db:
-        scan = db.get(SecurityScan, scan_workflow["scan_id"])
+        scan = db.get(SecurityScan, scan_id)
         assert scan.status == "completed", scan.error
         assert scan.grade == "A" and scan.progress["tokens"] == 24
         assert db.get(SecurityFinding, finding_id).state == "resolved"
-        assert db.get(SecurityFinding, dependency_id).state == "resolved"
-        assert scan.stages["verification"]["completed"] == 2
+        assert scan.stages["verification"]["completed"] == 1
         attempts = list(db.scalars(select(AnalysisAttempt).order_by(AnalysisAttempt.started_at)))
         assert [attempt.reserved_tokens for attempt in attempts] == [200_000, 199_988]
         occurrence = db.scalar(select(SecurityOccurrence).where(
             SecurityOccurrence.scan_id == scan.id, SecurityOccurrence.finding_id == finding_id))
         assert occurrence.outcome == "fixed"
         assert {citation["revision"] for citation in occurrence.snapshot["verification"]["evidence"]} == {"original", "current"}
-    assert len(scan_workflow["calls"]) == 2
-
-
-def test_security_stop_keeps_known_consumption_from_earlier_evidence_rounds(tmp_path):
-    from code_mortis.core.errors import ReviewStopped
-
-    item = engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {"app.py": {}, "uv.lock": {}}
-    item.read = lambda *args: "resolved package"
-
-    def infer(supplied, **kwargs):
-        if kwargs["round"]:
-            error = ReviewStopped("Permission revoked")
-            error.usage = {"tokens": 11}
-            raise error
-        return kwargs["validator"](selected_result("assessment", required=["uv.lock"]), supplied), {"tokens": 7}
-
-    with pytest.raises(ReviewStopped) as caught:
-        engine.ask(item, {"kind": "api"}, {}, "assessment", {"history": [], "sources": {
-            "current": {"app.py": "unsafe"}}}, 100, 60, lambda: False, "task", infer=infer)
-    assert caught.value.usage == {"tokens": 18}
+    assert len(calls) == 2
 
 
 def test_completed_mortis_scan_is_readable_through_browser_pat_and_security_mcp(scan_workflow, client, monkeypatch):
