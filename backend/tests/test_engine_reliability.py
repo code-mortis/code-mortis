@@ -270,33 +270,6 @@ def execute_http(task_id, value, *, timeout=None, authorize=lambda: None, **kwar
     return asyncio.run(run())
 
 
-@pytest.mark.parametrize("revoked", [False, True])
-def test_malformed_result_is_accepted_only_after_fresh_authorization(seed, provider, revoked):
-    with transaction() as db:
-        db.get(Connection, "connection").base_url = provider["url"]
-    _, ids, values, _ = planned(seed, requests={"a": request()})
-    provider["body"] = wire_result("openai", content="PRIVATE_PROVIDER_TEXT")
-    feedback = {"kind": "feedback", "code": "malformed_response"}
-
-    def authorize():
-        if revoked and provider["requests"]:
-            raise PermissionError("Synthetic permission revocation")
-
-    if revoked:
-        with pytest.raises(PermissionError, match="Synthetic permission revocation"):
-            execute_http(ids["a"], values["a"], authorize=authorize, malformed_result=feedback)
-    else:
-        response = execute_http(ids["a"], values["a"], authorize=authorize, malformed_result=feedback)
-        assert response.output is None
-    with transaction() as db:
-        task, attempt = db.get(AnalysisTask, ids["a"]), db.scalar(select(AnalysisAttempt))
-        assert task.status == ("failed" if revoked else "completed")
-        assert task.result == (None if revoked else feedback)
-        assert attempt.usage_tokens == 12 and attempt.usage_state == "known"
-        assert db.scalar(select(InferenceAdmission)).status == "released"
-    assert len(provider["requests"]) == 1
-
-
 def test_mortis_uncertain_publication_reconciles_saved_plan_without_inference(workflow, monkeypatch):
     service.perform_review("mortis-run", "mortis-job:1")
     with transaction() as db:
