@@ -152,10 +152,10 @@ def test_split_complete_source_diff_and_stable_identity(repository):
     assert len(first.units) > 1
     assert "".join(unit.source for unit in first.units) == text
     original = source.git(repo, env, "diff", "--unified=3", base, head, "--", "main.py")
-    _metadata, original_rows = planning._patch_rows(original, 800)
+    _metadata, original_rows = planning.native._patch_rows(original, 800)
     assigned_rows = []
     for unit in first.units:
-        _metadata, rows = planning._patch_rows(unit.patch, 800)
+        _metadata, rows = planning.native._patch_rows(unit.patch, 800)
         assigned_rows.extend(row[3] for row in rows)
         assert len((unit.source + unit.patch + unit.rule).encode()) + 512 <= 4096
     assert assigned_rows == [row[3] for row in original_rows]

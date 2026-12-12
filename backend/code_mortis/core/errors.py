@@ -1,8 +1,10 @@
 """Execution signals shared by workflows and source readers."""
 
+from mortis_engine.review.errors import Cancelled
 
-class ReviewStopped(Exception):
-    pass
+
+class ReviewStopped(Cancelled):
+    """The App stopped the work. Mortis Engine workflows let it reach the caller unchanged."""
 
 
 def engine_stopped(stopped):
@@ -13,11 +15,12 @@ def engine_stopped(stopped):
 
 
 class InferenceOutputError(ValueError):
-    def __init__(self, message, usage, status="failed", *, feedback=None):
+    def __init__(self, message, usage, status="failed", *, feedback=None, code=None):
         super().__init__(message)
         self.usage = usage
         self.status = status
         self.feedback = feedback
+        self.code = code  # The provider or admission code, when the request itself failed.
 
 
 class InferenceBudgetError(InferenceOutputError):

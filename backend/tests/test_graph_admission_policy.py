@@ -163,7 +163,7 @@ def test_saved_file_limit_reaches_parser_and_bounded_source_navigation(graph):
 
 
 def test_summary_filters_legacy_selected_media_without_mutating_report(monkeypatch, tmp_path):
-    from code_mortis.reviews import summary
+    from mortis_engine.review import summary
 
     report = {"manifest": {"coverage": {"selected": [{"path": path} for path in ("README.md", "image.SVG", "custom.py")]}}}
     run = SimpleNamespace(report=report, config={"settings": {"language": "English", "exclusions": "custom.py"}, "connection": {}},

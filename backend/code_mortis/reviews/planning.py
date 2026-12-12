@@ -2,22 +2,36 @@
 
 import json
 import re
-from dataclasses import asdict, dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
-from typing import ClassVar
 
-from mortis_engine.review import assessment_policy, source_lines
+from mortis_engine.review import assessment_policy
 from mortis_engine.review import engine as native_engine
 from mortis_engine.review import planning as native
 
 from code_mortis.core import file_policy, source
-from code_mortis.core.errors import ReviewStopped
+from code_mortis.core.errors import engine_stopped
 
-LEGACY_VERSION = "mortis-pr-plan/v1"
-VERSION = "mortis-pr-plan/v2"
+# A run saves this marker. Mortis Engine plans and runs the analysis of a run that has it (v3).
+VERSION = "mortis-pr-plan/v3"
+EARLIER_FLOW_MESSAGE = "This review was saved by an earlier review workflow and cannot continue. Start a new review."
 TRUSTED_RULE_PATH = ".opencodereview/rule.json"
 MAX_TRUSTED_RULE_BYTES = 512 * 1024
+# Engine policies that the App planner and review loop cannot run yet. A new run saves them as off,
+# so an Engine upgrade cannot turn one on in a saved run. Remove an entry when the App adopts the policy.
+UNSUPPORTED_POLICIES = ("_affected_caller_policy", "_assessment_attribution", "_assessment_history_policy",
+                        "_assessment_task_key_policy", "_evidence_policy", "_source_line_policy",
+                        "_validation_recovery_policy")
+
+
+def engine_options(options, **extra):
+    """Saved run settings as Engine workflows read them.
+
+    The Engine turns some policies on when a run has no marker. An App run without the marker predates
+    the policy, so the policy stays off for it.
+    """
+    return {**dict.fromkeys((*UNSUPPORTED_POLICIES, "_test_target_policy")), **options,
+            "_trusted_rule_path": TRUSTED_RULE_PATH, **extra}
 DEFAULT_UNIT_BYTES = 49152
 # Engine 0.1.16 review-tests/v1: new runs pin this marker in their settings and review test files.
 # Runs without it keep the default test omissions below.
@@ -88,17 +102,6 @@ def rule_matches(path, pattern, *, check=None):
     return False
 
 
-def _entry(repo, env, sha, path, stopped):
-    source.repository_path(path)
-    output = source.git(repo, env, "--literal-pathspecs", "ls-tree", "-z", "-l", sha, "--", path, stopped=stopped)
-    if not output:
-        return None
-    match = re.fullmatch(r"(\d+) blob ([0-9a-f]{40})\s+(\d+)\t([^\0]+)\0\n?", output)
-    if not match or match[4] != path or match[1] not in {"100644", "100755"}:
-        raise ValueError("Source is not a regular text file at the pinned revision.")
-    return {"blob_sha": match[2], "size": int(match[3])}
-
-
 def _rule_layer(value, *, check=None):
     if value is None:
         value = {}
@@ -126,14 +129,12 @@ def _rule_layer(value, *, check=None):
 
 def load_rules(repo, env, base_sha, options, stopped):
     """Read inert rules only from the trusted base; never consult a worker's home."""
-    return load_legacy_rules(
-        base_sha, options,
-        lambda path: _entry(repo, env, base_sha, path, stopped),
-        lambda path, _entry: source.read_source(repo, env, base_sha, path, stopped, literal=True),
-    )
+    # A stop is not a missing rule: it must reach the caller, so it is raised as the App signal.
+    return native.load_rules(repo, env, base_sha, engine_options(options), lambda: engine_stopped(stopped))
 
 
 def load_legacy_rules(base_sha, options, entry_at, read_at, *, check=None):
+    """The rules of `native.load_rules`, read through the caller's accessors (the rule preview reads GitHub)."""
     warnings, layers, inputs = [], [], []
     custom = _rule_layer(options.get("rules"), check=check)
     path = TRUSTED_RULE_PATH
@@ -178,46 +179,14 @@ def load_legacy_rules(base_sha, options, entry_at, read_at, *, check=None):
     return {**result, "digest": fingerprint(result)}
 
 
-def allowed_path(path, options, rules, *, check=None):
-    if file_policy.excluded(path, file_policy.policy(options)):
-        return False
-    # The runtime custom layer always contains mandatory excludes and text includes,
-    # preserving its priority over project-local include/exclude configuration.
-    custom = rules["layers"][0]
-    if any(rule_matches(path, pattern, check=check) for pattern in custom["exclude"]):
-        return False
-    if any(rule_matches(path, pattern, check=check) for pattern in [*custom["include"], *file_policy.TEXT_CONTEXT]):
-        return True
-    suffix = PurePosixPath(path).suffix.lstrip(".").lower()
-    if suffix and suffix not in CODE_SUFFIXES:
-        return False
-    tests = reviews_tests(options)
-    directories = DEFAULT_DIRS - {"__tests__"} if tests else DEFAULT_DIRS
-    patterns = [pattern for pattern in DEFAULT_PATTERNS if not (tests and pattern in DEFAULT_TEST_PATTERNS)]
-    return not (any(part.lower() in directories for part in PurePosixPath(path).parts)
-                or any(rule_matches(path, pattern, check=check) for pattern in patterns))
-
-
-def reviews_tests(options):
-    policy = options.get("_test_target_policy")
-    if policy not in {None, TEST_TARGET_POLICY}:
-        raise ValueError("The saved test target policy is unsupported.")
-    return policy == TEST_TARGET_POLICY
+def allowed_path(path, options, rules):
+    """True when the Engine planner admits the path as a review target."""
+    return native.allowed_path(path, engine_options(options), rules)
 
 
 def allowed_context(repo, env, base_sha, head_sha, paths, options, stopped, *, rules=None):
-    rules = rules or load_rules(repo, env, base_sha, options, stopped)
-    allowed = {path for path in paths if allowed_path(path, options, rules)}
-    if not allowed:
-        return allowed
-    # Trusted rules come from the current base; PR rename scope comes from its merge base.
-    merge_base = source.git(repo, env, "merge-base", base_sha, head_sha, stopped=stopped).strip()
-    if not re.fullmatch(r"[a-f0-9]{40}", merge_base):
-        raise ValueError("Supporting context requires the exact PR merge base.")
-    for path, old_path, _status in _changes(repo, env, merge_base, head_sha, stopped):
-        if old_path and not all(allowed_path(value, options, rules) for value in (path, old_path)):
-            allowed.difference_update((path, old_path))
-    return allowed
+    return native.allowed_context(repo, env, base_sha, head_sha, paths, engine_options(options),
+                                  lambda: engine_stopped(stopped), rules=rules)
 
 
 def _legacy_match(path, rules, *, check):
@@ -264,173 +233,25 @@ def rule_for(path, rules, review_rules=(), *, prompt_version=native_engine.PROMP
     return resolve_rules(path, rules, review_rules, prompt_version=prompt_version)[0]
 
 
-@dataclass
-class ReviewUnit:
-    caller_only: ClassVar[bool] = False
-    affected_triggers: ClassVar[tuple] = ()
-
-    key: str
-    path: str
-    old_path: str | None
-    status: str
-    source_sha: str
-    start_line: int
-    end_line: int
-    source: str
-    patch: str
-    rule: str
-    input_hash: str
-
-    @property
-    def source_only(self):
-        return False
-
-
-@dataclass
-class ReviewPlan:
-    # Engine batching reads this attribute. The app persists its own PR scope.
-    affected_callers: ClassVar[None] = None
-
-    base_sha: str
-    head_sha: str
-    merge_base: str
-    policy_digest: str
-    rules_digest: str
-    rules: dict
-    selected: list[SelectedFile]
-    exclusions: list[dict]
-    units: list[ReviewUnit] = field(default_factory=list)
-    batches: list[list[ReviewUnit]] = field(default_factory=list)
-    limit_reason: str | None = None
-    comparison: dict = field(default_factory=dict)
-
-    def snapshot(self):
-        return asdict(self)
-
-
-def _changes(repo, env, merge_base, head_sha, stopped):
-    raw = source.git(repo, env, "diff", "--no-ext-diff", "--no-textconv", "--find-renames",
-                     "--name-status", "-z", merge_base, head_sha, stopped=stopped)
-    fields, changes, index = raw.rstrip("\0\n").split("\0"), [], 0
-    while index < len(fields) and fields[index]:
-        status = fields[index]
-        if not re.fullmatch(r"[AMDT]|[RC]\d{1,3}", status) or index + 1 >= len(fields):
-            raise ValueError("Invalid pinned Git change inventory.")
-        old, index = source.repository_path(fields[index + 1]), index + 2
-        path = old
-        if status.startswith(("R", "C")):
-            if index >= len(fields):
-                raise ValueError("Incomplete pinned rename inventory.")
-            path, index = source.repository_path(fields[index]), index + 1
-        changes.append((path, old if status.startswith(("R", "C")) else None, status))
-    if len({path for path, _, _ in changes}) != len(changes):
-        raise ValueError("Duplicate paths in pinned Git change inventory.")
-    return sorted(changes)
-
-
-def _binary_paths(repo, env, merge_base, head_sha, stopped):
-    output = source.git(repo, env, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat",
-                        "-z", merge_base, head_sha, stopped=stopped)
-    result = set()
-    for row in output.rstrip("\0\n").split("\0"):
-        if not row:
-            continue
-        values = row.split("\t", 2)
-        if len(values) != 3:
-            raise ValueError("Invalid pinned Git size inventory.")
-        path = source.repository_path(values[2])
-        if values[0] == "-" or values[1] == "-":
-            result.add(path)
-    return result
-
-
-_patch_rows = source_lines.use(None)(native._patch_rows)
-_range_patch = native._range_patch
-
-
-# Saved app plans hash source ranges using Python's historical line splitting.
-@source_lines.use(None)
-def split_units(path, old_path, status, sha, text, patch, rule, maximum):
-    units = native.split_units(path, old_path, status, sha, text, patch, rule, maximum)
-    return [ReviewUnit(**{key: value for key, value in vars(unit).items()
-                          if key not in {"source_only", "caller_only", "affected_triggers"}})
-            for unit in units]
+_changes = native._changes
 
 
 def plan_review(repo, env, base_sha, head_sha, merge_base, options, stopped, *,
-                max_unit_bytes=DEFAULT_UNIT_BYTES, max_batch_bytes=98304, max_source_bytes=20_000_000,
-                planner_version=VERSION, prompt_version=native_engine.PROMPT_VERSION):
-    if planner_version not in (LEGACY_VERSION, VERSION):
-        raise ValueError("The saved PR planner version is unsupported.")
-    for sha in (base_sha, head_sha, merge_base):
-        if not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{40}", sha):
-            raise ValueError("PR planning requires exact Git revisions.")
-    if any(type(limit) is not int or limit < 1024 for limit in (max_unit_bytes, max_batch_bytes, max_source_bytes)):
-        raise ValueError("PR context bounds must be whole bytes of at least 1 KiB.")
-    if max_batch_bytes < max_unit_bytes:
-        raise ValueError("A batch must admit a complete bounded unit.")
-    if source.git(repo, env, "merge-base", base_sha, head_sha, stopped=stopped).strip() != merge_base:
-        raise ValueError("PR planning cannot substitute a different merge base.")
-    rules = load_rules(repo, env, base_sha, options, stopped)
+                max_unit_bytes=DEFAULT_UNIT_BYTES, prompt_version=native_engine.PROMPT_VERSION, **bounds):
+    """Plan the review with Mortis Engine. The App supplies its rule store and keeps one file in each batch.
+
+    `bounds` are the byte limits of the Engine planner (`max_batch_bytes`, `max_source_bytes`).
+    """
+    def check():
+        return engine_stopped(stopped)
+
+    settings = engine_options(options)
+    rules = native.load_rules(repo, env, base_sha, settings, check)
     review_rules = options.get("review_rules", [])
-    literal_targets = {path for rule in review_rules if rule["active"] for path in rule.get("files", ())}
-    rules_digest = fingerprint({"legacy": rules["digest"], "review_rules": review_rules}) if review_rules else rules["digest"]
-    plan = ReviewPlan(base_sha, head_sha, merge_base, fingerprint({"file_policy": file_policy.policy(options), "rules": rules_digest}),
-                      rules_digest, rules, [], [])
-    binary = _binary_paths(repo, env, merge_base, head_sha, stopped)
-    for path, old_path, status in _changes(repo, env, merge_base, head_sha, stopped):
-        if not all(allowed_path(value, options, rules) for value in (path, old_path) if value):
-            plan.exclusions.append({"path": path, "old_path": old_path, "reason": "excluded"})
-        elif path in binary or old_path in binary:
-            plan.exclusions.append({"path": path, "old_path": old_path, "reason": "binary"})
-        elif status == "D":
-            plan.exclusions.append({"path": path, "reason": "deleted", "source_sha": merge_base})
-        else:
-            plan.selected.append(SelectedFile(path, old_path, status, head_sha))
-    maximum = options.get("max_files")
-    if maximum is not None and (type(maximum) is not int or maximum < 1):
-        raise ValueError("PR max_files must be positive or unlimited.")
-    if maximum is not None and len(plan.selected) > maximum:
-        plan.limit_reason = f"{len(plan.selected)} reviewable files exceeds the maximum of {maximum}."
-        return plan
-    used = 0
-    for selected in plan.selected:
-        if stopped():
-            raise ReviewStopped("The review was cancelled or superseded.")
-        try:
-            entry = _entry(repo, env, head_sha, selected.path, stopped)
-            if not entry:
-                raise ValueError("Required source is missing at the pinned head.")
-            selected.blob_sha = entry["blob_sha"]
-            if entry["size"] > max_source_bytes:
-                raise ValueError("Required source exceeds the PR source admission limit; splitting cannot bypass it.")
-            if used + entry["size"] > max_source_bytes:
-                raise ValueError("Required source exceeds the aggregate PR source admission limit.")
-            text = source.read_source(repo, env, head_sha, selected.path, stopped, literal=selected.path in literal_targets)
-            patch = source.git(repo, env, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--find-renames",
-                               "--unified=3", merge_base, head_sha, "--", *dict.fromkeys(filter(None, (selected.old_path, selected.path))), stopped=stopped)
-            size = len((text + patch).encode())
-            if used + size > max_source_bytes:
-                raise ValueError("Required source and diff exceed the aggregate PR source admission limit.")
-            units = split_units(selected.path, selected.old_path, selected.status, head_sha,
-                                text, patch, rule_for(selected.path, rules, review_rules, prompt_version=prompt_version), max_unit_bytes)
-            size = sum(len((unit.source + unit.patch).encode()) for unit in units)
-            if used + size > max_source_bytes:
-                raise ValueError("Required split context exceeds the aggregate PR source admission limit.")
-            used += size
-            selected.units = units
-            plan.units.extend(units)
-        except ValueError as exc:
-            selected.error = str(exc)
-    batch, size = [], 0
-    for unit in plan.units:
-        unit_size = len((unit.source + unit.patch + unit.rule).encode()) + 512
-        if batch and (size + unit_size > max_batch_bytes or
-                      planner_version == VERSION and batch[0].path != unit.path):
-            plan.batches.append(batch)
-            batch, size = [], 0
-        batch.append(unit)
-        size += unit_size
-    if batch:
-        plan.batches.append(batch)
-    return plan
+    if review_rules:
+        # The digest also covers the review rules of the run, so a rule change gives new unit and plan identities.
+        rules = {**rules, "digest": fingerprint({"legacy": rules["digest"], "review_rules": review_rules})}
+    return native.plan_review(
+        repo, env, base_sha, head_sha, merge_base, settings, check, max_unit_bytes=max_unit_bytes, rules=rules,
+        instructions_for=lambda path: rule_for(path, rules, review_rules, prompt_version=prompt_version),
+        batch_by_file=True, **bounds)

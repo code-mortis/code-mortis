@@ -4,7 +4,7 @@ import logging
 import os
 import time
 from collections import OrderedDict
-from datetime import timedelta
+from datetime import datetime, timedelta
 from hashlib import sha256
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from math import ceil
@@ -31,6 +31,9 @@ _get_cache: OrderedDict[tuple[bytes, str], tuple[str, bytes]] = OrderedDict()
 _get_cache_lock = Lock()
 _client: httpx.Client | None = None
 _client_lock = Lock()
+# Installation tokens by (App, installation, permission checks): token and monotonic reuse limit.
+_installation_tokens: dict[tuple, tuple[str, float]] = {}
+_installation_tokens_lock = Lock()
 
 
 def http_client():
@@ -52,9 +55,9 @@ def close_http_client(**kwargs):
 
 
 def _after_fork():
-    global _client, _client_lock, _get_cache_lock
+    global _client, _client_lock, _get_cache_lock, _installation_tokens_lock
     # Do not enter inherited transport locks; children establish their own connections.
-    _client, _client_lock, _get_cache_lock = None, Lock(), Lock()
+    _client, _client_lock, _get_cache_lock, _installation_tokens_lock = None, Lock(), Lock(), Lock()
 
 
 if hasattr(os, "register_at_fork"):
@@ -156,6 +159,11 @@ def request(method: str, path: str, token: str, *, retry_server_errors: bool = F
     if cache_key:
         with _get_cache_lock:
             _get_cache.pop(cache_key, None)
+    if response.status_code == 401:
+        # GitHub revoked the token, for example after a suspension: do not reuse a cached installation token.
+        with _installation_tokens_lock:
+            for key in [key for key, (value, _) in _installation_tokens.items() if value == token]:
+                del _installation_tokens[key]
     if response.status_code >= 300:
         retry = response.headers.get("retry-after", "0")
         retry_after = int(retry) if retry.isdigit() else 0
@@ -300,7 +308,20 @@ def installation_token(db: Session, installation_id: int, *, checks: bool = Fals
 
 
 def installation_token_from_jwt(token: str, installation_id: int, *, checks: bool = False, resolve: bool = False, issues: bool = False) -> str:
-    """Exchange a snapshotted App JWT without keeping a database transaction open."""
+    """Exchange a snapshotted App JWT without keeping a database transaction open.
+
+    A token is reused until 10 minutes before the expiry that GitHub reports. Authority checks run before and
+    after each AI request; a new token for each check exceeds the GitHub limit for write requests.
+    """
+    try:
+        app = jwt.decode(token, options={"verify_signature": False}).get("iss")
+    except jwt.PyJWTError:
+        app = None
+    key = (app, installation_id, checks, resolve, issues)
+    with _installation_tokens_lock:
+        cached = _installation_tokens.get(key)
+    if app is not None and cached and cached[1] > time.monotonic():
+        return cached[0]
     data = request("POST", f"/app/installations/{installation_id}/access_tokens", token, retry_server_errors=True)
     if issues and data.get("permissions", {}).get("issues") != "write":
         raise GitHubError(403, "Enable Issues: Read and write on the existing GitHub App and approve the installation permission update. Security scans and reports remain available.")
@@ -314,6 +335,13 @@ def installation_token_from_jwt(token: str, installation_id: int, *, checks: boo
         raise GitHubError(
             403, "Enable Checks: Read and write on the GitHub App and approve the installation permission update."
         )
+    try:
+        reuse = (datetime.fromisoformat(data["expires_at"].replace("Z", "+00:00")) - now()).total_seconds() - 600
+    except (KeyError, AttributeError, TypeError, ValueError):
+        reuse = 0  # Without a valid expiry the token is not reused.
+    if app is not None and reuse > 0:
+        with _installation_tokens_lock:
+            _installation_tokens[key] = (data["token"], time.monotonic() + reuse)
     return data["token"]
 
 

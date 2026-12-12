@@ -3,6 +3,9 @@
 import copy
 
 import pytest
+from mortis_engine.review import assessment as engine_assessment
+from mortis_engine.review import verification as engine_verification
+from runtime_helpers import route_engine_requests
 from sqlalchemy import select
 from test_assessment import pipeline as pipeline
 from test_assessment import verdict
@@ -12,7 +15,7 @@ from test_verification import scenario as scenario
 
 from code_mortis.core.db import transaction
 from code_mortis.models import Connection, ReviewCandidate, ReviewRun
-from code_mortis.reviews import assessment, graph_context, verification
+from code_mortis.reviews import graph_context
 from code_mortis.reviews import service as reviews
 
 
@@ -24,8 +27,9 @@ def suggestions(monkeypatch):
         return {'version': graph_context.VERSION, 'commit_sha': sha, 'reason': 'used',
                 'status': 'partial', 'snapshot_id': 'snapshot', 'reserved_bytes': 30,
                 'files': [{'path': 'related.py', 'blob_sha': 'b' * 40, 'size_bytes': 30}],
-                'source_bytes': 30, 'truncated': False}, {'sources': []}
+                'source_bytes': 30, 'truncated': False}, {'commit_sha': sha, 'sources': [{'path': 'related.py'}]}
     monkeypatch.setattr(graph_context, 'prepare', prepare)
+    monkeypatch.setattr(engine_verification, 'filter_context', lambda _repo, _env, paths, *a, **kwargs: set(paths))
     return calls
 
 
@@ -34,15 +38,15 @@ def test_assessment_dispatch_and_persistence(pipeline, suggestions, monkeypatch,
     with transaction() as db:
         connection = db.get(Connection, 'connection')
         connection.kind, connection.owner_id, connection.auth_status = kind, 7, 'connected'
-    original = assessment.build_context
+    original = engine_assessment.build_context
     def build(*args):
         context = original(*args)
         return {**context, 'current_path': context['finding']['path']}
-    monkeypatch.setattr(assessment, 'build_context', build)
+    monkeypatch.setattr(engine_assessment, 'build_context', build)
     seen = []
     def respond(context):
         seen.append(context)
-        assert context['code_graph']['reason'] == 'used'
+        assert context['related_paths'] == ['related.py']
         assert 'related.py' not in context['sources']['current']
         return verdict(context)
     pipeline['respond'] = respond
@@ -68,17 +72,17 @@ def test_verification_dispatch_preserves_original_current_evidence_and_budget(sc
         run.trigger, run.actor_id, run.owner_id = 'manual', 7, 7
         run.config = {**run.config, 'connection': reviews.connection_snapshot(connection),
                       'code_graph': {'version': graph_context.VERSION}}
-    monkeypatch.setattr(verification, 'build_context', lambda *a, **kwargs: {
+    monkeypatch.setattr(engine_verification, 'build_context', lambda *a, **kwargs: {
         **copy.deepcopy(CONTEXT), 'finding': {'path': 'src/retry.py'}, 'current_path': 'src/retry.py'})
     seen = []
     def respond(context, budget):
         seen.append(context)
-        assert context['code_graph']['reason'] == 'used'
+        assert context['related_paths'] == ['related.py']
         assert context['sources'] == CONTEXT['sources']
         assert context['original_sha'] == 'a' * 40 and context['head_sha'] == 'c' * 40
         assert budget == 199900
         return copy.deepcopy(RESULT), {'tokens': 50}
-    monkeypatch.setattr(verification, 'mortis_verify', lambda *a, **kwargs: respond(a[2], a[3]))
+    route_engine_requests(monkeypatch, lambda *a, **kwargs: respond(a[2], a[3]))
     perform_review(scenario['run'])
     from test_verification import saved
     row, finding, _ = saved()

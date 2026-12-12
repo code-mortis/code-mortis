@@ -125,11 +125,7 @@ def connection_snapshot(connection: Connection, *, workflow=False) -> dict:
     return llm.workflow_connection(snapshot) if workflow else snapshot
 
 
-# Engine policies that the App planner and review loop cannot run yet. A new run saves them as off,
-# so an Engine upgrade cannot turn one on in a saved run. Remove an entry when the App adopts the policy.
-UNSUPPORTED_POLICIES = ("_affected_caller_policy", "_assessment_attribution", "_assessment_history_policy",
-                        "_assessment_task_key_policy", "_evidence_policy", "_source_line_policy",
-                        "_validation_recovery_policy")
+UNSUPPORTED_POLICIES = planning.UNSUPPORTED_POLICIES
 SECOND_PASS = {"default": None, "off": False, "all": True, "candidates": "candidates"}
 
 
@@ -227,7 +223,9 @@ def create_run(
                           "settings": {"incremental_reviews": False, "second_pass": "off",
                                        **run.config.get("settings", {})},
                           "budget_schedule": config["budget_schedule"]} == config
-        if run.head_sha == pr.head_sha and run.base_sha == pr.base_sha and config_matches:
+        # A run of an earlier review workflow cannot start its analysis; reuse it only when the analysis is saved.
+        executable = run.config.get("planner_version") == planning.VERSION or run.progress.get("analysis_saved")
+        if run.head_sha == pr.head_sha and run.base_sha == pr.base_sha and config_matches and executable:
             if request_key:
                 run.progress = {**run.progress, "comment_requests": {
                     **run.progress.get("comment_requests", {}), request_key: True,
@@ -453,6 +451,10 @@ def perform_review(run_id: str, claim: str):
             cancel_retired_review(db, run)
             return
         require_execution_engine(run.config)
+        if run.config.get("planner_version") != planning.VERSION and not run.progress.get("analysis_saved"):
+            # The analysis of an earlier review workflow has other task keys and requests; it cannot continue.
+            cancel_retired_review(db, run, planning.EARLIER_FLOW_MESSAGE)
+            return
         prior_claim = run.progress.get("execution", "")
         if prior_claim and prior_claim != claim and ":" in prior_claim:
             job_id, attempt = prior_claim.rsplit(":", 1)

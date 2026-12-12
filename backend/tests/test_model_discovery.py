@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from mortis_engine import discovery
 from sqlalchemy import select
 
 from code_mortis.core.config import settings
@@ -21,13 +22,14 @@ from code_mortis.schemas.common import ModelDiscoveryInput
 def provider(monkeypatch, handler):
     factory = httpx.Client
     monkeypatch.setattr(model_discovery, "safe_endpoint", lambda url: url.rstrip("/"))
+    monkeypatch.setattr(discovery, "safe_endpoint", lambda url: url.rstrip("/"))
 
     def client(*, transport, trust_env, **kwargs):
         # Discovery connects only to the validated address and ignores proxy variables.
-        assert isinstance(transport, model_discovery.PinnedHTTPTransport) and trust_env is False
+        assert isinstance(transport, discovery.PinnedHTTPTransport) and trust_env is False
         return factory(transport=httpx.MockTransport(handler), **kwargs)
 
-    monkeypatch.setattr(model_discovery.httpx, "Client", client)
+    monkeypatch.setattr(discovery.httpx, "Client", client)
 
 
 def draft(**kwargs):
@@ -165,7 +167,7 @@ def test_discovery_failures_are_bounded_and_do_not_echo_secrets(monkeypatch, cas
         if case == "timeout":
             raise httpx.ReadTimeout("private-secret")
         if case == "oversized":
-            return httpx.Response(200, content=b"x" * (model_discovery.MAX_BYTES + 1))
+            return httpx.Response(200, content=b"x" * (discovery.MAX_BYTES + 1))
         if case == "malformed":
             return httpx.Response(200, content=b"private-secret")
         if case == "bad-entry":
@@ -216,7 +218,7 @@ def test_missing_key_bedrock_custom_auth_and_endpoint_validation(monkeypatch):
 )
 def test_invalid_draft_endpoint_returns_validation_error(seed, client, monkeypatch, base_url, detail):
     monkeypatch.setattr(
-        model_discovery.httpx, "Client", lambda **kwargs: pytest.fail("Invalid endpoints must not be called")
+        discovery.httpx, "Client", lambda **kwargs: pytest.fail("Invalid endpoints must not be called")
     )
     result = client.post("/api/v1/connections/models", json=draft(base_url=base_url, api_key="private-key"))
     assert result.status_code == 422

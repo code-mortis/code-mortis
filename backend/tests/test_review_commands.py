@@ -5,6 +5,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from mortis_engine.review import engine
 from mortis_engine.review.policy import REVIEW_SCOPE_POLICY
 from runtime_helpers import file_limit_result
 from sqlalchemy import func, select
@@ -25,7 +26,7 @@ from code_mortis.models import (
     User,
     WebhookDelivery,
 )
-from code_mortis.reviews import checks, engine, mortis, planning
+from code_mortis.reviews import checks, mortis, planning
 from code_mortis.reviews import service as reviews
 from code_mortis.reviews import summary as pr_summary
 from code_mortis.schemas.common import RepoSettings

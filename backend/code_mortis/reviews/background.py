@@ -1,20 +1,24 @@
 """Generate an editable repository overview without creating or publishing a review."""
 
+import asyncio
 import base64
 import json
 import re
 import tempfile
 import time
 from datetime import timedelta
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from urllib.parse import quote
 from uuid import NAMESPACE_URL, uuid5
 
+from mortis_engine.review import workflows
 from mortis_engine.review.background import CONTEXT_BYTES as CONTEXT_BYTES
 from mortis_engine.review.background import EXCLUDED_DIRS as EXCLUDED_DIRS
 from mortis_engine.review.background import MANIFESTS as MANIFESTS
 from mortis_engine.review.background import SOURCE_EXTENSIONS as SOURCE_EXTENSIONS
+from mortis_engine.review.background import collect as collect
 from mortis_engine.review.background import source_kind as source_kind
+from mortis_engine.workflow import StageResultError
 from sqlalchemy import and_, or_, select
 
 from code_mortis.core import file_policy, source
@@ -27,7 +31,8 @@ from code_mortis.core.analysis import (
     require_execution_engine,
 )
 from code_mortis.core.db import now, transaction
-from code_mortis.core.errors import InferenceOutputError, ReviewStopped, RunnerBlocked
+from code_mortis.core.engine_session import DurableSession
+from code_mortis.core.errors import ReviewStopped, RunnerBlocked
 from code_mortis.core.process import child_environment
 from code_mortis.core.security import clean_text, safe_repo_name, unseal
 from code_mortis.core.shared_execution import background_result_saved, require_shared
@@ -190,52 +195,6 @@ def job_out(job):
     )
 
 
-def collect(repo, env, sha, stopped, *, exclusions=""):
-    tree = source.git(repo, env, "ls-tree", "-r", "-l", "-z", sha, stopped=stopped)
-    candidates = []
-    for entry in tree.split("\0"):
-        if not entry:
-            continue
-        metadata, path = entry.split("\t", 1)
-        mode, kind, _, size = metadata.split()
-        category = None if file_policy.excluded(path, {"exclusions": file_policy.patterns(exclusions, limit=file_policy.MERGED_PATTERN_CHARS)}) else source_kind(path)
-        if mode in {"100644", "100755"} and kind == "blob" and category and int(size) <= 64_000:
-            candidates.append((category, path))
-    candidates.sort(key=lambda item: (item[1].count("/"), item[1]))
-    sources = {}
-    # Reserve half the sample for code so a documentation-heavy project still supplies implementation evidence.
-    used = {"text": 0, "code": 0}
-    for category, count in (("readme", 2), ("manifest", 6), ("docs", 4), ("code", 10)):
-        paths = [path for kind, path in candidates if kind == category]
-        if category == "code":
-            paths.sort(key=lambda path: (
-                any(part in {"tests", "test", "fixtures", "examples"} for part in PurePosixPath(path).parts),
-                PurePosixPath(path).stem.lower() not in {"main", "app", "index", "server", "api", "__main__", "lib", "mod"},
-                path.count("/"), path,
-            ))
-            # Sample entry points across directories before taking more files from any one module.
-            seen, first, rest = set(), [], []
-            for path in paths:
-                parent = PurePosixPath(path).parent
-                (rest if parent in seen else first).append(path)
-                seen.add(parent)
-            paths = first + rest
-        for path in paths[:count]:
-            group = "code" if category == "code" else "text"
-            available = min(4000, 24_000 - used[group])
-            if available <= 0:
-                break
-            raw = source.git(repo, env, "show", f"{sha}:{path}", stopped=stopped)
-            if "\0" in raw or "\ufffd" in raw:
-                continue
-            text = clean_text(raw.encode()[:available].decode("utf-8", "ignore"))
-            sources[path] = {"text": text, "truncated": len(raw.encode()) > available}
-            used[group] += len(text.encode())
-    if not sources:
-        raise ValueError("No supported documentation or source files were available to summarize.")
-    return {"paths": [path for _, path in candidates[:200]], "tree_truncated": len(candidates) > 200, "sources": sources}
-
-
 def context(full_name, branch, token, directory, stopped, *, exclusions=""):
     safe_repo_name(full_name)
     if not isinstance(branch, str) or not branch or len(branch) > 255:
@@ -250,17 +209,8 @@ def context(full_name, branch, token, directory, stopped, *, exclusions=""):
                  "GIT_CONFIG_VALUE_0": f"Authorization: Basic {authorization}"}
     source.git(directory, env, "init", "--quiet", stopped=stopped)
     source.git(directory, fetch_env, "fetch", "--no-tags", "--depth=1", f"https://github.com/{full_name}.git", sha, stopped=stopped)
-    evidence = collect(directory, env, sha, stopped, exclusions=exclusions)
-    data = {"repository": full_name, "branch": branch, "sha": sha, **evidence}
-    # JSON escaping and long filenames also count towards the explicit input bound.
-    while len(json.dumps(data, ensure_ascii=False).encode()) > CONTEXT_BYTES and data["paths"]:
-        data["paths"].pop()
-        data["tree_truncated"] = True
-    while len(json.dumps(data, ensure_ascii=False).encode()) > CONTEXT_BYTES and data["sources"]:
-        data["sources"].pop(next(reversed(data["sources"])))
-    if not data["sources"]:
-        raise ValueError("Repository context exceeded the background generation limit.")
-    return data
+    return {"repository": full_name, "branch": branch, "sha": sha,
+            **collect(directory, env, sha, stopped, exclusions=exclusions)}
 
 
 def validate_result(value, schema):
@@ -416,17 +366,32 @@ def perform(job_id, attempt):
         if summary_only else f"{INSTRUCTIONS} {SUMMARY_INSTRUCTIONS}" if mode else INSTRUCTIONS
     )
     usage = None
-    try:
+    def check():
         if stopped():
             raise ReviewStopped("Background generation stopped.")
-        timeout = max(1, int(deadline - time.monotonic())) if deadline is not None else None
-        from code_mortis.core.workflow_inference import execute
+        return False
 
-        result, usage = execute(snapshot, credentials, evidence, instructions=instructions,
-            schema=schema.model_json_schema(), validator=lambda value, _: validate_result(value, schema),
-            claim=f"{job_id}:{attempt}", stage="summary", task_key="background:0",
-            repository_id=payload["repository_id"], revisions=revisions,
-            stopped=stopped, authorize=authorize_inference, token_budget=limits.token_budget, timeout=timeout)
+    # Mortis Engine bounds the evidence, asks, validates and repairs. The session runs each request as a durable task.
+    session = DurableSession(snapshot, credentials, claim=f"{job_id}:{attempt}", stopped=check, stages={"background": "summary"},
+                             repository_id=payload["repository_id"], revisions=revisions, authorize=authorize_inference)
+    request = {"instructions": instructions, "schema": schema.model_json_schema(),
+               "validate": lambda value: validate_result(value, schema)}
+    try:
+        check()
+        options = {"token_budget": limits.token_budget,
+                   "timeout_seconds": max(1, int(deadline - time.monotonic())) if deadline is not None else None}
+        if use_saved_context:
+            # The saved background is the evidence, so there is no repository sample to bound.
+            result = asyncio.run(session.ask("background", "saved-context", context=evidence, **request,
+                                             token_budget=options["token_budget"], timeout=options["timeout_seconds"]))
+        else:
+            result = asyncio.run(workflows.generate_background(
+                None, None, source_sha, options, session, repository=full_name, branch=branch, stopped=check,
+                evidence=evidence, **request))
+        usage = {"tokens": session.tokens}
+    except StageResultError as exc:
+        usage = {"tokens": session.tokens}
+        raise ValueError("The model returned invalid project background or summary. Generate again to retry.") from exc
     except TimeoutError as exc:
         raise TimeoutError(
             f"Background generation reached its {limits.timeout_seconds}-second timeout. "
@@ -434,16 +399,16 @@ def perform(job_id, attempt):
             if limits.timeout_seconds is not None else
             "A background generation request timed out. Check the provider connection timeout, then generate again. Your background was not changed."
         ) from exc
-    except (InferenceOutputError, ReviewStopped) as exc:
-        usage = getattr(exc, "usage", usage)
-        raise
     except RunnerBlocked as exc:
-        usage = exc.usage
+        usage = {"tokens": session.tokens}
         if exc.reason == "busy":
             with transaction() as db:
                 job = db.scalar(select(Job).where(Job.id == job_id).with_for_update())
                 if job.status == "running" and job.attempts == attempt:
                     job.payload = {**job.payload, "inference_started": False}
+        raise
+    except Exception:
+        usage = {"tokens": session.tokens}
         raise
     finally:
         if usage is not None:
