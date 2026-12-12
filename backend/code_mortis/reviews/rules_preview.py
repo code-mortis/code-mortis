@@ -110,7 +110,7 @@ def preview(full_name, branch, token, path, options, credentials, *, prompt_toke
                                         lambda _path, entry: read_blob(entry["blob_sha"], entry["size"]), check=check)
     instructions, matches = planning.resolve_rules(path, legacy, options["review_rules"],
                                                   sources=sources, check=check)
-    reviewable = planning.allowed_path(path, options, legacy, check=check)
+    reviewable = planning.allowed_path(path, options, legacy)
     safe = context.sanitize({"rule": instructions, "path": path}, credentials)
     for match in matches:
         for key in match.keys() - {"source"}:

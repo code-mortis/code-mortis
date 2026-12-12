@@ -8,6 +8,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+from mortis_engine.review import assessment_policy, engine
 from pydantic import ValidationError
 from sqlalchemy import select
 from test_pr_planning import plan, write
@@ -19,7 +20,7 @@ from code_mortis.core import process
 from code_mortis.core.db import now, transaction
 from code_mortis.core.errors import ReviewStopped
 from code_mortis.models import Job, PullRequest, Repository, ReviewRun
-from code_mortis.reviews import assessment, engine, planning
+from code_mortis.reviews import planning
 from code_mortis.reviews import service as reviews
 from code_mortis.schemas.common import RepoSettings
 
@@ -73,8 +74,10 @@ def test_review_sensitivity_snapshots_preserve_settings_and_legacy_runs(seed, gi
         assert first.config == original
         assert repo.settings["rules"] == second.config["settings"]["rules"] == rules
         assert repo.settings["background"] == second.config["settings"]["background"] == "Project context"
-        legacy = {key: value for key, value in original["settings"].items() if key != "review_sensitivity"}
-        assert assessment.assessment_instructions(legacy, assessment.ASSESSMENT_CONTRACT) == assessment.INSTRUCTIONS
+        legacy = {key: value for key, value in original["settings"].items()
+                  if key not in {"review_sensitivity", "_review_scope_policy"}}
+        # A run without a sensitivity keeps the base instructions of the Engine.
+        assert assessment_policy.instructions(legacy, {}).rstrip("\n") == assessment_policy.base_instructions()
 
 
 @pytest.mark.parametrize("language,expected", [("  Mapudungun  ", "Mapudungun"), ("\tEnglish\n", "English"),

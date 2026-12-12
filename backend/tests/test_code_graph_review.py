@@ -2,6 +2,7 @@ import copy
 import json
 
 import pytest
+from mortis_engine.review import engine
 from sqlalchemy import select
 from test_code_graph_workflow import fixture_git, run
 from test_code_graph_workflow import graph as graph
@@ -19,7 +20,7 @@ from code_mortis.models import (
     Repository,
     User,
 )
-from code_mortis.reviews import engine, graph_context, planning, verification
+from code_mortis.reviews import graph_context, planning, verification
 from code_mortis.schemas.common import RepoSettings
 
 
@@ -269,65 +270,38 @@ def test_secret_in_optional_path_is_not_persisted_or_sent(related):
     assert 'one.py' not in json.dumps(selection) and 'one.py' not in json.dumps(context)
 
 
-def discovery(related, *, kind='api', ceiling=58888, evidence=None):
-    from code_mortis.reviews import assessment
-    evidence = evidence or {
-        'finding': {'path': 'a.py'}, 'current_path': 'a.py', 'head_sha': related['head'],
-        'original_sha': related['first'], 'sources': {'current': {'a.py': 'from .one import value\n'}},
-        'history': [], 'prior_candidates': [], 'diff': '',
-    }
-    return graph_context.discovery(evidence, related['options'], related['source'], {},
-        RepoSettings().model_dump(), {'api_key': 'private-fixture-value'}, lambda: False,
-        {'kind': kind, 'options': {'prompt_token_ceiling': ceiling}}, assessment.INSTRUCTIONS,
-        assessment.output_schema(evidence))
+def discovery(related, *, sha=None):
+    """Return the graph hints of a run and the entry that the Engine reads for the current path."""
+    hints = graph_context.hints(related['options'], sha or related['head'], related['source'], {},
+        RepoSettings().model_dump(), {'api_key': 'private-fixture-value'}, lambda: False)
+    return hints, hints.get('a.py', {})
 
 
-@pytest.mark.parametrize('kind', ['api', 'chatgpt', 'claude_code'])
-def test_discovery_suggests_paths_without_promoting_them_to_citation_evidence(related, kind):
-    from code_mortis.reviews import assessment, context
-    evidence = discovery(related, kind=kind)
-    graph = evidence['code_graph']
-    assert graph['reason'] == 'used' and graph['commit_sha'] == related['head']
-    assert graph['snapshot_id'] == related['snapshot'] and len(graph['files']) == 3
-    assert 'private-fixture-value' not in json.dumps(evidence)
-    assert 'def four' not in json.dumps(evidence)
-    supplied, _, _ = context.selection_context(evidence, assessment.output_schema(evidence))
-    assert {source['path'] for source in supplied['citation_sources'].values()} == {'a.py'}
-    assert graph['files'][0]['path'] not in evidence['sources']['current']
-    verification.expand_context(related['source'], {}, evidence,
-        [{'revision': 'current', 'path': graph['files'][0]['path']}], RepoSettings().model_dump(), lambda: False)
-    supplied, _, _ = context.selection_context(evidence, assessment.output_schema(evidence))
-    assert {source['path'] for source in supplied['citation_sources'].values()} == {'a.py', graph['files'][0]['path']}
-    assert evidence['original_sha'] == related['first']
+def test_discovery_suggests_paths_without_supplying_their_source(related):
+    hints, graph = discovery(related)
+    selection = hints.selection
+    assert selection['reason'] == 'used' and selection['commit_sha'] == related['head']
+    assert selection['snapshot_id'] == related['snapshot'] and len(selection['files']) == 3
+    # The Engine reads the commit and the paths; it offers them as related paths and loads a file on request.
+    assert graph['commit_sha'] == related['head']
+    assert [item['path'] for item in graph['sources']] == [file['path'] for file in selection['files']]
+    # The saved selection holds no source text and no credential.
+    assert 'private-fixture-value' not in json.dumps(selection) and 'def four' not in json.dumps(selection)
 
 
-@pytest.mark.parametrize('change', ['disabled', 'policy', 'missing', 'limit'])
-def test_discovery_fallback_and_revocation_preserve_required_evidence(related, change):
-    from code_mortis.reviews import assessment, context
-    evidence = discovery(related)
-    original = copy.deepcopy(evidence['sources'])
-    if change in {'disabled', 'policy'}:
-        with transaction() as db:
-            if change == 'disabled':
-                db.get(CodeGraphRepository, 22).enabled = False
-            else:
-                repo = db.get(Repository, 22)
-                repo.settings = {**repo.settings, 'exclusions': '*.py'}
-    if change == 'missing':
-        evidence.pop('code_graph')
-        evidence['head_sha'] = related['first']
-    evidence = discovery(related, evidence=evidence, ceiling=4096 if change == 'limit' else 58888)
-    assert evidence['code_graph']['reason'] != 'used'
-    assert not evidence['code_graph']['files'] and evidence['sources'] == original
-    supplied, _, _ = context.selection_context(evidence, assessment.output_schema(evidence))
-    assert 'code_graph' not in supplied
+@pytest.mark.parametrize('change', ['disabled', 'policy', 'missing', 'deleted'])
+def test_discovery_fallback_and_revocation_offer_no_paths(related, change):
+    with transaction() as db:
+        if change == 'disabled':
+            db.get(CodeGraphRepository, 22).enabled = False
+        elif change == 'policy':
+            repo = db.get(Repository, 22)
+            repo.settings = {**repo.settings, 'exclusions': '*.py'}
+    hints = graph_context.hints(related['options'], related['first'] if change == 'missing' else related['head'],
+        related['source'], {}, RepoSettings().model_dump(), {}, lambda: False)
+    assert hints.get(None if change == 'deleted' else 'a.py', {}) == {}
+    assert hints.selection['reason'] != 'used' and not hints.selection['files']
 
 
-def test_discovery_does_not_opt_in_legacy_runs_or_rewrite_history(related):
-    evidence = {'sources': {'original': {'old.py': 'historical evidence'}}, 'history': [{'id': 'finding'}]}
-    assert graph_context.discovery(evidence, None, None, None, None, None, None, None, None, None) is evidence
-    current = discovery(related)
-    current['history'] = [{'id': 'finding'}]
-    current['sources']['original'] = evidence['sources']['original']
-    result = discovery(related, evidence=current)
-    assert result['history'] == current['history'] and result['sources'] == current['sources']
+def test_discovery_does_not_opt_in_runs_without_a_graph():
+    assert graph_context.hints(None, None, None, None, None, None, None) is None

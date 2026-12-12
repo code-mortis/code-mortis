@@ -1,12 +1,13 @@
 """Generate bounded change summaries and synchronize one overview per pull request."""
 
+import asyncio
 import copy
 import json
 import re
 import time
 from datetime import timedelta
-from types import SimpleNamespace
 
+from mortis_engine.review import workflows
 from mortis_engine.review.summary import INSTRUCTIONS as INSTRUCTIONS
 from mortis_engine.review.summary import SummaryUnavailable as SummaryUnavailable
 from mortis_engine.review.summary import diagram_section as diagram_section
@@ -16,11 +17,11 @@ from mortis_engine.review.summary import fix_section as fix_section
 from mortis_engine.review.summary import text as text
 from mortis_engine.review.summary import validate_response as validate_response
 from mortis_engine.review.summary import validate_result as validate_result
+from mortis_engine.workflow import StageResultError
 from sqlalchemy import event, inspect, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 
-from code_mortis.core import file_policy
 from code_mortis.core import source as git_source
 from code_mortis.core.analysis import (
     EXECUTION_LIMITS,
@@ -30,6 +31,7 @@ from code_mortis.core.analysis import (
 )
 from code_mortis.core.config import settings
 from code_mortis.core.db import now, transaction, uid
+from code_mortis.core.engine_session import DurableSession
 from code_mortis.core.errors import ReviewStopped, RunnerBlocked
 from code_mortis.core.organizations import execution_context
 from code_mortis.core.security import clean_text, digest, unseal
@@ -50,14 +52,9 @@ from code_mortis.models import (
     User,
 )
 from code_mortis.reviews import context as review_context
-from code_mortis.reviews import verification
-from code_mortis.schemas.common import RepoSettings, ReviewComment, SummaryResult
+from code_mortis.reviews import planning, verification
+from code_mortis.schemas.common import RepoSettings, ReviewComment
 
-KEEP_INSTRUCTIONS = (
-    " previous_summary describes an earlier revision of this pull request. If it still accurately describes the "
-    "complete supplied change, set unchanged to true and repeat it. Set unchanged to false and write a new summary "
-    "only when the change makes it inaccurate or incomplete."
-)
 FOOTER = "<sub>Reviewed by [Code Mortis](https://codemortis.dev), a self-hosted pull request reviewer.</sub>"
 RUN_FIELDS = {"status", "publication", "summary"}
 FINDING_FIELDS = {"status", "desired_status", "last_seen_run_id", "github_url", "published_review_id", "sync_error"}
@@ -198,42 +195,6 @@ def previous_summary(db, run, config, flags):
         selected = {item.get("path") for item in coverage.get("selected") or [] if isinstance(item, dict)}
         return copy.deepcopy(summary["result"]), selected
     return None, set()
-
-
-def build_context(repo, env, run, stopped, reserve=0):
-    source = git_source
-    coverage = (run.report or {}).get("manifest", {}).get("coverage", {})
-    paths = sorted({item["path"] for item in coverage.get("selected", [])
-                    if not file_policy.excluded(item["path"], file_policy.policy(run.config["settings"]))})
-    if not paths:
-        raise SummaryUnavailable("No reviewable changes were available to summarize.")
-    for path in paths:
-        ReviewComment.relative_path(path)
-    # Recheck admitted paths and both rename sides against the pinned revisions.
-    merge_base = source.git(repo, env, "merge-base", run.base_sha, run.head_sha, stopped=stopped).strip()
-    paths = sorted(git_source.review_paths(repo, env, merge_base, run.head_sha, paths, run.config["settings"], stopped, git=source.git))
-    if not paths:
-        raise SummaryUnavailable("No permitted reviewable changes were available to summarize.")
-    ceiling = run.config["connection"].get("options", {}).get(
-        "prompt_token_ceiling", 128000 if run.config.get("execution_limits") == EXECUTION_LIMITS else 58888)
-    # Conservative byte bound leaves room for instructions, transport and generated output.
-    limit = min(128000, ceiling, run.config["settings"].get("summary_token_budget", 60000) or 128000)
-    context = {"paths": paths, "base_sha": run.base_sha, "head_sha": run.head_sha,
-               "language": run.config["settings"]["language"], "limited_context": False,
-               "sources": {}, "diff": ""}
-    allowance = limit - len(json.dumps(context).encode()) - 4096 - reserve
-    if allowance < len(paths) * 80:
-        raise SummaryUnavailable("The changed-file inventory exceeds the summary context limit; no usable summary context could fit.")
-    per_file = min(12000, allowance // len(paths))
-    excerpts = []
-    for path in paths:
-        patch = source.git(repo, env, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=3",
-                        f"{merge_base}..{run.head_sha}", "--", ":(literal)" + path, stopped=stopped)
-        raw = clean_text(patch).encode()
-        context["limited_context"] |= len(raw) > per_file
-        excerpts.append(raw[:per_file].decode("utf-8", "ignore"))
-    context["diff"] = "\n".join(excerpts)
-    return context
 
 
 def retry_generation(db, run, repo, actor):
@@ -436,6 +397,7 @@ def generate(run_id, repo_path, env, connection, credentials, claim, *, retry_jo
 
     source = git_source
     usage, context, result, error = {"tokens": 0}, {}, None, None
+    session = None
     try:
         stopped()
         report = run.report
@@ -447,34 +409,6 @@ def generate(run_id, repo_path, env, connection, credentials, claim, *, retry_jo
             paths = verification.filter_context(repo_path, env, dict.fromkeys(filter(None, paths), "# scope preview\n"), options, stopped,
                 base_sha=run.base_sha, head_sha=run.head_sha)
             report = {"manifest": {"coverage": {"selected": [{"path": path} for path in sorted(paths)]}}}
-        context = build_context(repo_path, env, SimpleNamespace(config=config, report=report,
-                                base_sha=run.base_sha, head_sha=run.head_sha), stopped,
-                                reserve=len(json.dumps(previous).encode()) if previous else 0)
-        context["diagram_enabled"] = flags["summary_diagram_enabled"]
-        # A file outside the earlier run's scope is a change the earlier summary never described.
-        if previous and not set(context["paths"]) <= previous_paths:
-            previous = None
-        if previous:
-            # Offer only a summary that is still valid for this scope, so keeping it never drops a group or diagram.
-            check = dict(context)
-            try:
-                previous = validate_result(previous, check)
-            except (ValueError, TypeError, KeyError):
-                previous = None
-            if check.get("diagram_warning"):
-                previous = None
-        if previous:
-            context["previous_summary"] = previous
-        instructions = INSTRUCTIONS + (" Include a small diagram as nodes and directed edges grounded in supplied paths. Use at most 12 nodes and 20 edges. Do not output raw Mermaid or HTML."
-                                       if flags["summary_diagram_enabled"] else " Do not generate a diagram.")
-        schema = SummaryResult.model_json_schema()
-        if not flags["summary_diagram_enabled"]:
-            schema["properties"].pop("diagram", None)
-        if previous:
-            instructions += KEEP_INSTRUCTIONS
-            schema["properties"]["unchanged"] = {"type": "boolean", "title": "Unchanged",
-                                                 "description": "True when previous_summary still describes the complete change."}
-        context = review_context.sanitize(context, credentials, stopped)
         def authorize():
             with transaction() as db:
                 if retry_job_id:
@@ -502,80 +436,41 @@ def generate(run_id, repo_path, env, connection, credentials, claim, *, retry_jo
                 if selected.kind != "api" and selected.auth_status != "connected":
                     raise RunnerBlocked("authentication")
                 # Unknown usage cannot become a fresh allowance after a worker disappears.
-                current.summary = {"status": "running", "tokens": None, "settings": flags, "limited_context": context["limited_context"],
+                current.summary = {"status": "running", "tokens": None, "settings": flags,
                                    "inference_started_at": now().isoformat()}
                 if retry_job_id:
                     job = db.get(Job, retry_job_id)
                     job.payload = {**job.payload, "inference_started": True}
                 if pipeline.enabled(current):
                     pipeline.update(current, "summary", "running", tokens=None)
-        consumed, feedback = 0, None
-        for attempt in range(2):
-            stopped()
-            authorize()
-            allowance = None if options["summary_token_budget"] is None else options["summary_token_budget"] - consumed
-            if allowance is not None and allowance <= 0:
-                raise SummaryUnavailable("Summary token allowance exhausted before correction.")
-            remaining = max(1, int(deadline - time.monotonic())) if deadline is not None else None
-            request_context = review_context.sanitize({**context,
-                **({"validation_feedback": feedback} if feedback else {})}, credentials, stopped, usage={"tokens": consumed})
-            spent = {"tokens": None}
-            usage = {"tokens": None}
-            try:
-                def validate_summary(value, supplied):
-                    value = dict(value) if isinstance(value, dict) else value
-                    keep = isinstance(value, dict) and value.pop("unchanged", False) is True
-                    validated = validate_response(value, supplied)
-                    if keep and previous:
-                        # Keep the earlier text exactly so the published description does not churn.
-                        supplied.pop("diagram_warning", None)
-                        return copy.deepcopy(previous)
-                    if supplied.get("diagram_warning"):
-                        context["diagram_warning"] = supplied["diagram_warning"]
-                    return validated
-
-                result, spent = verification.mortis_verify(
-                    connection, credentials, request_context, allowance, remaining, stopped,
-                    run_id=run_id, claim=claim, stage="summary", task_key="summary", round=attempt,
-                    instructions=instructions, schema=schema, validator=validate_summary,
-                    authorize=authorize, effort=options["effort"],
-                )
-            except (verification.VerificationOutputError, verification.ResultValidationError) as exc:
-                amount = exc.usage.get("tokens") if isinstance(exc, verification.VerificationOutputError) else spent.get("tokens")
-                known = type(amount) is int and amount >= 0
-                usage = {"tokens": consumed + amount if known else None}
-                if isinstance(exc, verification.VerificationOutputError):
-                    exc.usage = usage
-                if attempt == 0 and known and review_context.correctable(exc.feedback):
-                    consumed += amount
-                    feedback = exc.feedback
-                    continue
-                raise
-            except RunnerBlocked as exc:
-                amount = exc.usage.get("tokens")
-                exc.usage = {"tokens": consumed + amount if type(amount) is int and amount >= 0 else None}
-                raise
-            amount = spent.get("tokens")
-            usage = {"tokens": consumed + amount if type(amount) is int and amount >= 0 else None}
-            if request_context.get("diagram_warning"):
-                context["diagram_warning"] = request_context["diagram_warning"]
-            break
-        count = usage.get("tokens")
+        # Mortis Engine builds the context, asks, validates and repairs. The session runs each request as a durable task.
+        session = DurableSession(connection, credentials, claim=claim, stopped=stopped, run_id=run_id, authorize=authorize)
+        if run.config.get("execution_limits") == EXECUTION_LIMITS:
+            # The Engine sizes the summary context from this ceiling (default 58888); runs with execution limits used 128000.
+            session.connection = {**session.connection, "options": {"prompt_token_ceiling": 128000,
+                                                                     **session.connection.get("options", {})}}
+        outcome = asyncio.run(workflows.generate_summary(
+            repo_path, env, {"base_sha": run.base_sha, "head_sha": run.head_sha,
+                             "coverage": ((report or {}).get("manifest") or {}).get("coverage") or {}},
+            planning.engine_options(options), session, stopped=stopped,
+            previous=previous, previous_paths=previous_paths))
+        usage = {"tokens": session.tokens}
+        context = {"limited_context": outcome["limited_context"], "diagram_warning": outcome.get("warning")}
+        count = usage["tokens"]
         if type(count) is not int or count < 0:
             raise SummaryUnavailable("Summary token usage was not reported; generation will not be retried automatically.")
         if options["summary_token_budget"] is not None and count > options["summary_token_budget"]:
             raise SummaryUnavailable("Summary generation exceeded its token allowance.")
-        result = validate_result(review_context.sanitize(result, credentials, stopped, usage=usage), context)
+        result = outcome["result"]
         stopped()
     except Exception as exc:
-        if isinstance(exc, (verification.VerificationOutputError, RunnerBlocked)):
-            usage = exc.usage
+        if session is not None:
+            usage = {"tokens": session.tokens}
         if isinstance(exc, ReviewStopped):
-            usage = getattr(exc, "usage", usage)
             error = "Summary generation was cancelled or superseded."
         elif isinstance(exc, TimeoutError):
             error = "Summary generation reached its time limit."
-        elif isinstance(exc, (SummaryUnavailable, RunnerBlocked, verification.VerificationOutputError)):
+        elif isinstance(exc, (SummaryUnavailable, RunnerBlocked, verification.VerificationOutputError, StageResultError)):
             error = clean_text(str(exc), (credentials.get("api_key", ""), *credentials.get("extra_headers", {}).values()))[:4000]
         else:
             error = "Summary generation failed unexpectedly. Retry generation; if it fails again, check the worker logs."

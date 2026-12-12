@@ -15,7 +15,9 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi import HTTPException
-from runtime_helpers import file_limit_result
+from mortis_engine.review import assessment as engine_assessment
+from mortis_engine.review import verification as engine_verification
+from runtime_helpers import file_limit_result, route_engine_requests
 from sqlalchemy import func, select
 from test_review_flow import COMMENT, new_run, perform_review, remote
 
@@ -39,7 +41,7 @@ from code_mortis.models import (
     ReviewRun,
     User,
 )
-from code_mortis.reviews import assessment, checks, mortis, pipeline, verification
+from code_mortis.reviews import checks, mortis, pipeline, verification
 from code_mortis.reviews import service as reviews
 from code_mortis.schemas.common import RepoSettings
 
@@ -133,9 +135,9 @@ def test_markdown_evidence_expansion_keeps_git_and_size_checks(tmp_path, monkeyp
     def expand():
         if stage == "assessment":
             run = SimpleNamespace(base_sha=sha, head_sha=sha, config={"settings": options})
-            assessment.expand_context(tmp_path, env, run, context, [path], lambda: False)
+            engine_assessment.expand_context(tmp_path, env, run, context, [path], lambda: False)
         else:
-            verification.expand_context(tmp_path, env, context, [{"revision": "current", "path": path}], options, lambda: False)
+            engine_verification.expand_context(tmp_path, env, context, [{"revision": "current", "path": path}], options, lambda: False)
 
     if content_kind == "text":
         expand()
@@ -185,13 +187,13 @@ def scenario(seed, github_stub, monkeypatch):
         return result
 
     monkeypatch.setattr(mortis, "review", engine)
-    monkeypatch.setattr(verification, "build_context", lambda *a, **kwargs: copy.deepcopy(CONTEXT))
+    monkeypatch.setattr(engine_verification, "build_context", lambda *a, **kwargs: copy.deepcopy(CONTEXT))
 
     def verify(*args, **kwargs):
         calls.append("verify")
         return copy.deepcopy(RESULT), {"tokens": 50}
 
-    monkeypatch.setattr(verification, "mortis_verify", verify)
+    route_engine_requests(monkeypatch, verify)
     mutations = []
 
     def set_thread(token, identity, resolved):
@@ -273,7 +275,7 @@ def test_new_manual_run_retries_unsuccessful_verification_with_current_settings(
         calls.append((args[0]["model"], args[3], args[4]))
         return copy.deepcopy(RESULT), {"tokens": 50}
 
-    monkeypatch.setattr(verification, "mortis_verify", verify)
+    route_engine_requests(monkeypatch, verify)
     if job_id:
         jobs.execute_job.run(job_id)
         jobs.execute_job.run(job_id)
@@ -310,7 +312,7 @@ def test_retry_migration_preserves_previous_attempt(scenario):
 @pytest.mark.parametrize("verdict", ["fixed", "still_present", "uncertain"])
 def test_explicit_verdict_and_immutable_history(scenario, monkeypatch, verdict):
     result = {**RESULT, "verdict": verdict}
-    monkeypatch.setattr(verification, "mortis_verify", lambda *a, **kwargs: (result, {"tokens": 50}))
+    route_engine_requests(monkeypatch, lambda *a, **kwargs: (result, {"tokens": 50}))
     row, finding, run = perform(scenario)
     assert row.verdict == verdict and row.status == "completed" and finding.status == "open"
     assert row.context == CONTEXT and run.status == "completed"
@@ -366,14 +368,14 @@ def test_run_detail_lists_only_confirmed_resolutions_from_this_run(scenario, cli
     {"change_explanation": ""}, {"evidence": RESULT["evidence"][:1]},
 ])
 def test_unsupported_fix_becomes_uncertain(change):
-    assert verification.validate_result({**RESULT, **change}, CONTEXT)["verdict"] == "uncertain"
+    assert engine_verification.validate_result({**RESULT, **change}, CONTEXT)["verdict"] == "uncertain"
 
 
 def test_evidence_in_another_file_does_not_confirm_a_fix():
     sources = {revision: {**files, "other.py": "value = 1"} for revision, files in CONTEXT["sources"].items()}
     evidence = [{"revision": revision, "path": "other.py", "start_line": 1, "end_line": 1, "quote": "value = 1"}
                 for revision in sources]
-    result = verification.validate_result({**RESULT, "evidence": evidence}, {**CONTEXT, "sources": sources})
+    result = engine_verification.validate_result({**RESULT, "evidence": evidence}, {**CONTEXT, "sources": sources})
     assert result["verdict"] == "uncertain"
 
 
@@ -382,7 +384,7 @@ def test_evidence_must_match_exact_supplied_objects(change):
     data = copy.deepcopy(RESULT)
     data["evidence"][0].update(change)
     with pytest.raises(ValueError):
-        verification.validate_result(data, CONTEXT)
+        engine_verification.validate_result(data, CONTEXT)
 
 
 @pytest.mark.parametrize("quote,start_line", [("retry()", 2), ("Retry()", 2), ("retry()", 1), ("   ", 2)])
@@ -390,10 +392,10 @@ def test_partial_line_quotes_preserve_literal_text_and_source_location(quote, st
     data = copy.deepcopy(RESULT)
     data["evidence"][1].update(start_line=start_line, end_line=start_line, quote=quote)
     if quote == "retry()" and start_line == 2:
-        assert verification.validate_result(data, CONTEXT)["verdict"] == "fixed"
+        assert engine_verification.validate_result(data, CONTEXT)["verdict"] == "fixed"
     else:
         with pytest.raises(ValueError):
-            verification.validate_result(data, CONTEXT)
+            engine_verification.validate_result(data, CONTEXT)
 
 
 def test_citation_feedback_reports_all_mismatches_without_accepting_added_syntax():
@@ -409,7 +411,7 @@ def test_citation_feedback_reports_all_mismatches_without_accepting_added_syntax
         for revision, source in sources.items()
     ]}
     with pytest.raises(verification.ResultValidationError) as caught:
-        verification.validate_result(data, context)
+        engine_verification.validate_result(data, context)
     feedback = caught.value.feedback
     assert feedback["field"] == "evidence[0]"
     assert len(feedback["errors"]) == 2
@@ -418,7 +420,7 @@ def test_citation_feedback_reports_all_mismatches_without_accepting_added_syntax
         assert error["quote"] == error["source_lines"] + "}"
     for item in data["evidence"]:
         item["quote"] = sources[item["revision"]]
-    assert verification.validate_result(data, context)["verdict"] == "still_present"
+    assert engine_verification.validate_result(data, context)["verdict"] == "still_present"
 
 
 def test_citation_feedback_preserves_missing_source_and_line_range_boundaries():
@@ -426,7 +428,7 @@ def test_citation_feedback_preserves_missing_source_and_line_range_boundaries():
     data["evidence"][0]["path"] = "unavailable.py"
     data["evidence"][1]["end_line"] = 999
     with pytest.raises(verification.ResultValidationError) as caught:
-        verification.validate_result(data, CONTEXT)
+        engine_verification.validate_result(data, CONTEXT)
     errors = caught.value.feedback["errors"]
     assert [error["reason"] for error in errors] == ["unavailable source", "invalid source line range"]
     assert all("source_lines" not in error for error in errors)
@@ -434,7 +436,7 @@ def test_citation_feedback_preserves_missing_source_and_line_range_boundaries():
 
 @pytest.mark.parametrize("kind", ["api"])
 @pytest.mark.parametrize("parallel", [False, True])
-@pytest.mark.parametrize("sequence", ["request", "correct_request", "request_correct", "multiple_citations", "missing_request", "excluded_request", "excluded_uncertain"])
+@pytest.mark.parametrize("sequence", ["request", "correct_request", "request_correct", "missing_request", "excluded_request", "excluded_uncertain"])
 def test_dependency_evidence_and_citation_correction_share_budget(scenario, monkeypatch, kind, parallel, sequence):
     identity = scenario["run"]
     with transaction() as db:
@@ -450,13 +452,13 @@ def test_dependency_evidence_and_citation_correction_share_budget(scenario, monk
             run.owner_id = 7
             run.config = {**run.config, "connection": {**run.config["connection"], "kind": kind, "owner_id": 7}}
     helper = "\n\ndef report_tokens(report):\n    return None\n"
-    monkeypatch.setattr(verification, "filter_context", lambda _r, _e, paths, *a, **kwargs: set(paths) - {"private/helper.py"})
+    monkeypatch.setattr(engine_verification, "filter_context", lambda _r, _e, paths, *a, **kwargs: set(paths) - {"private/helper.py"})
     def tree(repo, env, *args, stopped):
         assert args == ("ls-tree", "-r", "-t", "-z", HEAD) and not stopped()
         return "\0".join(f"{mode} blob {'a' * 40}\t{path}" for mode, path in (
             ("100644", "helper.py"), ("100644", "private/helper.py"), ("120000", "linked/helper.py"),
         ))
-    monkeypatch.setattr(git_source, "git", tree)
+    monkeypatch.setattr(engine_verification.git_source, "git", tree)
     reads, calls, native_ids = [], [], []
     def read(repo, env, sha, path, stopped):
         reads.append((sha, path))
@@ -464,7 +466,7 @@ def test_dependency_evidence_and_citation_correction_share_budget(scenario, monk
             raise ValueError(f"The source file {path!r} is missing in commit {sha}.")
         assert path == "helper.py" and sha == HEAD and not stopped()
         return helper
-    monkeypatch.setattr(verification, "read_source", read)
+    monkeypatch.setattr(engine_verification, "read_source", read)
 
     def respond(context, budget, remaining, stopped):
         assert not stopped() and remaining > 0
@@ -476,16 +478,6 @@ def test_dependency_evidence_and_citation_correction_share_budget(scenario, monk
                 {"revision": "current", "path": path} for path in ("private/helper.py", "helper.py")])
         elif sequence == "missing_request" and len(calls) == 1:
             raw.update(verdict="uncertain", required_sources=[{"revision": "current", "path": "app/helper.py"}])
-        elif sequence == "multiple_citations":
-            if len(calls) == 1:
-                raw["evidence"].append(copy.deepcopy(raw["evidence"][-1]))
-                for evidence in raw["evidence"]:
-                    evidence["quote"] += "}"
-            else:
-                errors = context["validation_feedback"]["errors"]
-                assert len(errors) == 3
-                for error in errors:
-                    assert error["source_lines"] == context["sources"][error["revision"]][error["path"]].splitlines()[0]
         elif sequence == "correct_request" and len(calls) == 1:
             raw["evidence"].append({"revision": "current", "path": "helper.py", "start_line": 1,
                                     "end_line": 2, "quote": helper.strip()})
@@ -510,13 +502,10 @@ def test_dependency_evidence_and_citation_correction_share_budget(scenario, monk
         return raw
 
     def api(connection, credentials, context, budget, remaining, stopped, **kwargs):
-        raw = respond(context, budget, remaining, stopped)
-        try:
-            return verification.validate_response(raw, context), {"tokens": 25}
-        except verification.ResultValidationError as exc:
-            raise verification.VerificationOutputError(str(exc), {"tokens": 25}, feedback=exc.feedback) from exc
+        # The Engine validates the result and asks once more for a result that it rejects.
+        return respond(context, budget, remaining, stopped), {"tokens": 25}
 
-    monkeypatch.setattr(verification, "mortis_verify", api)
+    route_engine_requests(monkeypatch, api)
     perform_review(identity)
     if parallel:
         with transaction() as db:
@@ -532,12 +521,10 @@ def test_dependency_evidence_and_citation_correction_share_budget(scenario, monk
             assert db.get(Finding, scenario["finding"]).desired_status is None
             assert not scenario["mutations"]
         assert row.usage == {"tokens": 25 * len(calls)}
-        if sequence != "multiple_citations":
-            assert row.context["sources"]["current"]["helper.py"] == helper
+        assert row.context["sources"]["current"]["helper.py"] == helper
         assert "required_sources" not in row.result
-    assert len(calls) == (2 if sequence in {"request", "multiple_citations", "excluded_request", "excluded_uncertain"} else 3)
-    assert reads == ([] if sequence == "multiple_citations" else
-                     [(HEAD, "app/helper.py"), (HEAD, "helper.py")] if sequence == "missing_request" else
+    assert len(calls) == (2 if sequence in {"request", "excluded_request", "excluded_uncertain"} else 3)
+    assert reads == ([(HEAD, "app/helper.py"), (HEAD, "helper.py")] if sequence == "missing_request" else
                      [(HEAD, "helper.py")])
     assert [budget for _, budget in calls] == [calls[0][1] - 25 * index for index in range(len(calls))]
     assert len(native_ids) == len(set(native_ids))
@@ -548,16 +535,16 @@ def test_verification_followups_keep_guards_and_usage(scenario, monkeypatch, sto
     calls = []
     tick = now()
     monkeypatch.setattr(verification, "now", lambda: tick)
-    monkeypatch.setattr(verification, "filter_context", lambda _r, _e, paths, *a, **kwargs: set() if stop == "excluded" else set(paths))
+    monkeypatch.setattr(engine_verification, "filter_context", lambda _r, _e, paths, *a, **kwargs: set() if stop == "excluded" else set(paths))
     if stop.startswith("missing"):
         def missing_git(*args, **kwargs):
             nonlocal tick
             if stop == "missing_timeout":
                 tick += timedelta(hours=1)
             return ""
-        monkeypatch.setattr(git_source, "git", missing_git)
+        monkeypatch.setattr(engine_verification.git_source, "git", missing_git)
     else:
-        monkeypatch.setattr(verification, "read_source", lambda *a, **kwargs: "dependency = True\n")
+        monkeypatch.setattr(engine_verification, "read_source", lambda *a, **kwargs: "dependency = True\n")
     if stop in {"budget", "missing_budget"}:
         with transaction() as db:
             run = db.get(ReviewRun, scenario["run"])
@@ -568,7 +555,7 @@ def test_verification_followups_keep_guards_and_usage(scenario, monkeypatch, sto
         if stop == "unknown":
             raise verification.VerificationOutputError("Unknown usage", {"tokens": None}, feedback={"field": "evidence[0]"})
         if stop == "repeat_citation":
-            raise verification.VerificationOutputError("Bad citation", {"tokens": 25}, feedback={"field": "evidence[0]"})
+            return {**RESULT, "evidence": [{"source_id": "unknown", "start_line": 1, "end_line": 1}]}, {"tokens": 25}
         with transaction() as db:
             if stop == "timeout":
                 tick += timedelta(hours=1)
@@ -588,7 +575,7 @@ def test_verification_followups_keep_guards_and_usage(scenario, monkeypatch, sto
         return {**RESULT, "verdict": "uncertain", "required_sources": [
             {"revision": "current", "path": f"helper{len(calls)}.py"},
         ]}, {"tokens": None if stop == "missing_unknown" else 25}
-    monkeypatch.setattr(verification, "mortis_verify", infer)
+    route_engine_requests(monkeypatch, infer)
     row, finding, _ = perform(scenario)
     assert len(calls) == (3 if stop in {"three_passes", "missing", "excluded"} else 2 if stop == "repeat_citation" else 1)
     assert row.verdict == "uncertain" and finding.desired_status is None
@@ -598,72 +585,11 @@ def test_verification_followups_keep_guards_and_usage(scenario, monkeypatch, sto
         assert "three passes" in row.result["explanation"]
 
 
-@pytest.mark.parametrize("bad", ["excluded", "missing", "symlink", "binary", "oversize", "traversal", "already_loaded", "file_limit"])
-def test_dependency_loading_keeps_source_boundaries(tmp_path, monkeypatch, bad):
-    context = copy.deepcopy(CONTEXT)
-    if bad == "file_limit":
-        context["diff_only_paths"] = [f"changed{index}.py" for index in range(99)]
-    path = "../secret" if bad == "traversal" else "src/retry.py" if bad == "already_loaded" else "helper.py"
-    monkeypatch.setattr(verification, "filter_context", lambda _r, _e, paths, *a, **kwargs: set() if bad == "excluded" else set(paths))
-    commands = []
-    def git(repo, env, *args, **kwargs):
-        commands.append(args)
-        assert HEAD in args if args[0] == "ls-tree" else args[1] == HEAD + ":" + path
-        if args[0] == "ls-tree":
-            if bad == "missing":
-                return ""
-            return f"{'120000' if bad == 'symlink' else '100644'} blob {'a' * 40}\thelper.py"
-        return "\x00binary" if bad == "binary" else "x" * 1_500_001
-    monkeypatch.setattr(git_source, "git", git)
-    with pytest.raises(ValueError) as error:
-        verification.expand_context(tmp_path, {}, context, [{"revision": "current", "path": path}], {}, lambda: False)
-    if bad in {"missing", "symlink"}:
-        assert path in str(error.value) and HEAD in str(error.value)
-    if bad in {"excluded", "traversal", "already_loaded", "file_limit"}:
-        assert not commands
-
-
-def test_requested_original_dependency_uses_pinned_revision(tmp_path, monkeypatch):
-    context = copy.deepcopy(CONTEXT)
-    context["diff_only_paths"] = ["helper.py"]
-    monkeypatch.setattr(verification, "filter_context", lambda _r, _e, paths, *a, **kwargs: set(paths))
-    reads = []
-    def read(repo, env, sha, path, stopped):
-        reads.append((sha, path))
-        return "old dependency\n"
-    monkeypatch.setattr(verification, "read_source", read)
-    source = {"revision": "original", "path": "helper.py"}
-    verification.expand_context(tmp_path, {}, context, [source, source], {}, lambda: False)
-    assert reads == [(CONTEXT["original_sha"], "helper.py")]
-    assert context["sources"]["original"]["helper.py"] == "old dependency\n"
-    assert "helper.py" not in context["sources"]["current"]
-    assert not context["diff_only_paths"]
-    assert 'original source: "helper.py"' in verification.evidence_bundle(context)
-    assert "1 | old dependency" in verification.evidence_bundle(context)
-
-
-@pytest.mark.parametrize("task", ["assessment", "verification"])
-@pytest.mark.parametrize("extra_permitted", [False, True])
-def test_excluded_evidence_does_not_consume_source_capacity(tmp_path, monkeypatch, task, extra_permitted):
-    context = {"sources": {"current": {f"source{i}.py": "safe" for i in range(100)}}, "diff": ""}
-    requested = ["private.yml", *(["helper.py"] if extra_permitted else [])]
-    monkeypatch.setattr(verification, "filter_context", lambda _r, _e, paths, *a, **kwargs: set(paths) - {"private.yml"})
-    monkeypatch.setattr(verification, "read_source", lambda *a, **kwargs: pytest.fail("No further source may be loaded"))
-    error = ValueError if extra_permitted else verification.ResultValidationError
-    with pytest.raises(error, match="100-source-file" if extra_permitted else "excluded.*private.yml"):
-        if task == "assessment":
-            assessment.expand_context(tmp_path, {}, SimpleNamespace(config={"settings": {}}, base_sha="b" * 40, head_sha=HEAD), context, requested, lambda: False)
-        else:
-            verification.expand_context(tmp_path, {}, context,
-                [{"revision": "current", "path": path} for path in requested], {}, lambda: False)
-    assert len(context["sources"]["current"]) == 100
-
-
 @pytest.mark.parametrize("verdict,count,path", [("fixed", 1, "helper.py"), ("uncertain", 11, "helper.py"), ("uncertain", 1, "../secret")])
 def test_dependency_requests_cannot_claim_a_fix_or_escape_limits(verdict, count, path):
     raw = {**RESULT, "verdict": verdict, "required_sources": [{"revision": "current", "path": path}] * count}
     with pytest.raises(ValueError):
-        verification.validate_response(raw, CONTEXT)
+        engine_verification.validate_response(raw, CONTEXT)
 
 
 @pytest.mark.parametrize("known", [False, True])
@@ -671,9 +597,9 @@ def test_correction_failure_accounts_for_previous_consumption(scenario, monkeypa
     calls = []
     def infer(*args, **kwargs):
         calls.append(args[3])
-        raise verification.VerificationOutputError("Invalid citation", {"tokens": 25 if len(calls) == 1 or known else None},
-                                                   feedback={"field": "evidence[0]"})
-    monkeypatch.setattr(verification, "mortis_verify", infer)
+        return ({**RESULT, "evidence": [{"source_id": "unknown", "start_line": 1, "end_line": 1}]},
+                {"tokens": 25 if len(calls) == 1 or known else None})
+    route_engine_requests(monkeypatch, infer)
     row, finding, _ = perform(scenario)
     assert len(calls) == 2 and calls[1] == calls[0] - 25
     assert row.status == "failed" and row.usage == {"tokens": 50 if known else None}
@@ -681,14 +607,14 @@ def test_correction_failure_accounts_for_previous_consumption(scenario, monkeypa
 
 
 def test_unchanged_code_or_suggestion_match_is_not_fix_proof():
-    assert verification.validate_result(RESULT, {**CONTEXT, "diff": ""})["verdict"] == "uncertain"
+    assert engine_verification.validate_result(RESULT, {**CONTEXT, "diff": ""})["verdict"] == "uncertain"
 
 
 @pytest.mark.parametrize("failure", [ValueError("missing context"), RunnerBlocked("quota"), TimeoutError("time limit"), RuntimeError("provider-secret")])
 def test_verification_failures_preserve_new_review(scenario, monkeypatch, failure):
     def fail(*a, **kwargs):
         raise failure
-    monkeypatch.setattr(verification, "mortis_verify", fail)
+    route_engine_requests(monkeypatch, fail)
     row, finding, run = perform(scenario)
     assert row.verdict == "uncertain" and row.status == "failed"
     assert finding.status == "open" and finding.desired_status is None
@@ -842,7 +768,7 @@ def test_interrupted_verification_reservation_is_not_reissued(scenario, monkeypa
         row = db.scalar(select(FindingVerification))
         if not parallel:
             row.status, row.usage = "running", copy.deepcopy(usage)
-    monkeypatch.setattr(verification, "mortis_verify", lambda *a, **k: pytest.fail("Interrupted inference was reissued"))
+    route_engine_requests(monkeypatch, lambda *a, **k: pytest.fail("Interrupted inference was reissued"))
     perform_review(scenario["run"])
     if parallel:
         with transaction() as db:
@@ -901,7 +827,7 @@ def test_unlimited_verification_preserves_other_allowances(scenario, monkeypatch
         assert remaining is None if timeout is None else 0 < remaining <= 890
         assert not stopped()
         return RESULT, {"tokens": 75}
-    monkeypatch.setattr(verification, "mortis_verify", verify)
+    route_engine_requests(monkeypatch, verify)
     row, _, run = perform(scenario)
     assert row.status == "completed" and row.usage == {"tokens": 75} and run.status == "completed"
 
@@ -914,7 +840,7 @@ def test_unlimited_unknown_consumption_is_not_zero_or_retried(scenario, monkeypa
     def fail(*args, **kwargs):
         calls.append(True)
         raise ValueError("Consumption unknown")
-    monkeypatch.setattr(verification, "mortis_verify", fail)
+    route_engine_requests(monkeypatch, fail)
     row, _, _ = perform(scenario)
     assert row.status == "failed" and row.usage == {"tokens": None}
     with transaction() as db:
@@ -927,7 +853,7 @@ def test_verification_reports_gateway_budget_refusal(scenario, monkeypatch):
     def fail(*args, **kwargs):
         raise InferenceBudgetError("The stage token budget cannot admit this request", {"tokens": 0})
 
-    monkeypatch.setattr(verification, "mortis_verify", fail)
+    route_engine_requests(monkeypatch, fail)
     row, _, run = perform(scenario)
     assert row.status == "failed" and row.usage == {"tokens": 0}
     assert "The stage token budget cannot admit this request" in row.error
@@ -965,15 +891,18 @@ def test_parallel_fix_verification_refills_and_fences_results(scenario, monkeypa
         target = next(row for row in rows if row.finding_id == finding_id)
         target.created_at = rows[0].created_at - timedelta(seconds=1)
         ordered = [target.id, *(row.id for row in rows if row.id != target.id)]
+        row_of = {db.get(Occurrence, row.occurrence_id).snapshot["content"]: row.id for row in rows}
     initial, fast, replacement = set(ordered[:4]), ordered[1], ordered[4]
+    monkeypatch.setattr(engine_verification, "build_context", lambda repo, env, original, *a, **kwargs: {
+        **copy.deepcopy(CONTEXT), "finding": {**CONTEXT["finding"], "content": original["content"]}})
     barrier, lock, release, refilled, unknown_saved = Barrier(4), Lock(), Event(), Event(), Event()
     started = set()
     allowances = {}
     active = peak = 0
 
-    def verify(_connection, _credentials, _context, allowance, _remaining, _stopped, *, task_key, **kwargs):
+    def verify(_connection, _credentials, context, allowance, _remaining, _stopped, **kwargs):
         nonlocal active, peak
-        identity = task_key.removeprefix("verify:")
+        identity = row_of[context["finding"]["content"]]
         with lock:
             assert identity not in started
             started.add(identity)
@@ -1001,7 +930,7 @@ def test_parallel_fix_verification_refills_and_fences_results(scenario, monkeypa
         if kwargs.get("usage") == {"tokens": None}:
             unknown_saved.set()
 
-    monkeypatch.setattr(verification, "mortis_verify", verify)
+    route_engine_requests(monkeypatch, verify)
     monkeypatch.setattr(verification, "finish", finish)
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(jobs.execute_job.run, job_id)
@@ -1152,15 +1081,15 @@ def test_context_uses_original_git_objects_and_tracks_renames(tmp_path, monkeypa
     def select_paths(repo, env, sources, options, stopped):
         seen.append(sources)
         return set(sources) - {"private.py", "file-secret.py"}
-    monkeypatch.setattr(verification, "filter_context", select_paths)
+    monkeypatch.setattr(engine_verification, "filter_context", select_paths)
     finding = {**COMMENT, "path": "missing.py" if change == "missing" else "original.py"}
-    args = (root, child_environment(), {}, finding, original, head,
+    args = (root, child_environment(), finding, original, head,
             RepoSettings(delegated_context_bytes=byte_budget).model_dump(), lambda: False)
     if change in {"missing", "symlink"}:
         with pytest.raises(ValueError, match="not a regular file"):
-            verification.build_context(*args)
+            engine_verification.build_context(*args)
     else:
-        context = verification.build_context(*args)
+        context = engine_verification.build_context(*args)
         assert context["sources"]["original"]["original.py"].startswith("while True:")
         assert context["original_sha"] == original and context["head_sha"] == head
         assert len(seen) == 1
@@ -1181,7 +1110,7 @@ def test_manual_change_during_analysis_invalidates_fixed_result(scenario, monkey
         with transaction() as db:
             reviews.request_finding_status(db, db.get(Finding, scenario["finding"]), "open", db.get(User, 7), "Investigating")
         return RESULT, {"tokens": 50}
-    monkeypatch.setattr(verification, "mortis_verify", changed)
+    route_engine_requests(monkeypatch, changed)
     row, finding, _ = perform(scenario)
     assert row.verdict == "fixed" and row.resolution == "skipped"
     assert finding.desired_status == "open" and scenario["mutations"] == []
@@ -1192,7 +1121,7 @@ def test_new_commit_during_analysis_never_resolves(scenario, monkeypatch):
         with transaction() as db:
             reviews.upsert_pr(db, db.get(Repository, 22), remote("d" * 40))
         return RESULT, {"tokens": 50}
-    monkeypatch.setattr(verification, "mortis_verify", push)
+    route_engine_requests(monkeypatch, push)
     row, finding, run = perform(scenario)
     assert row.status == "skipped" and finding.desired_status is None
     assert run.status == "superseded"
@@ -1204,7 +1133,7 @@ def test_worker_attempt_fences_stale_verification_result(scenario, monkeypatch):
             run = db.get(ReviewRun, scenario["run"])
             run.progress = {**run.progress, "execution": "new-worker"}
         return RESULT, {"tokens": 50}
-    monkeypatch.setattr(verification, "mortis_verify", replaced)
+    route_engine_requests(monkeypatch, replaced)
     row, finding, _ = perform(scenario)
     assert row.result is None and finding.desired_status is None
 
@@ -1217,7 +1146,7 @@ def test_unknown_or_incomplete_thread_never_resolves(scenario):
 
 
 def test_false_positive_retains_dismissal_workflow(scenario, monkeypatch, client):
-    monkeypatch.setattr(verification, "mortis_verify", lambda *a, **kwargs: ({**RESULT, "original_issue_present": False, "dismissal_recommended": True}, {"tokens": 50}))
+    route_engine_requests(monkeypatch, lambda *a, **kwargs: ({**RESULT, "original_issue_present": False, "dismissal_recommended": True}, {"tokens": 50}))
     row, finding, _ = perform(scenario)
     assert row.verdict == "uncertain" and finding.status == "open" and not finding.desired_status
     detail = client.get(f"/api/v1/findings/{finding.id}").json()
@@ -1452,7 +1381,7 @@ def test_verification_cancellation_keeps_finding_open(scenario, monkeypatch, cli
     def cancelled(*args, **kwargs):
         assert client.post(f"/api/v1/runs/{scenario['run']}/cancel").status_code == 200
         return RESULT, {"tokens": 50}
-    monkeypatch.setattr(verification, "mortis_verify", cancelled)
+    route_engine_requests(monkeypatch, cancelled)
     row, finding, run = perform(scenario)
     assert row.status == "skipped" and run.status == "cancelled"
     assert finding.status == "open" and not finding.desired_status
@@ -1471,7 +1400,7 @@ def test_late_sync_failure_does_not_overwrite_confirmed_resolution(scenario):
 def test_empty_stop_message_records_uncertain_without_discarding_review(scenario, monkeypatch):
     def stopped(*args, **kwargs):
         raise ReviewStopped()
-    monkeypatch.setattr(verification, "mortis_verify", stopped)
+    route_engine_requests(monkeypatch, stopped)
     row, finding, run = perform(scenario)
     assert row.status == "skipped" and row.verdict == "uncertain"
     assert row.error == "Verification did not complete."
@@ -1552,7 +1481,7 @@ def test_context_failure_does_not_spend_the_next_findings_allowance(scenario, mo
         if len(contexts) == 1:
             raise ValueError("Necessary context is unavailable")
         return copy.deepcopy(CONTEXT)
-    monkeypatch.setattr(verification, "build_context", context)
+    monkeypatch.setattr(engine_verification, "build_context", context)
     perform_review(scenario["run"])
     with transaction() as db:
         rows = list(db.scalars(select(FindingVerification)))
@@ -1579,7 +1508,7 @@ def test_invalid_provider_output_keeps_known_usage_or_unknown_reservation(scenar
         if known_usage:
             raise verification.VerificationOutputError("Missing verdict", {"tokens": 25})
         raise ValueError("Unknown provider consumption")
-    monkeypatch.setattr(verification, "mortis_verify", fail)
+    route_engine_requests(monkeypatch, fail)
     row, finding, run = perform(scenario)
     assert row.usage["tokens"] == (25 if known_usage else run.config["settings"]["token_budget"] - 100 if kind == "api" else None)
     assert row.verdict == "uncertain" and finding.status == "open"
@@ -1703,10 +1632,10 @@ def test_resolution_permission_is_explicit_and_graphql_keeps_rejection(monkeypat
 def test_verifier_diagnostics_are_actionable_and_redacted(scenario, monkeypatch):
     raw = {**RESULT, "original_issue_present": "true"}
     with pytest.raises(ValueError, match="original_issue_present: bool_type"):
-        verification.validate_result(raw, CONTEXT)
+        engine_verification.validate_result(raw, CONTEXT)
     def fail(*args, **kwargs):
         raise verification.VerificationOutputError("Invalid response: provider-secret", {"tokens": 17})
-    monkeypatch.setattr(verification, "mortis_verify", fail)
+    route_engine_requests(monkeypatch, fail)
     row, finding, _ = perform(scenario)
     assert "provider-secret" not in row.error and "[redacted]" in row.error
     assert row.usage == {"tokens": 17} and finding.status == "open"
@@ -1779,7 +1708,7 @@ def test_fix_verification_validates_against_redacted_request_context(scenario, m
     original = copy.deepcopy(CONTEXT)
     for sources in original["sources"].values():
         sources["src/retry.py"] = sources["src/retry.py"].replace("\n", f" # {credential}\n", 1)
-    monkeypatch.setattr(verification, "build_context", lambda *a, **kwargs: copy.deepcopy(original))
+    monkeypatch.setattr(engine_verification, "build_context", lambda *a, **kwargs: copy.deepcopy(original))
     calls = []
     def response(supplied):
         result = copy.deepcopy(RESULT)
@@ -1788,7 +1717,7 @@ def test_fix_verification_validates_against_redacted_request_context(scenario, m
             assert credential not in evidence["quote"] and "[redacted]" in evidence["quote"]
         calls.append(supplied)
         return result, {"tokens": 50}
-    monkeypatch.setattr(verification, "mortis_verify", lambda *args, **kwargs: response(args[2]))
+    route_engine_requests(monkeypatch, lambda *args, **kwargs: response(args[2]))
     row, finding, _ = perform(scenario)
     assert row.status == "completed" and row.verdict == "fixed" and row.usage == {"tokens": 50}
     assert len(calls) == 1 and finding.desired_status == "resolved"

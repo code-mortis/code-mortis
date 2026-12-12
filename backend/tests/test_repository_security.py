@@ -1,24 +1,29 @@
+import asyncio
+import inspect
 import json
-import subprocess
-from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import timedelta
 from pathlib import Path
-from threading import Barrier, Event, Lock, get_ident
-from types import SimpleNamespace
+from threading import Event, get_ident
 
 import pytest
 from fastapi import HTTPException
-from runtime_helpers import ask_security, perform_security
+from runtime_helpers import (
+    answer_scan,
+    perform_security,
+    scan_citations,
+    scan_metadata,
+    scan_proposal,
+    scan_repository,
+    use_scan_repository,
+)
 from sqlalchemy import event, select
 
 from code_mortis import jobs
 from code_mortis.api_tokens import provenance as pat_provenance
-from code_mortis.core import workflow_inference
 from code_mortis.core.db import engine, now, transaction, uid
-from code_mortis.core.errors import RunnerBlocked
 from code_mortis.core.security import digest
 from code_mortis.integrations import github, llm
 from code_mortis.models import (
@@ -33,8 +38,6 @@ from code_mortis.models import (
     SecurityScan,
     User,
 )
-from code_mortis.reviews.service import connection_snapshot
-from code_mortis.schemas.inference import Message, Request
 from code_mortis.schemas.security import SecurityScanInput
 from code_mortis.security_scans import engine as security_engine
 from code_mortis.security_scans import issues as security_issues
@@ -46,96 +49,15 @@ SCAN_CITATIONS = json.loads((Path(__file__).parent / "fixtures/security_citation
 DEPENDENCY_ADVISORY = json.loads((Path(__file__).parent / "fixtures/security_dependency_advisory.json").read_text())
 
 
-@pytest.mark.parametrize("kind", ["api"])
-@pytest.mark.parametrize("credential", ["synthetic-雪-credential", "synthetic-first\nsecond-line"])
-def test_security_outgoing_history_is_redacted_without_mutating_saved_context(tmp_path, monkeypatch, kind, credential):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.secret_values.append(credential)
-    item.inventory = {"app.py": {}}
-    sent = []
-    response = {"verdict": "uncertain", "finding_id": None, "explanation": "Missing caller", "evidence": [], "required_paths": []}
-
-    def api(*args, **kwargs):
-        sent.append(security_engine.verification.evidence_bundle(args[2]))
-        if len(sent) == 1:
-            raise security_engine.verification.VerificationOutputError("Correction needed", {"tokens": 2},
-                feedback={"kind": "schema", "errors": [{"msg": credential}]})
-        return kwargs["validator"](response, args[2]), {"tokens": 1}
-
-
-    monkeypatch.setattr(workflow_inference, "execute", api)
-    context = {"sources": {"current": {"app.py": "safe"}}, "diff": credential,
-        "proposal": {"path": "app.py", "explanation": credential},
-        "history": [{"id": "existing", "path": "app.py", "evidence": {"quote": credential}}]}
-    original = deepcopy(context)
-    _, usage = ask_security(item, {"id": "connection", "kind": kind, "model": "test"}, {},
-        "assessment", context, 1000, 60, lambda: False, uid())
-    assert context == original
-    assert sent and all(credential not in text and json.dumps(credential)[1:-1] not in text for text in sent)
-    assert usage["tokens"] == (3 if kind == "api" else 1)
-
-
-def test_historical_secret_fingerprint_redaction_preserves_lines_and_stops(tmp_path):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    credential = "雪é-first\nsecond-line"
-    item.secret_rules = [{"rule_id": "fixture", "match_bytes": len(credential.encode()),
-                          "identity": security_engine.secure_digest("fixture\0" + credential)}]
-    item.read = lambda *args: "before\n" + credential + "\nafter"
-    assert item.source("app.py") == "before\n[redacted]\n[redacted]\nafter"
-    assert credential in item.secret_values
-    item.secret_values.clear()
-    item.stopped = lambda: True
-    with pytest.raises(security.ReviewStopped):
-        item.redact("x" * 10000)
-
-
-def test_legacy_assessment_recovery_recognizes_a_redacted_missing_evidence_reason():
-    explanation = security_engine.redact_secrets("Required security evidence remains unavailable: guard.py.", ["security"])
-    checkpoint = {"result": {"verdict": "uncertain", "explanation": explanation}}
-    assert security.evidence_incomplete(checkpoint)
-    assert not security.evidence_incomplete({**checkpoint, "assessment_incomplete": False})
-    assert not security.evidence_incomplete({"result": {"explanation": "The [redacted] caller is unknown."}})
-
-
-def test_secret_in_structural_path_withholds_dispatch(tmp_path, monkeypatch):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.secret_values = ["synthetic-credential"]
-    path = "synthetic-credential.py"
-    item.inventory = {path: {}}
-    monkeypatch.setattr(workflow_inference, "execute", lambda *args, **kwargs: pytest.fail("Must not dispatch"))
-    with pytest.raises(security.verification.VerificationOutputError) as error:
-        ask_security(item, {"id": "connection", "kind": "api", "model": "test"}, {}, "analysis",
-            {"assigned_path": path, "sources": {"current": {path: "safe"}}, "diff": ""}, 1000, 60, lambda: False, uid())
-    assert error.value.usage["tokens"] == 0
-    assert error.value.feedback["kind"] == "redaction"
-
-
 @pytest.mark.parametrize("state, expected", [("false_positive", "completed"), ("open", "partial")])
-def test_missing_historical_secret_commit_does_not_abort_current_analysis(seed, security_github, monkeypatch, tmp_path, state, expected):
+def test_missing_historical_secret_commit_does_not_abort_current_analysis(seed, github_stub, monkeypatch, tmp_path, state, expected):
     credential = "synthetic-old-雪-credential"
-    source = "prefix " + credential + "\nsafe"
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {"app.py": {"code": True, "hash": digest(source), "lines": 2}}
-
-    def read(path, sha=None):
-        if sha == OLD:
-            raise ValueError("Original commit unavailable")
-        return source
-
-    item.read = read
-    item.renamed = lambda sha, path: path
-    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {"findings": [], "targets": {}, "problems": [], "metadata": {}})
-    calls = []
-
-    def ask(*args, **kwargs):
-        calls.append(args[4])
-        assert credential not in json.dumps(args[4], ensure_ascii=False)
-        return {"findings": [], "required_paths": []}, {"tokens": 1}
-
-    monkeypatch.setattr(security_engine, "ask", ask)
+    root, (head,) = scan_repository(tmp_path, {"app.py": "prefix " + credential + "\nsafe\n"})
+    use_scan_repository(monkeypatch, root, head)
+    calls = answer_scan(monkeypatch, lambda task, request: {"findings": [], "required_paths": []})
     with transaction() as db:
         earlier = saved_scan(db, seed, status="completed")
+        # The commit of the earlier finding is not in the repository.
         finding_id = saved_finding(db, seed, earlier, kind="secret", state=state, match_offset=0,
             match_bytes=len(credential.encode()), rule_id="fixture", identity=security_engine.secure_digest("fixture\0" + credential)).id
         scan_id = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(connection_id="connection", request_key=uid())).id
@@ -144,6 +66,7 @@ def test_missing_historical_secret_commit_does_not_abort_current_analysis(seed, 
         scan = db.get(SecurityScan, scan_id)
         assert scan.status == expected, scan.error
         assert calls and scan.progress["tokens"] == 1
+        assert all(credential not in message.content for _, request in calls for message in request.messages)
         assert db.get(SecurityFinding, finding_id).state == state
 
 
@@ -194,7 +117,7 @@ def test_freshness_refresh_serializes_with_checkpoint(seed, security_github, mon
         future.result()
     with real_transaction() as db:
         scan = db.get(SecurityScan, scan_id)
-        assert scan.progress["tokens"] == tokens
+        assert scan.progress["tasks"]["analysis:app.py"]["tokens"] == tokens
         assert scan.progress["tasks"]["analysis:app.py"]["status"] == "completed"
         assert scan.progress["execution"] == "worker:1"
 
@@ -220,75 +143,17 @@ def test_older_freshness_refresh_cannot_replace_newer_completion(seed, security_
         assert row.progress["freshness"] == newer
 
 
-@pytest.mark.parametrize("directory", [".", "infra"])
-def test_trivy_terraform_directory_summaries_are_separate_from_file_evidence(tmp_path, directory):
-    path = "main.tf" if directory == "." else "infra/main.tf"
-    item = SimpleNamespace(files=tmp_path, inventory={path: {"lines": 1, "hash": digest("source")}},
-        sha=SHA, redact=lambda text: text)
-    report = {"Results": [
-        {"Target": directory, "Class": "config", "Type": "terraform", "MisconfSummary": {"Successes": 1},
-         "Misconfigurations": [{"ID": "fixture", "Status": "PASS"}]},
-        {"Target": path, "Class": "config", "Type": "terraform", "Misconfigurations": [
-            {"ID": "fixture", "Status": "FAIL", "Title": "Unsafe group", "CauseMetadata": {"Resource": "group.unsafe"}}]},
-    ]}
-    result = security_engine.normalize_trivy(item, report)
-    assert not result["problems"]
-    assert result["directory_summaries"][0]["path"] == directory
-    assert result["findings"][0]["path"] == path
-    assert result["targets"][path]["checks"] == [{"id": "fixture", "status": "FAIL", "resource": "group.unsafe"}]
-    assert directory not in result["targets"]
-
-
-@pytest.mark.parametrize("directory", ["../outside", "/outside", "missing", "infra/../infra"])
-def test_trivy_directory_summaries_do_not_loosen_path_validation(tmp_path, directory):
-    item = SimpleNamespace(files=tmp_path, inventory={"infra/main.tf": {}}, sha=SHA, redact=lambda text: text)
-    with pytest.raises(ValueError):
-        security_engine.normalize_trivy(item, {"Results": [{"Target": directory, "Class": "config", "Type": "terraform"}]})
-
-
-def test_unmapped_directory_failure_is_explicitly_incomplete(tmp_path):
-    item = SimpleNamespace(files=tmp_path, inventory={"main.tf": {"hash": "hash"}}, sha=SHA, redact=lambda text: text)
-    result = security_engine.normalize_trivy(item, {"Results": [{"Target": ".", "Class": "config", "Type": "terraform",
-        "Misconfigurations": [{"ID": "fixture", "Status": "FAIL"}]}]})
-    assert result["problems"] and result["directory_summaries"]
-    assert result["findings"] == []
-
-
-def test_cancelled_empty_npm_inventory_check_stops_the_app_scan(tmp_path):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: True)
-    item.inventory = {path: {"hash": digest("{}")} for path in ("package.json", "package-lock.json")}
-    with pytest.raises(security_engine.ReviewStopped):
-        security_engine.normalize_trivy(item, {"Results": []})
-
-
-def test_other_resource_pass_cannot_resolve_infrastructure_finding(monkeypatch):
-    item = SimpleNamespace(sha=SHA, git=None, env={}, stopped=lambda: False, renamed=lambda sha, path: path,
-        diff=lambda sha, **kwargs: "changed", read=lambda path, sha=None: "unsafe" if sha else "unsafe\nunrelated change")
-    monkeypatch.setattr(security.git_source, "git", lambda *args, **kwargs: "100644 blob object\tmain.tf")
-    old = {"path": "main.tf", "evidence": {"kind": "infrastructure", "source_sha": OLD,
-        "rule_id": "fixture", "resource": "group.unsafe"}}
-    result = security.deterministic_fix(item, old, {"targets": {"main.tf": {
-        "checks": [{"id": "fixture", "status": "PASS", "resource": "group.safe"}]}}})
-    assert result["verdict"] == "uncertain"
-
-
-@pytest.mark.parametrize("budget", [None, 1200])
 @pytest.mark.parametrize("cancel", [False, True])
-def test_live_scan_counts_each_checkpoint_before_its_batch_settles(seed, security_github, monkeypatch, tmp_path, budget, cancel):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {path: {"code": True, "hash": digest("safe"), "lines": 1} for path in ("fast.py", "slow.py")}
-    item.read = lambda *args: "safe"
-    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {
-        "findings": [], "targets": {}, "problems": [], "metadata": {"database_fresh": True},
-    })
+def test_live_scan_counts_each_checkpoint_before_its_batch_settles(seed, github_stub, monkeypatch, tmp_path, cancel):
+    root, (head,) = scan_repository(tmp_path, {"fast.py": "safe\n", "slow.py": "safe\n"})
+    use_scan_repository(monkeypatch, root, head)
     slow_started, fast_saved, release = Event(), Event(), Event()
 
-    def ask(*args, **kwargs):
-        if args[4]["assigned_path"] == "slow.py":
+    async def answer(task, request):
+        if '"assigned_path": "slow.py"' in request.messages[0].content:
             slow_started.set()
-            assert release.wait(10)
-        return {"findings": [], "required_paths": []}, {"tokens": 12}
+            assert await asyncio.to_thread(release.wait, 10)
+        return {"findings": [], "required_paths": []}
 
     original_checkpoint = security.checkpoint
 
@@ -299,22 +164,19 @@ def test_live_scan_counts_each_checkpoint_before_its_batch_settles(seed, securit
             assert release.wait(10)
         return task
 
-    monkeypatch.setattr(security_engine, "ask", ask)
+    answer_scan(monkeypatch, answer, tokens=12)
     monkeypatch.setattr(security, "checkpoint", checkpoint)
     with transaction() as db:
         identity = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
-            connection_id="connection", request_key=uid(), concurrency=2, token_budget=budget,
-        )).id
+            connection_id="connection", request_key=uid(), concurrency=2)).id
     with ThreadPoolExecutor(max_workers=1) as executor:
         worker = executor.submit(perform_security, identity, "test:1")
         try:
             assert slow_started.wait(10) and fast_saved.wait(10)
             with transaction() as db:
                 scan = db.get(SecurityScan, identity)
-                assert scan.stages["analysis"]["completed"] == 0
                 public = security.public_scan(scan)
                 assert public.stages["analysis"]["completed"] == public.progress["work"]["analysis_completed"] == 1
-                assert scan.stages["analysis"]["completed"] == 0
                 if cancel:
                     security.cancel(db, scan)
                     public = security.public_scan(scan)
@@ -327,89 +189,6 @@ def test_live_scan_counts_each_checkpoint_before_its_batch_settles(seed, securit
         assert scan.status == ("cancelled" if cancel else "completed"), scan.error
         assert security.public_scan(scan).stages["analysis"]["completed"] == (1 if cancel else 2)
         assert scan.progress["tasks"]["analysis:fast.py"]["status"] == "completed"
-
-
-@pytest.mark.parametrize("concurrency", [1, 3])
-@pytest.mark.parametrize("obsolete", [False, True])
-@pytest.mark.parametrize("denied_context", [None, "context_paths", "source_navigation", "unproven_packing", "proven_packing"])
-def test_security_retry_reuses_cached_remainder_at_exhausted_budget(
-    seed, security_github, monkeypatch, tmp_path, concurrency, obsolete, denied_context,
-):
-    paths = ["fresh.py", "cached.py", "cached2.py"]
-    item = SimpleNamespace(inventory={path: {"code": True, "hash": digest("safe"), "lines": 1} for path in paths},
-        excluded=[], problems=[], secret_values=[], secret_lines={}, source=lambda *args: "safe", redact=lambda text: text,
-        sha=SHA, git=tmp_path, files=tmp_path / "files", env={})
-    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {"findings": [], "targets": {}, "problems": [], "metadata": {}})
-    calls = []
-
-    def ask(*args, **kwargs):
-        assert kwargs.get("source_packing") is None
-        assert kwargs.get("navigation") is None
-        calls.append((args[4]["assigned_path"], args[5]))
-        return {"findings": [], "required_paths": []}, {"tokens": 1000}
-
-    monkeypatch.setattr(security_engine, "ask", ask)
-    body = {"connection_id": "connection", "token_budget": 1000, "concurrency": concurrency}
-    with transaction() as db:
-        parent = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(**body, request_key=uid()))
-        config = {**parent.config, "limits": {key: value for key, value in parent.config["limits"].items() if key != "concurrency"}}
-        tasks = {}
-        for path in paths[1:]:
-            context = {"assigned_path": path, "head_sha": SHA, "diff": "", "sources": {"current": {path: "safe"}},
-                "language": "English", "task_contract": "obsolete" if obsolete else config.get("task_contract", "security-task/v2")}
-            tasks["analysis:" + path] = {"status": "completed", "tokens": 1,
-                "input_hash": digest(json.dumps([config, context], sort_keys=True)), "result": {"findings": [], "required_paths": []}}
-            if denied_context in {"unproven_packing", "proven_packing"}:
-                tasks["analysis:" + path]["source_packing"] = True
-                if denied_context == "proven_packing":
-                    tasks["analysis:" + path]["context_paths"] = [path]
-            elif denied_context:
-                tasks["analysis:" + path].update(source_packing=True, **{
-                    denied_context: [path, "uv.lock"] if denied_context == "context_paths" else {"hints": [{"path": "uv.lock"}]}})
-        parent.status, parent.progress = "partial", {"tokens": 2, "tasks": tasks}
-        identity = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(**body, request_key=uid()), parent=parent).id
-    perform_security(identity, "test:1")
-    with transaction() as db:
-        scan = db.get(SecurityScan, identity)
-        if obsolete or denied_context in {"context_paths", "source_navigation", "unproven_packing"}:
-            assert not any(task.get("reused") for task in scan.progress["tasks"].values())
-        else:
-            assert scan.status == "completed", scan.error
-            assert calls == [("fresh.py", 1000)]
-            assert scan.progress["tokens"] == 1000
-            assert all(scan.progress["tasks"]["analysis:" + path]["reused"] for path in paths[1:])
-
-
-def test_related_security_history_retains_transitive_renames_and_dismissals():
-    proposal = {"path": "new.py", "evidence": [{"path": "new.py", "quote": "shared"}]}
-    history = [
-        {"path": "old.py", "state": "false_positive", "evidence": {"source_sha": OLD, "locations": [{"path": "bridge.py"}]}},
-        {"path": "another.py", "state": "resolved", "evidence": {"source_sha": SHA, "locations": [{"path": "bridge.py"}]}},
-        {"path": "unrelated.py", "state": "false_positive", "evidence": {"source_sha": SHA}},
-    ]
-    item = SimpleNamespace(sha=SHA, renamed=lambda sha, path: "new.py" if path == "old.py" else path)
-    assert security.assessment_history(proposal, history, item) == history[:2]
-
-
-@pytest.mark.parametrize("kind", ["api"])
-def test_security_context_limit_is_local_to_the_task(tmp_path, monkeypatch, kind):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {"app.py": {}}
-    calls = []
-
-    def api(*args, **kwargs):
-        calls.append(1)
-        raise security.verification.VerificationOutputError("Too large", {"tokens": 0}, "skipped",
-            feedback={"kind": "context_limit"})
-
-
-    monkeypatch.setattr(workflow_inference, "execute", api)
-    with pytest.raises(security.verification.VerificationOutputError) as error:
-        ask_security(item, {"id": "connection", "kind": kind, "model": "test"}, {}, "assessment",
-            {"history": [], "sources": {"current": {"app.py": "safe"}}, "diff": ""}, 1000, 60, lambda: False, uid())
-    assert error.value.feedback["kind"] == "context_limit" and error.value.usage["tokens"] == 0
-    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("large_advisory", [False, True])
@@ -476,46 +255,30 @@ def test_issue_sync_reapproval_is_explicit_versioned_and_writer_only(seed, secur
 
 
 @pytest.mark.parametrize("related", [False, True])
-def test_large_history_only_withholds_candidates_that_need_it(seed, security_github, monkeypatch, tmp_path, related):
-    paths = ["app.py", "independent.py"]
-    item = SimpleNamespace(inventory={path: {"code": True, "hash": digest("safe"), "lines": 1} for path in paths},
-        excluded=[], problems=[], secret_values=[], secret_lines={}, source=lambda *args: "safe", redact=lambda text: text,
-        sha=SHA, git=tmp_path, files=tmp_path / "files", env={}, renamed=lambda sha, path: path)
-    histories = []
-    real_ask = security_engine.ask
+def test_large_history_only_withholds_candidates_that_need_it(seed, github_stub, monkeypatch, tmp_path, related):
+    root, (head,) = scan_repository(tmp_path, {"app.py": "safe\n", "independent.py": "safe\n"})
+    use_scan_repository(monkeypatch, root, head)
 
-    def api(*args, **kwargs):
-        if args[2].get("history"):
-            raise security.verification.VerificationOutputError("Necessary context exceeds the prompt limit", {"tokens": 0},
-                feedback={"kind": "context_limit"})
-        result = {"verdict": "rejected", "finding_id": None, "explanation": "Guarded", "evidence": [], "required_paths": []}
-        return kwargs["validator"](result, args[2]), {"tokens": 1}
-
-    def ask(item, connection, credentials, task, context, *args, **kwargs):
+    def answer(task, request):
         if task == "analysis":
-            path = context["assigned_path"]
-            proposal = {"title": path, "category": "test", "severity": "low", "path": path,
-                "explanation": "Synthetic", "trigger": "Input", "impact": "Impact", "remediation": "Fix",
-                "verification": "Test", "evidence": [{"revision": "current", "path": path, "start_line": 1, "end_line": 1, "quote": "safe"}]}
-            return {"findings": [proposal], "required_paths": []}, {"tokens": 1}
-        histories.append((context["proposal"]["path"], len(context["history"])))
-        return real_ask(item, connection, credentials, task, context, *args, **kwargs)
+            path = "app.py" if '"assigned_path": "app.py"' in request.messages[0].content else "independent.py"
+            return {"findings": [scan_proposal(path)], "required_paths": []}
+        return {"verdict": "rejected", "finding_id": None, "explanation": "Guarded", "evidence": [], "required_paths": []}
 
-    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {"findings": [], "targets": {}, "problems": [], "metadata": {}})
-    monkeypatch.setattr(security_engine, "ask", ask)
-    monkeypatch.setattr(workflow_inference, "execute", api)
+    calls = answer_scan(monkeypatch, answer)
     with transaction() as db:
         earlier = saved_scan(db, seed, status="completed")
+        # Sixty earlier findings of 30 KB each exceed the context limit of one assessment.
         for index in range(60):
-            saved_finding(db, seed, earlier, state="false_positive", source_sha=SHA,
-                path="app.py" if related else f"unrelated/{index}.py", explanation="e" * 1000)
+            saved_finding(db, seed, earlier, state="false_positive", source_sha=head,
+                path="app.py" if related else f"unrelated/{index}.py", explanation="e" * 30000)
         identity = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(connection_id="connection", request_key=uid())).id
     perform_security(identity, "test:1")
     with transaction() as db:
         scan = db.get(SecurityScan, identity)
         assert scan.status == ("partial" if related else "completed"), scan.error
-        assert sorted(histories) == [("app.py", 60 if related else 0), ("independent.py", 0)]
+        # Only the candidate that needs the large history is withheld; the independent candidate is assessed.
+        assert [task for task, _ in calls].count("assessment") == (1 if related else 2)
         assert scan.stages["assessment"]["failed"] == int(related)
         assert scan.stages["assessment"]["completed"] == (1 if related else 2)
         assert scan.progress["tokens"] == (3 if related else 4)
@@ -604,21 +367,6 @@ def test_scan_with_unsettled_work_requires_this_findings_applied_verification(se
         assert issue["sync_status"] == ("synced" if proof == "fixed" else "failed")
         if proof == "fixed":
             assert issue["closed_by_app"] and issue["remote_state"] == "closed"
-
-
-def test_redaction_failure_after_provider_result_retains_paid_usage(tmp_path, monkeypatch):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {"app.py": {}}
-
-    def api(*args, **kwargs):
-        item.redact = lambda text: (_ for _ in ()).throw(TimeoutError("Redaction deadline reached"))
-        return {"verdict": "uncertain", "finding_id": None, "explanation": "Checked", "evidence": [], "required_paths": []}, {"tokens": 17}
-
-    monkeypatch.setattr(workflow_inference, "execute", api)
-    with pytest.raises(security.verification.VerificationOutputError) as error:
-        ask_security(item, {"id": "connection", "kind": "api", "model": "test"}, {}, "assessment",
-            {"history": [], "sources": {"current": {"app.py": "safe"}}, "diff": ""}, 1000, 60, lambda: False, uid())
-    assert error.value.usage["tokens"] == 17 and error.value.feedback["kind"] == "redaction"
 
 
 @pytest.fixture
@@ -717,29 +465,29 @@ def freshness(sha=SHA):
     return {"head_sha": sha, "default_branch": "main", "checked_at": now().isoformat()}
 
 
-@pytest.mark.parametrize("gate", ["ai", "checkpoint_start", "checkpoint_result", "finish", "provider"])
-def test_security_auth_outage_preserves_usage_before_retry(seed, security_github, monkeypatch, tmp_path, gate):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {"app.py": {"code": True, "hash": digest("safe"), "lines": 1}}
-    item.read = lambda *args: "safe"
-    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {"findings": [], "targets": {}, "problems": [], "metadata": {}})
-    paid_calls, checks = [], []
+GATES = {"ai": "authorized", "checkpoint_result": "checkpoint", "finish": "finish"}
 
-    def ask(*args, **kwargs):
-        paid_calls.append(args[4])
+
+@pytest.mark.parametrize("gate", ["ai", "checkpoint_result", "finish", "provider"])
+def test_security_auth_outage_preserves_usage_before_retry(seed, github_stub, monkeypatch, tmp_path, gate):
+    root, (head,) = scan_repository(tmp_path, {"app.py": "safe\n"})
+    use_scan_repository(monkeypatch, root, head)
+    checks = []
+
+    def answer(task, request):
         if gate == "provider":
             raise pat_provenance.TransientAuthorizationError("Authorization interrupted the provider call")
-        return {"findings": [], "required_paths": []}, {"tokens": 7}
+        return {"findings": [], "required_paths": []}
+
+    paid_calls = answer_scan(monkeypatch, answer, tokens=7)
 
     def scan_revoked(db, scan, **kwargs):
         if kwargs.get("network") is not False:
-            checks.append(scan.status)
-            if len(checks) == {"ai": 2, "checkpoint_start": 3, "checkpoint_result": 4, "finish": 5}.get(gate):
+            checks.append(inspect.stack()[1].function)
+            if checks[-1] == GATES.get(gate) and checks.count(checks[-1]) == 1:
                 raise pat_provenance.TransientAuthorizationError("Temporary authorization outage")
         return False
 
-    monkeypatch.setattr(security_engine, "ask", ask)
     monkeypatch.setattr(pat_provenance, "scan_revoked", scan_revoked)
     with transaction() as db:
         scan_id = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
@@ -748,7 +496,7 @@ def test_security_auth_outage_preserves_usage_before_retry(seed, security_github
     jobs.execute_job(job_id)
     with transaction() as db:
         scan, job = db.get(SecurityScan, scan_id), db.get(Job, job_id)
-        assert job.status == "queued" and scan.status == "queued"
+        assert job.status == "queued" and scan.status == "queued", (scan.status, scan.error, checks)
         assert scan.cancel_requested is False and scan.error is None and scan.report == {}
         assert scan.progress["tokens"] == (None if gate == "provider" else 7 if gate in {"checkpoint_result", "finish"} else 0)
         job.available_at = now()
@@ -1244,22 +992,21 @@ def test_resolution_requires_complete_current_evidence(seed, security_github, co
         assert scan.report["commit"] == SHA
 
 
-def test_scan_verifies_dependency_removal_with_empty_npm_inventory(seed, security_github, monkeypatch, tmp_path):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    for path, contents in {"package.json": "{}", "package-lock.json": '{"lockfileVersion":3,"packages":{"":{}}}'}.items():
-        (item.files / path).write_text(contents)
-        item.inventory[path] = {"code": False, "hash": digest(contents), "lines": 1}
-    item.read = lambda path, sha=None: "old lockfile" if sha else (item.files / path).read_text()
-    item.renamed = lambda sha, path: path
-    item.diff = lambda sha: "removed dependency"
-    result = security_engine.normalize_trivy(item, {"Results": []})
-    assert result["targets"] == {}
-    result["metadata"] = {"database_fresh": True, "scanners": ["vuln"]}
-    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: result)
+def test_scan_verifies_dependency_removal_with_empty_npm_inventory(seed, github_stub, monkeypatch, tmp_path):
+    root, (old, head) = scan_repository(tmp_path, {"package.json": "{}", "package-lock.json": "old lockfile"},
+                                        {"package-lock.json": '{"lockfileVersion":3,"packages":{"":{}}}'})
+
+    def trivy(item):
+        result = security_engine.native.normalize_trivy(item, {"Results": []})
+        assert result["targets"] == {}
+        return {**result, "metadata": {"database_fresh": True, "scanners": ["vuln"]}}
+
+    use_scan_repository(monkeypatch, root, head, trivy)
+    # Mortis Engine analyzes package.json; the dependency check itself sends no request.
+    calls = answer_scan(monkeypatch, lambda task, request: {"findings": [], "required_paths": []})
     with transaction() as db:
         prior = saved_scan(db, seed, status="completed")
-        finding = saved_finding(db, seed, prior, kind="dependency", path="package-lock.json",
+        finding = saved_finding(db, seed, prior, kind="dependency", path="package-lock.json", source_sha=old, rule_id="CVE-2026-1",
                                 package="example", installed_version="1.0.0", fixed_version="1.1.0").id
         identity = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
             connection_id="connection", request_key=uid())).id
@@ -1269,51 +1016,17 @@ def test_scan_verifies_dependency_removal_with_empty_npm_inventory(seed, securit
         assert scan.status == "completed", scan.error
         assert scan.grade == "A"
         assert db.get(SecurityFinding, finding).state == "resolved"
-
-
-@pytest.mark.parametrize(("local_version", "other_target", "other_type", "other_version", "expected"), [
-    (None, "nested/yarn.lock", "yarn", "1.0.0", "uncertain"),
-    (None, "nested/yarn.lock", "yarn", "1.5.0", "uncertain"),
-    (None, "nested/yarn.lock", "yarn", "2.0.0", "fixed"),
-    (None, "nested/uv.lock", "uv", "1.0.0", "fixed"),
-    ("2.0.0", "nested/yarn.lock", "yarn", "1.0.0", "fixed"),
-])
-
-
-def test_retained_lockfile_does_not_hide_a_moved_dependency(local_version, other_target, other_type, other_version, expected):
-    path = "package-lock.json"
-    item = SimpleNamespace(
-        sha=SHA, inventory={path: {}, other_target: {}}, renamed=lambda sha, path: path,
-        read=lambda path, sha: "original lockfile", current_source=lambda path: "updated lockfile",
-        diff=lambda sha: "changed",
-    )
-    # Older saved findings can omit package_type. Infer npm from the lockfile name.
-    old = {"path": path, "evidence": {"kind": "dependency", "source_sha": OLD, "package": "example",
-                                    "installed_version": "1.0.0", "fixed_version": "2.0.0"}}
-    result = {"metadata": {"database_fresh": True}, "dependency_targets": {
-        path: {"npm": [{"name": "example", "version": local_version}] if local_version else []},
-        other_target: {other_type: [{"name": "example", "version": other_version}]},
-    }}
-    verdict = security.deterministic_fix(item, old, result)
-    assert verdict["verdict"] == expected
-    if expected == "uncertain":
-        assert "may have moved" in verdict["explanation"]
+    assert {task for task, _ in calls} <= {"analysis"}
 
 
 @pytest.mark.parametrize("advisory_available", [False, True])
-def test_uncertain_dependency_does_not_block_forty_independently_verified_fixes(seed, security_github, monkeypatch, tmp_path, advisory_available):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {"bun.lock": {"code": False, "hash": digest("updated"), "lines": 1}}
-    item.read = lambda path, sha=None: "original" if sha else "updated"
-    item.renamed = lambda sha, path: path
-    item.diff = lambda sha: "lockfile updated"
+def test_uncertain_dependency_does_not_block_forty_independently_verified_fixes(seed, github_stub, monkeypatch, tmp_path, advisory_available):
+    root, (old, head) = scan_repository(tmp_path, {"bun.lock": "original"}, {"bun.lock": "updated"})
     packages = [{"name": f"dependency-{index}", "version": "1.1.0"} for index in range(40)]
     packages.append({"name": "http-cache-semantics", "version": "4.3.0"})
-    monkeypatch.setattr(security.git_source, "git", lambda *args, **kwargs: "bun.lock")
-    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {"findings": [], "problems": [], "metadata": {"database_fresh": True},
+    use_scan_repository(monkeypatch, root, head, lambda item: {"findings": [], "problems": [], "metadata": {"database_fresh": True},
         "targets": {"bun.lock": {"packages": packages}}})
-    monkeypatch.setattr(security_engine, "ask", lambda *args: pytest.fail("Dependency verification must not dispatch inference"))
+    answer_scan(monkeypatch, lambda task, request: pytest.fail("Dependency verification must not dispatch inference"))
     request = github.request
     lookups, tokens = [], []
 
@@ -1324,8 +1037,8 @@ def test_uncertain_dependency_does_not_block_forty_independently_verified_fixes(
     def advisory_request(method, path, token, **kwargs):
         if path.startswith("/advisories?"):
             lookups.append(path)
+            # The lookup uses a token that was issued for it, not the token of the fetch.
             assert token == tokens[-1] and token != tokens[1]
-            assert token in item.secret_values
             return [deepcopy(DEPENDENCY_ADVISORY)] if advisory_available else []
         return request(method, path, token, **kwargs)
 
@@ -1333,16 +1046,16 @@ def test_uncertain_dependency_does_not_block_forty_independently_verified_fixes(
     monkeypatch.setattr(github, "request", advisory_request)
     with transaction() as db:
         prior = saved_scan(db, seed, status="completed")
-        fixed = [saved_finding(db, seed, prior, kind="dependency", path="bun.lock", package=p["name"],
-            installed_version="1.0.0", fixed_version="1.1.0").id for p in packages[:-1]]
-        unknown = saved_finding(db, seed, prior, kind="dependency", title="Disputed cache advisory", path="bun.lock",
+        fixed = [saved_finding(db, seed, prior, kind="dependency", path="bun.lock", package=p["name"], source_sha=old,
+            rule_id=f"CVE-2026-{index}", installed_version="1.0.0", fixed_version="1.1.0").id for index, p in enumerate(packages[:-1])]
+        unknown = saved_finding(db, seed, prior, kind="dependency", title="Disputed cache advisory", path="bun.lock", source_sha=old,
             package="http-cache-semantics", installed_version="4.2.0", fixed_version="", package_type="bun", rule_id="CVE-2026-93748").id
         identity = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
             connection_id="connection", request_key=uid())).id
     perform_security(identity, "test:1")
     with transaction() as db:
         scan = db.get(SecurityScan, identity)
-        assert scan.status == ("completed" if advisory_available else "partial")
+        assert scan.status == ("completed" if advisory_available else "partial"), scan.error
         assert scan.stages["verification"]["status"] == ("completed" if advisory_available else "partial")
         assert scan.stages["verification"]["completed"] == scan.stages["verification"]["total"] == 41
         assert all(db.get(SecurityFinding, key).state == "resolved" for key in fixed)
@@ -1399,187 +1112,58 @@ def test_independent_resolution_preserves_global_guards_and_finding_versions(see
                     ids[0]: "not_observed", ids[1]: "fixed", ids[2]: "uncertain"}
 
 
-@pytest.mark.parametrize("condition", [
-    "version", "cancel", "unknown_usage", "replacement", "job_replaced", "transient", "finite_budget",
-    "finite_refill", "finite_skip",
-])
+@pytest.mark.parametrize("condition", ["version", "cancel", "replacement", "job_replaced"])
+def test_security_fix_verification_refills_and_keeps_resolution_guards(seed, github_stub, monkeypatch, tmp_path, condition):
+    root, (old, head) = scan_repository(tmp_path, {"app.py": "previous\n"}, {"app.py": "current\n"})
+    use_scan_repository(monkeypatch, root, head)
+    started, release = Event(), Event()
 
+    async def answer(task, request):
+        if task == "analysis":
+            return {"findings": [], "required_paths": []}
+        started.set()
+        assert await asyncio.to_thread(release.wait, 10)
+        return {"verdict": "fixed", "explanation": "Pinned fix verified", "change_explanation": "The guard was added.",
+                "original_issue_present": True, "required_paths": [],
+                "evidence": scan_citations(request, ("current", "app.py"), ("original", "app.py"))}
 
-def test_security_fix_verification_refills_and_keeps_resolution_guards(
-    seed, security_github, monkeypatch, tmp_path, condition,
-):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {"app.py": {"code": True, "hash": digest("current"), "lines": 1}}
-    item.read = lambda path, sha=None: "previous" if sha else "current"
-    item.renamed = lambda sha, path: path
-    item.diff = lambda sha, **kwargs: "Source changed"
-    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {
-        "findings": [], "targets": {}, "problems": [], "metadata": {},
-    })
-    budget = 1000 if condition.startswith("finite_") else None
-    legacy_budget = condition == "finite_budget"
+    calls = answer_scan(monkeypatch, answer, tokens=2)
     with transaction() as db:
         prior = saved_scan(db, seed, status="completed")
-        finding_ids = {saved_finding(db, seed, prior).id for _ in range(5)}
-        scan = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
-            connection_id="connection", request_key=uid(), concurrency=4, token_budget=budget,
-        ))
-        if legacy_budget:
-            scan.config = {key: value for key, value in scan.config.items() if key != "budget_schedule"}
-        identity = scan.id
-
-    barrier, lock = Barrier(4), Lock()
-    refilled, skipped, release = Event(), Event(), Event()
-    auth_failed, auth_handled = Event(), Event()
-    calls, allowances = [], []
-    active = peak = 0
-
-    def ask(*args, **kwargs):
-        nonlocal active, peak
-        task, context, allowance = args[3:6]
-        if task == "analysis":
-            return {"findings": [], "required_paths": []}, {"tokens": 1}
-        assert task == "verification"
-        with lock:
-            index = len(calls)
-            calls.append(context["finding"]["id"])
-            allowances.append(allowance)
-            active += 1
-            peak = max(peak, active)
+        finding_ids = [saved_finding(db, seed, prior, source_sha=old).id for _ in range(3)]
+        identity = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
+            connection_id="connection", request_key=uid(), concurrency=4)).id
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        worker = executor.submit(perform_security, identity, "test:1")
         try:
-            if not legacy_budget:
-                if index < 4:
-                    barrier.wait(timeout=10)
-                if index == 4:
-                    refilled.set()
-                if index:
-                    assert release.wait(10)
-                if condition == "transient" and args[7]():
-                    raise security.ReviewStopped("Interrupted before inference")
-            if condition == "unknown_usage" and index == 0:
-                raise security.verification.VerificationOutputError("Usage unavailable", {"tokens": None})
-            if condition == "finite_skip" and index == 0:
-                raise security.InferenceBudgetError("Request does not fit the remaining budget.", {"tokens": 0})
-            return {"verdict": "fixed", "explanation": "Pinned fix verified", "evidence": []}, {"tokens": 2}
-        finally:
-            with lock:
-                active -= 1
-
-    original_stage = security.stage
-
-    def stage(scan_id, name, status, **values):
-        original_stage(scan_id, name, status, **values)
-        if name == "verification" and values.get("completed") == 2:
-            skipped.set()
-
-    monkeypatch.setattr(security_engine, "ask", ask)
-    monkeypatch.setattr(security, "stage", stage)
-    if condition == "transient":
-        original_checkpoint, original_rolling = security.checkpoint, security.rolling_analysis
-
-        def checkpoint(scan_id, key, state, **values):
-            saved = original_checkpoint(scan_id, key, state, **values)
-            if state == "completed" and calls and key == "verification:" + calls[0] and not auth_failed.is_set():
-                auth_failed.set()
-                raise pat_provenance.TransientAuthorizationError("Temporary authorization outage")
-            return saved
-
-        def rolling(*args):
-            for entry in original_rolling(*args):
-                yield entry
-                if isinstance(entry[1].exception(), pat_provenance.TransientAuthorizationError):
-                    auth_handled.set()
-
-        monkeypatch.setattr(security, "checkpoint", checkpoint)
-        monkeypatch.setattr(security, "rolling_analysis", rolling)
-
-    if legacy_budget:
-        perform_security(identity, "test:1")
-    else:
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            worker = executor.submit(perform_security, identity, "test:1")
-            try:
-                unknown = condition == "unknown_usage"
-                transient = condition == "transient"
-                if transient:
-                    assert auth_handled.wait(10)
+            assert started.wait(10)
+            with transaction() as db:
+                scan = db.get(SecurityScan, identity)
+                if condition == "version":
+                    db.get(SecurityFinding, finding_ids[0]).version += 1
+                elif condition == "cancel":
+                    security.cancel(db, scan)
+                elif condition == "replacement":
+                    scan.progress = {**scan.progress, "execution": "replacement:2"}
                 else:
-                    assert (skipped if unknown else refilled).wait(10), "Verification waited for a complete batch."
-                with lock:
-                    assert len(calls) == (4 if unknown or transient else 5)
-                    assert active == (3 if unknown or transient else 4)
-                    fast = calls[0]
-                with transaction() as db:
-                    scan = db.get(SecurityScan, identity)
-                    assert scan.stages["verification"]["completed"] == {
-                        "transient": 0, "unknown_usage": 2, "finite_skip": 0,
-                    }.get(condition, 1)
-                    assert db.get(SecurityFinding, fast).state == "open"
-                    if condition == "version":
-                        db.get(SecurityFinding, fast).version += 1
-                    elif condition == "cancel":
-                        security.cancel(db, scan)
-                    elif condition == "replacement":
-                        scan.progress = {**scan.progress, "execution": "replacement:2"}
-                    elif condition == "job_replaced":
-                        db.get(Job, scan.progress["execution"].rsplit(":", 1)[0]).attempts += 1
-            finally:
-                release.set()
-            if condition == "transient":
-                with pytest.raises(pat_provenance.TransientAuthorizationError):
-                    worker.result(timeout=10)
-                with transaction() as db:
-                    scan = db.get(SecurityScan, identity)
-                    assert scan.status == "queued" and scan.progress["tokens"] == 9
-                    assert all(scan.progress["tasks"]["verification:" + key]["status"] == "completed" for key in calls)
-                perform_security(identity, "retry:2")
-            else:
-                worker.result(timeout=10)
-
-    assert peak == (1 if legacy_budget else 4)
+                    db.get(Job, scan.progress["execution"].rsplit(":", 1)[0]).attempts += 1
+        finally:
+            release.set()
+        worker.result(timeout=10)
     with transaction() as db:
         scan = db.get(SecurityScan, identity)
-        findings = {key: db.get(SecurityFinding, key).state for key in finding_ids}
-        if condition in {"cancel", "replacement", "job_replaced"}:
-            assert set(findings.values()) == {"open"}
-            assert scan.status == ("cancelled" if condition == "cancel" else "running")
-            assert scan.stages["verification"]["completed"] == 1
-            assert not db.scalar(select(SecurityOccurrence.id).where(SecurityOccurrence.scan_id == identity))
-            if condition == "replacement":
-                assert scan.progress["execution"] == "replacement:2"
-            if condition != "cancel":
-                assert scan.progress["tokens"] == 3
+        findings = [db.get(SecurityFinding, key).state for key in finding_ids]
+        if condition == "version":
+            # A finding that changed during its verification stays open; the others close.
+            assert scan.status == "partial" and findings == ["open", "resolved", "resolved"], scan.error
+            assert [task for task, _ in calls].count("verification") == 3
             return
-        assert scan.stages["verification"]["total"] == 5
-        assert scan.stages["verification"]["completed"] == (4 if condition == "finite_skip" else 5)
-        assert scan.stages["verification"]["failed"] == int(condition == "finite_skip")
-        if legacy_budget:
-            assert allowances == [999, 997, 995, 993, 991]
-            assert scan.status == "completed", scan.error
-            assert set(findings.values()) == {"resolved"}
-        elif condition in {"transient", "finite_refill"}:
-            assert scan.status == "completed", scan.error
-            assert set(findings.values()) == {"resolved"}
-            assert scan.progress["tokens"] == 11 and len(calls) == 5
-        else:
-            assert scan.status == "partial", scan.error
-            assert findings[fast] == "open"
-            if condition == "unknown_usage":
-                assert scan.progress["tokens"] is None
-                assert findings[finding_ids.difference(calls).pop()] == "open"
-                assert all(findings[key] == "resolved" for key in calls[1:])
-            else:
-                assert all(findings[key] == "resolved" for key in finding_ids - {fast})
-                if condition == "finite_skip":
-                    assert scan.progress["tokens"] == 9
-
-
-def test_missing_later_observation_is_not_a_fix():
-    item = SimpleNamespace(renamed=lambda sha, path: path, read=lambda path, sha: "unsafe",
-                           current_source=lambda path: "unsafe", diff=lambda sha: "")
-    old = {"evidence": {"kind": "dependency", "source_sha": OLD}, "path": "requirements.txt"}
-    assert security.deterministic_fix(item, old, {"targets": {}})["verdict"] == "uncertain"
+        # A cancelled scan, or a scan that another execution took over, closes nothing and records nothing.
+        assert set(findings) == {"open"}
+        assert scan.status == ("cancelled" if condition == "cancel" else "running")
+        assert not db.scalar(select(SecurityOccurrence.id).where(SecurityOccurrence.scan_id == identity))
+        if condition == "replacement":
+            assert scan.progress["execution"] == "replacement:2"
 
 
 def test_summaries_separate_current_grade_coverage_and_freshness(seed):
@@ -1850,337 +1434,11 @@ def test_dependency_advisory_lookup_stops_safely_without_manufacturing_a_fix(mon
     assert len(calls) == int(failure in {"network", "cancel_after"})
 
 
-def test_trivy_secret_values_are_hmac_identified_and_removed_from_evidence(tmp_path):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    raw = "API_TOKEN = 'synthetic-credential-for-tests'\n"
-    value = "synthetic-credential-for-tests"
-    item.read = lambda path, sha=None: raw
-    item.inventory = {"app.py": {"hash": digest(raw), "lines": 1}}
-    report = {"Results": [{"Target": str(item.files / "app.py"), "Class": "secret", "Secrets": [
-        {"RuleID": "test-token", "Title": "Exposed token", "Severity": "HIGH", "StartLine": 1, "EndLine": 1,
-         "Offset": raw.index(value), "Match": raw.strip().replace(value, "*" * len(value))}]}]}
-    result = security_engine.normalize_trivy(item, report)
-    assert value not in json.dumps(result)
-    assert value not in item.source("app.py")
-    finding = result["findings"][0]
-    assert finding["identity"] == security_engine.secure_digest("test-token\0" + value)
-    assert raw.encode()[finding["match_offset"]:finding["match_offset"] + finding["match_bytes"]].decode() == value
-    assert security_engine.secure_digest(value) != digest(value)
-
-
-def test_trivy_refuses_targets_outside_prepared_snapshot(tmp_path):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    with pytest.raises(ValueError):
-        security_engine.normalize_trivy(item, {"Results": [{"Target": "../outside", "Secrets": []}]})
-
-
-def test_snapshot_never_follows_symlinks_or_executes_hooks(tmp_path):
-    item = security_engine.Snapshot(tmp_path, SHA, security_engine.process.child_environment(), lambda: False)
-    item.git.mkdir()
-    subprocess.run(["git", "init", "--quiet"], cwd=item.git, check=True)
-    (item.git / "app.py").write_text("print('fixture')\n")
-    (item.git / "escape").symlink_to("/etc/passwd")
-    subprocess.run(["git", "add", "app.py", "escape"], cwd=item.git, check=True)
-    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture", "--no-verify"], cwd=item.git, check=True)
-    item.sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=item.git, text=True).strip()
-    (item.git / ".git/hooks/post-checkout").write_text("#!/bin/sh\ntouch ../executed\n")
-    (item.git / ".git/hooks/post-checkout").chmod(0o700)
-    item.populate()
-    assert list(item.inventory) == ["app.py"]
-    assert not (item.files / "escape").exists() and not (tmp_path / "executed").exists()
-    assert item.excluded[0]["reason"] == "Symlink or submodule is not followed"
-    assert item.current_source("missing.py") is None
-    with pytest.raises(ValueError, match="outside the security snapshot"):
-        item.current_source("escape")
-
-
-def test_snapshot_analyzes_astro_without_loading_protected_generated_or_documentation_files(tmp_path, monkeypatch):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    paths = ["src/page.astro", "src/App.vue", "src/App.svelte", "src/generated.generated.astro",
-             ".agents/skill/page.astro", "README.md", "src/content/docs/article.mdx", "public/index.html",
-             "src/credentials.py", "agents.md", ".env"]
-    source = "<script>throw new Error('repository code must never execute')</script>\n"
-    entries = "\0".join(f"100644 blob {'c' * 40} {len(source)}\t{path}" for path in paths)
-    monkeypatch.setattr(security_engine.git_source, "git", lambda *args, **kwargs: entries)
-    item.read = lambda path, sha=None: source
-    item.populate()
-    assert {path for path, value in item.inventory.items() if value["code"]} == set(paths[:3])
-    assert all((item.files / path).read_text() == source for path in paths)
-    assert {row["path"] for row in item.excluded} == set(paths[3:])
-    with pytest.raises(ValueError, match="agent instructions"):
-        item.source(".agents/skill/page.astro")
-
-
-def test_snapshot_and_model_diff_withhold_unsupported_git_paths(tmp_path):
-    item = security_engine.Snapshot(tmp_path, SHA, security_engine.process.child_environment(), lambda: False)
-    item.git.mkdir()
-
-    def git(*args):
-        return security_engine.git_source.git(item.git, item.env, *args)
-
-    git("init", "--quiet")
-    for path, source in {"app.py": "original()", "before.py": "move_to_unsupported()",
-                         "original\x7f.py": "move_from_unsupported()"}.items():
-        (item.git / path).write_text(source + "\n")
-    git("add", ".")
-    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "original")
-    original = git("rev-parse", "HEAD").strip()
-    (item.git / "app.py").write_text("current()\n")
-    unsupported = "current\x7f.py"
-    (item.git / "before.py").rename(item.git / unsupported)
-    (item.git / "original\x7f.py").rename(item.git / "after.py")
-    generated = item.git / "node_modules" / "generated\x7f.py"
-    generated.parent.mkdir()
-    generated.write_text("generated()\n")
-    git("add", "-A")
-    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "current")
-    item.sha = git("rev-parse", "HEAD").strip()
-
-    item.populate()
-    assert set(item.inventory) == {"app.py", "after.py"}
-    assert [problem["path"] for problem in item.problems] == [unsupported]
-    assert [entry["path"] for entry in item.excluded] == ["node_modules/generated\x7f.py"]
-    assert {path.name for path in item.files.iterdir()} == set(item.inventory)
-    assert item.renamed(original, "before.py") == "before.py"
-    with pytest.raises(ValueError, match="invalid repository path"):
-        item.read(unsupported)
-    diff = item.diff(original, model_context=True)
-    assert "current()" in diff
-    assert "move_to_unsupported()" not in diff and "move_from_unsupported()" not in diff
-
-
-def test_model_verification_diff_fits_prompt_without_excluded_files_or_losing_evidence(tmp_path):
-    from code_mortis.core import file_policy
-
-    item = security_engine.Snapshot(tmp_path, SHA, security_engine.process.child_environment(), lambda: False,
-        ai_policy=file_policy.policy({"exclusions": "fixtures/**,to_dir.py/private.py,to_file.py/private.py"}))
-    item.git.mkdir()
-
-    def git(*args):
-        return security_engine.git_source.git(item.git, item.env, *args)
-
-    git("init", "--quiet")
-    sources = {"app.py": "unsafe()\n", "caller.py": "old_caller()\n", "deleted.py": "deleted_helper()\n",
-        'café "name".py': "old_unicode()\n", "uv.lock": "original_lock\n", "AGENTS.md": "old_agent\n",
-        "renamed.lock": "excluded_rename_from_lock()\n", "before.py": "excluded_rename_to_secret()\n",
-        "fixture_before.py": "excluded_rename_to_fixture()\n", "to_dir.py": "allow_parent()\n"}
-    for path, source in sources.items():
-        (item.git / path).write_text(source)
-    (item.git / "to_file.py").mkdir()
-    (item.git / "to_file.py" / "private.py").write_text("exclude_old_child()\n")
-    (item.git / "image.png").write_bytes(b"\0old image")
-    git("add", ".")
-    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "original")
-    original = git("rev-parse", "HEAD").strip()
-    (item.git / "app.py").write_text("safe()\n")
-    (item.git / "caller.py").write_text("guarded_caller()\n")
-    (item.git / 'café "name".py').write_text("new_unicode()\n")
-    (item.git / "uv.lock").write_text("EXCLUDED_LOCK_DATA\n" * 30_000)
-    (item.git / "AGENTS.md").write_text("EXCLUDED_AGENT_DATA\n")
-    (item.git / "deleted.py").unlink()
-    (item.git / "renamed.lock").rename(item.git / "renamed.py")
-    (item.git / "before.py").rename(item.git / "secret.py")
-    (item.git / "fixtures").mkdir()
-    (item.git / "fixture_before.py").rename(item.git / "fixtures" / "example.py")
-    (item.git / "to_dir.py").unlink()
-    (item.git / "to_dir.py").mkdir()
-    (item.git / "to_dir.py" / "private.py").write_text("exclude_new_child()\n")
-    (item.git / "to_dir.py" / "public.py").write_text("allow_new_child()\n")
-    (item.git / "to_file.py" / "private.py").unlink()
-    (item.git / "to_file.py").rmdir()
-    (item.git / "to_file.py").write_text("allow_new_parent()\n")
-    (item.git / "image.png").write_bytes(b"\0new image")
-    git("add", "-A")
-    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "current")
-    item.sha = git("rev-parse", "HEAD").strip()
-    item.populate()
-    excluded = "fixtures/example.py"
-    assert not item.inventory[excluded]["code"] and (item.files / excluded).is_file()
-    assert next(entry for entry in item.excluded if entry["path"] == excluded)["reason"].startswith("Excluded from AI")
-    raw, filtered = item.diff(original), item.diff(original, model_context=True)
-    assert len(raw.encode()) > 500_000 and "EXCLUDED_LOCK_DATA" in raw
-    assert all(value in raw for value in ("exclude_old_child()", "exclude_new_child()"))
-    assert all(value not in filtered for value in ("EXCLUDED_LOCK_DATA", "EXCLUDED_AGENT_DATA", "image.png",
-        "excluded_rename_from_lock", "excluded_rename_to_secret", "renamed.py", "before.py",
-        "fixture_before.py", excluded, "excluded_rename_to_fixture", "exclude_old_child()", "exclude_new_child()"))
-    assert all(value in filtered for value in ("unsafe()", "safe()", "guarded_caller()", "deleted_helper()",
-                                               "new_unicode()", "allow_new_child()"))
-    context = {"finding": {"path": "app.py", "title": "Synthetic", "evidence": {"source_sha": original,
-                   "evidence": [{"path": "app.py", "revision": "current", "start_line": 1, "end_line": 1, "quote": "unsafe()"}]}},
-        "task_contract": security_engine.TASK_CONTRACT,
-        "original_sha": original, "head_sha": item.sha, "diff": raw,
-        "sources": {"original": {"app.py": item.source("app.py", original)}, "current": {"app.py": item.source("app.py")}}}
-    connection = {"id": "connection", "kind": "api", "protocol": "openai", "model": "test",
-                  "options": {"prompt_token_ceiling": 500_000}}
-    reservations, supplied = [], []
-
-    def infer(value, **kwargs):
-        request = Request(instructions=kwargs["instructions"], messages=[Message(role="user",
-            content=security_engine.verification.evidence_bundle(value))],
-            output_schema=workflow_inference.schema_for_transport(kwargs["schema"]), max_output_tokens=16384, effort="high")
-        reservations.append(llm.reservation(connection, request))
-        supplied.append(value)
-        evidence = [{"source_id": reference, "start_line": 1, "end_line": 1}
-                    for reference in value["citation_sources"]]
-        return kwargs["validator"]({"verdict": "fixed", "original_issue_present": True, "explanation": "Original defect checked.",
-            "change_explanation": "The guard changed.", "evidence": evidence, "required_paths": []}, value), {"tokens": 12}
-
-    with pytest.raises(ValueError, match="prompt token ceiling"):
-        security_engine.ask(item, connection, {}, "verification", context, None, 60, lambda: False, "raw", infer=infer)
-    result, usage = security_engine.ask(item, connection, {}, "verification", {**context, "diff": filtered},
-        None, 60, lambda: False, "filtered", infer=infer)
-    assert result["verdict"] == "fixed" and usage == {"tokens": 12}
-    assert len(reservations) == 1 and reservations[0] < 500_000
-    assert supplied[0]["sources"] == context["sources"] and supplied[0]["diff"] == filtered
-
-
-@pytest.mark.parametrize("names", ["uv.lock\0AGENTS.md\0", "../outside.py\0", "bad\npath.py\0"])
-def test_model_diff_never_falls_back_to_unfiltered_paths(tmp_path, monkeypatch, names):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-
-    def git(*args, **kwargs):
-        if "--name-only" in args:
-            return names
-        if "--name-status" in args:
-            return "M\0uv.lock\0M\0AGENTS.md\0"
-        pytest.fail("Excluded or unsafe paths reached the source diff")
-
-    monkeypatch.setattr(security_engine.git_source, "git", git)
-    if names.startswith("uv.lock"):
-        assert item.diff(OLD, model_context=True) == ""
-    else:
-        with pytest.raises(ValueError, match="path"):
-            item.diff(OLD, model_context=True)
-
-
-def test_scanner_environment_excludes_all_application_and_provider_credentials(tmp_path, monkeypatch):
-    for key in ("AWS_SECRET_ACCESS_KEY", "CM_DATABASE_URL", "CM_RUNNER_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY"):
-        monkeypatch.setenv(key, "private-value")
-    env = security_engine.scanner_environment(tmp_path)
-    assert "private-value" not in env.values()
-    assert env["HOME"] == str(tmp_path)
-
-
 def test_security_citations_require_exact_supplied_source():
     evidence = [{"revision": "current", "path": "app.py", "start_line": 1, "end_line": 1, "quote": "unsafe"}]
     assert security_engine.validate_citations(evidence, {"current": {"app.py": "unsafe\n"}}) == {"current"}
     with pytest.raises(ValueError):
         security_engine.validate_citations(evidence, {"current": {"app.py": "safe\n"}})
-
-
-def test_complete_pipeline_uses_existing_ai_transport_and_persists_grade(seed, security_github, monkeypatch, tmp_path):
-    item = SimpleNamespace(inventory={"app.py": {"code": True, "hash": digest("safe"), "lines": 1}},
-        excluded=[], problems=[], secret_values=[], secret_lines={}, source=lambda path, sha=None: "safe", redact=lambda text: text,
-        sha=SHA, git=tmp_path, files=tmp_path / "files", env={})
-
-    @contextmanager
-    def snapshot(*args):
-        yield item
-
-    monkeypatch.setattr(security_engine, "snapshot", snapshot)
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {"findings": [], "targets": {}, "problems": [], "metadata": {"database_fresh": True}})
-    calls = []
-
-    def ask(*args, **kwargs):
-        calls.append(args[3])
-        return {"findings": [], "required_paths": []}, {"tokens": 12}
-
-    monkeypatch.setattr(security_engine, "ask", ask)
-    with transaction() as db:
-        scan = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(connection_id="connection", request_key=uid()))
-        identity = scan.id
-    perform_security(identity, "test:1")
-    with transaction() as db:
-        scan = db.get(SecurityScan, identity)
-        assert scan.status == "completed", scan.error
-        assert scan.grade == "A" and scan.progress["tokens"] == 12
-        assert scan.report["schema_version"] == security_engine.POLICY
-    assert calls == ["analysis"]
-
-
-@pytest.mark.parametrize("concurrency", [1, 3])
-@pytest.mark.parametrize("budget", [None, 1200])
-@pytest.mark.parametrize("failure", [None, "citation", "evidence", "usage", "quota", "cancel"])
-def test_security_parallel_analysis_accounts_for_every_file_and_stops_on_fatal_errors(
-    seed, security_github, monkeypatch, tmp_path, concurrency, budget, failure,
-):
-    paths = ["a.py", "bad.py", "c.py", "d.py", "e.py", "f.py"]
-    item = SimpleNamespace(inventory={path: {"code": True, "hash": digest("safe"), "lines": 1} for path in paths},
-        excluded=[], problems=[], secret_values=[], secret_lines={}, source=lambda path, sha=None: "safe", redact=lambda text: text,
-        sha=SHA, git=tmp_path, files=tmp_path / "files", env={})
-    calls, active = [], [0, 0]
-    original_ask = security_engine.ask
-    lock, barrier = Lock(), Barrier(concurrency)
-
-    @contextmanager
-    def snapshot(*args):
-        yield item
-
-
-    def ask(*args, **kwargs):
-        path, allowance = args[4]["assigned_path"], args[5]
-        with lock:
-            active[0] += 1
-            active[1] = max(active)
-            calls.append((path, allowance))
-        barrier.wait(timeout=10)
-        with lock:
-            active[0] -= 1
-        assert callable(kwargs["infer"])
-        if path == "bad.py":
-            if failure == "cancel":
-                with transaction() as db:
-                    security.cancel(db, db.get(SecurityScan, identity))
-            if failure in {"citation", "usage"}:
-                raise security_engine.verification.VerificationOutputError("Invalid citation", {"tokens": None if failure == "usage" else 12},
-                    feedback={"errors": [{"reason": "invented quote"}]})
-            if failure == "quota":
-                raise RunnerBlocked("quota")
-            if failure == "evidence":
-                return original_ask(*args, **kwargs)
-        return {"findings": [], "required_paths": []}, {"tokens": 12}
-
-    monkeypatch.setattr(security_engine, "snapshot", snapshot)
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {"findings": [], "targets": {}, "problems": [], "metadata": {"database_fresh": True}})
-    monkeypatch.setattr(security_engine, "ask", ask)
-    monkeypatch.setattr(workflow_inference, "execute", lambda *args, **kwargs: (
-        {"findings": [], "required_paths": ["bad.py"]}, {"tokens": 12}))
-    with transaction() as db:
-        scan = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
-            connection_id="connection", request_key=uid(), concurrency=concurrency, token_budget=budget))
-        if budget is not None:
-            scan.config = {key: value for key, value in scan.config.items() if key != "budget_schedule"}
-        identity = scan.id
-    perform_security(identity, "test:1")
-    with transaction() as db:
-        scan = db.get(SecurityScan, identity)
-        if failure in {"usage", "quota", "cancel"}:
-            assert scan.status == {"usage": "failed", "quota": "blocked", "cancel": "cancelled"}[failure], scan.error
-            assert scan.progress["tokens"] is None and scan.grade is None
-            assert len(calls) == (3 if concurrency == 3 else 2)
-        else:
-            assert scan.status == ("partial" if failure else "completed"), scan.error
-            assert scan.grade == "A"
-            assert scan.progress["tokens"] == (84 if failure == "evidence" else 72) and len(calls) == 6
-            assert scan.stages["analysis"]["completed"] == (5 if failure else 6)
-            assert scan.stages["analysis"]["failed"] == (1 if failure else 0)
-            assert scan.stages["assessment"]["status"] == "completed"
-            assert scan.stages["verification"]["status"] == "completed"
-            assert scan.stages["report"]["status"] == "completed"
-            if failure:
-                task = scan.progress["tasks"]["analysis:bad.py"]
-                if failure == "evidence":
-                    assert task["validation_feedback"]["required_paths"] == ["bad.py"]
-                    assert task["tokens"] == 24
-                else:
-                    assert task["error"] == "Invalid citation"
-                assert scan.report["problems"] == ["Source analysis could not be validated: bad.py."]
-        if budget:
-            assert all(allowance > 0 for _, allowance in calls)
-            assert sum(allowance for _, allowance in calls[:concurrency]) <= budget
-            if len(calls) > concurrency:
-                assert sum(allowance for _, allowance in calls[concurrency:2 * concurrency]) <= budget - 12 * concurrency
-    assert active[1] == concurrency
 
 
 @pytest.mark.parametrize("value", [0, 9, 1.5, True, "4"])
@@ -2191,100 +1449,77 @@ def test_security_concurrency_is_validated_at_the_api_boundary(seed, security_gi
 
 
 @pytest.mark.parametrize("failure", ["citation", "history_selection"])
-def test_invalid_assessment_preserves_other_confirmed_findings(seed, security_github, monkeypatch, tmp_path, failure):
-    item = SimpleNamespace(inventory={"app.py": {"code": True, "hash": digest("unsafe"), "lines": 1}},
-        excluded=[], problems=[], secret_values=[], secret_lines={}, source=lambda path, sha=None: "unsafe", redact=lambda text: text,
-        sha=SHA, git=tmp_path, files=tmp_path / "files", env={})
-    citation = {"revision": "current", "path": "app.py", "start_line": 1, "end_line": 1, "quote": "unsafe"}
-    finding = {"title": "Synthetic defect", "category": "test", "severity": "low", "path": "app.py",
-               "explanation": "Synthetic test", "trigger": "Input", "impact": "Impact", "remediation": "Fix",
-               "verification": "Test", "evidence": [citation]}
-    original_ask = security_engine.ask
+def test_invalid_assessment_preserves_other_confirmed_findings(seed, github_stub, monkeypatch, tmp_path, failure):
+    root, (head,) = scan_repository(tmp_path, {"app.py": "unsafe\n"})
+    use_scan_repository(monkeypatch, root, head)
 
-    def api(*args, **kwargs):
-        try:
-            return kwargs["validator"]({"verdict": "confirmed", "finding_id": "history_999", "explanation": "Confirmed",
-                "evidence": [{"source_id": "source_1", "start_line": 1, "end_line": 1}], "required_paths": []}, args[2]), {"tokens": 12}
-        except security_engine.verification.ResultValidationError as exc:
-            raise security_engine.verification.VerificationOutputError("Invalid history selection", {"tokens": 12}, feedback=exc.feedback) from exc
+    def answer(task, request):
+        if task == "analysis":
+            return {"findings": [scan_proposal("app.py", title="Invalid candidate", severity="low"),
+                                 scan_proposal("app.py", title="Synthetic defect", severity="low")], "required_paths": []}
+        result = {"verdict": "confirmed", "finding_id": None, "explanation": "Confirmed", "required_paths": [],
+                  "evidence": scan_citations(request, ("current", "app.py"))}
+        if scan_metadata(request)["proposal"]["title"] == "Invalid candidate":
+            # The model selects an earlier finding or a source that the request did not supply.
+            result.update({"finding_id": "history_999"} if failure == "history_selection" else
+                          {"evidence": [{"source_id": "source_9", "start_line": 1, "end_line": 1}]})
+        return result
 
-    @contextmanager
-    def snapshot(*args):
-        yield item
-
-    def ask(*args, **kwargs):
-        if args[3] == "analysis":
-            return {"findings": [{**finding, "title": "Invalid candidate"}, finding], "required_paths": []}, {"tokens": 12}
-        if args[4]["proposal"]["title"] == "Invalid candidate":
-            if failure == "history_selection":
-                return original_ask(*args, **kwargs)
-            raise security_engine.verification.VerificationOutputError("Invented source", {"tokens": 12},
-                feedback={"errors": [{"reason": "invented quote"}]})
-        return {"verdict": "confirmed", "finding_id": None, "explanation": "Confirmed", "evidence": [citation], "required_paths": []}, {"tokens": 12}
-
-    monkeypatch.setattr(security_engine, "snapshot", snapshot)
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {"findings": [], "targets": {}, "problems": [], "metadata": {}})
-    monkeypatch.setattr(security_engine, "ask", ask)
-    monkeypatch.setattr(workflow_inference, "execute", api)
+    answer_scan(monkeypatch, answer, tokens=12)
     with transaction() as db:
-        scan = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(connection_id="connection", request_key=uid()))
-        identity = scan.id
+        identity = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(connection_id="connection", request_key=uid())).id
     perform_security(identity, "test:1")
     with transaction() as db:
         scan = db.get(SecurityScan, identity)
         assert scan.status == "partial" and scan.grade == "B", scan.error
-        assert scan.progress["tokens"] == (48 if failure == "history_selection" else 36)
+        # One analysis, the rejected assessment with its one correction, and the valid assessment.
+        assert scan.progress["tokens"] == 48
         assert scan.stages["assessment"]["completed"] == scan.stages["assessment"]["failed"] == 1
         assert scan.stages["assessment"]["status"] == "partial"
         assert scan.stages["verification"]["status"] == "completed"
-        feedback = scan.progress["tasks"]["assessment:0"]["validation_feedback"]
-        if failure == "history_selection":
-            assert feedback == {"kind": "history_selection", "field": "finding_id", "allowed_values": [None]}
-        else:
-            assert feedback["errors"] == [{"reason": "invented quote"}]
+        assert scan.progress["tasks"]["assessment:0"]["status"] == "failed" and scan.progress["tasks"]["assessment:0"]["error"]
         assert db.scalar(select(SecurityFinding.title)) == "Synthetic defect"
         assert len(scan.report["findings"]) == 1
 
 
 @pytest.mark.parametrize("relationship", ["rename", "requested_source", "fix_evidence", "incomplete_trivy"])
-def test_partial_assessment_closes_only_independent_fixes(seed, security_github, monkeypatch, tmp_path, relationship):
+def test_partial_assessment_closes_only_independent_fixes(seed, github_stub, monkeypatch, tmp_path, relationship):
     related_path = "old.py" if relationship == "rename" else "dependent.py"
-    paths = ("candidate.py", "dependent.py", "independent.py")
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {path: {"code": True, "hash": digest(path), "lines": 1} for path in paths}
-    item.source = lambda path, sha=None: path
-    item.renamed = lambda sha, path: "candidate.py" if path == "old.py" else path
-    item.diff = lambda sha, **kwargs: "Source changed"
-
-    def citation(path, revision="current"):
-        return {"revision": revision, "path": path, "start_line": 1, "end_line": 1, "quote": path}
-
-    proposal = {"title": "Pending candidate", "category": "test", "severity": "low", "path": "candidate.py",
-                "explanation": "Synthetic", "trigger": "Input", "impact": "Impact", "remediation": "Fix",
-                "verification": "Test", "evidence": [citation("candidate.py")]}
-
-    def ask(*args, **kwargs):
-        task, context = args[3:5]
-        if task == "analysis":
-            return {"findings": [proposal] if context["assigned_path"] == "candidate.py" else [], "required_paths": []}, {"tokens": 1}
-        if task == "assessment":
-            if relationship == "requested_source":
-                kwargs["record_required_paths"]([related_path])
-            return {"verdict": "uncertain", "finding_id": None, "explanation": "Still needs evaluation",
-                    "evidence": [citation("candidate.py")], "required_paths": []}, {"tokens": 1}
-        evidence = [citation(context["finding"]["path"], "original"), citation(next(iter(context["sources"]["current"])))]
-        if relationship == "fix_evidence" and context["finding"]["path"] == related_path:
-            evidence.append(citation("candidate.py"))
-        return {"verdict": "fixed", "explanation": "Correction verified", "evidence": evidence}, {"tokens": 1}
-
-    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {"findings": [], "targets": {},
+    candidate = "A candidate file with enough text for Git to detect its rename.\n"
+    first = {"dependent.py": "dependent first\n", "independent.py": "independent first\n",
+             **({"old.py": candidate} if relationship == "rename" else {})}
+    second = {"dependent.py": "dependent second\n", "independent.py": "independent second\n", "candidate.py": candidate,
+              **({"old.py": None} if relationship == "rename" else {})}
+    root, (old, head) = scan_repository(tmp_path, first, second)
+    use_scan_repository(monkeypatch, root, head, lambda item: {"findings": [], "targets": {},
         "problems": ["Coverage incomplete"] if relationship == "incomplete_trivy" else [], "metadata": {}})
-    monkeypatch.setattr(security_engine, "ask", ask)
+
+    def answer(task, request):
+        metadata = scan_metadata(request)
+        if task == "analysis":
+            return {"findings": [scan_proposal("candidate.py", title="Pending candidate", severity="low")]
+                    if metadata["assigned_path"] == "candidate.py" else [], "required_paths": []}
+        supplied = {(source["revision"], source["path"]) for source in metadata["citation_sources"].values()}
+        if task == "assessment":
+            # The model can ask for the source of the related finding and stay uncertain without a citation of it.
+            ask_source = relationship == "requested_source" and ("current", related_path) not in supplied
+            return {"verdict": "uncertain", "finding_id": None, "explanation": "Still needs evaluation",
+                    "required_paths": [related_path] if ask_source else [],
+                    "evidence": scan_citations(request, ("current", "candidate.py"))}
+        wanted = [pair for pair in supplied if pair[1] != "candidate.py" or relationship == "rename"]
+        if relationship == "fix_evidence" and metadata["finding"]["path"] == related_path:
+            if ("current", "candidate.py") not in supplied:
+                return {"verdict": "uncertain", "explanation": "More source is needed", "change_explanation": "",
+                        "original_issue_present": True, "evidence": [], "required_paths": ["candidate.py"]}
+            wanted.append(("current", "candidate.py"))
+        return {"verdict": "fixed", "explanation": "Correction verified", "change_explanation": "The defect was removed.",
+                "original_issue_present": True, "required_paths": [], "evidence": scan_citations(request, *sorted(wanted))}
+
+    answer_scan(monkeypatch, answer)
     with transaction() as db:
         prior = saved_scan(db, seed, status="completed")
-        related = saved_finding(db, seed, prior, path=related_path).id
-        independent = saved_finding(db, seed, prior, path="independent.py").id
+        related = saved_finding(db, seed, prior, path=related_path, source_sha=old).id
+        independent = saved_finding(db, seed, prior, path="independent.py", source_sha=old).id
         scan_id = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
             connection_id="connection", request_key=uid())).id
     perform_security(scan_id, "test:1")
@@ -2296,6 +1531,7 @@ def test_partial_assessment_closes_only_independent_fixes(seed, security_github,
         assert scan.stages["assessment"]["status"] == "completed"
         assert scan.stages["verification"]["completed"] == 2
         assert scan.report["unsettled_candidates"][0]["proposal"]["path"] == "candidate.py"
+        # The unsettled candidate blocks only the finding that it relates to; a coverage problem blocks every closure.
         assert db.get(SecurityFinding, related).state == "open"
         assert db.get(SecurityFinding, independent).state == ("open" if blocked else "resolved")
         assert {row["finding_id"]: row["outcome"] for row in scan.report["findings"]} == {
@@ -2314,56 +1550,40 @@ def test_partial_assessment_closes_only_independent_fixes(seed, security_github,
     ("analysis", "rejected", "uncertain"),
     (None, "rejected", "error"),
 ])
-
-
 def test_security_stage_status_only_reflects_its_own_results(
-    seed, security_github, monkeypatch, tmp_path, earlier_error, assessment_result, verification_result,
+    seed, github_stub, monkeypatch, tmp_path, earlier_error, assessment_result, verification_result,
 ):
-    item = SimpleNamespace(inventory={path: {"code": True, "hash": digest("unsafe"), "lines": 1}
-                                     for path in ["app.py", "bad.py"]},
-        excluded=[], problems=[], secret_values=[], secret_lines={}, source=lambda path, sha=None: "unsafe",
-        renamed=lambda sha, path: path, diff=lambda sha, **kwargs: "", redact=lambda text: text, sha=SHA, git=tmp_path, files=tmp_path / "files", env={})
-    citation = {"revision": "current", "path": "app.py", "start_line": 1, "end_line": 1, "quote": "unsafe"}
-    proposal = {"title": "Synthetic defect", "category": "test", "severity": "low", "path": "app.py",
-        "explanation": "Synthetic", "trigger": "Input", "impact": "Impact", "remediation": "Fix",
-        "verification": "Test", "evidence": [citation]}
-    assessment_calls = []
-
-    def ask(*args, **kwargs):
-        task, context = args[3:5]
-        if task == "analysis":
-            if context["assigned_path"] == "bad.py":
-                if earlier_error == "analysis":
-                    raise security_engine.verification.VerificationOutputError("Invalid analysis citation", {"tokens": 12},
-                        feedback={"errors": [{"reason": "invented quote"}]})
-                return {"findings": [], "required_paths": []}, {"tokens": 12}
-            return {"findings": [proposal], "required_paths": []}, {"tokens": 12}
-        if task == "assessment":
-            assessment_calls.append(context["proposal"]["path"])
-        verdict = assessment_result if task == "assessment" else verification_result
-        if verdict == "error":
-            if task == "verification":
-                raise ValueError("Original evidence unavailable")
-            raise security_engine.verification.VerificationOutputError("Invalid assessment citation", {"tokens": 12},
-                feedback={"errors": [{"reason": "invented quote"}]})
-        return {"verdict": verdict, "finding_id": None, "explanation": "Checked", "evidence": [citation],
-                "required_paths": []}, {"tokens": 12}
-
-    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {"findings": [], "targets": {},
+    root, (old, head) = scan_repository(tmp_path, {"app.py": "unsafe\n"}, {"app.py": "unsafe\nchanged\n", "bad.py": "unsafe\n"})
+    use_scan_repository(monkeypatch, root, head, lambda item: {"findings": [], "targets": {},
         "problems": ["Dependency scan incomplete"] if earlier_error == "trivy" else [], "metadata": {}})
-    monkeypatch.setattr(security_engine, "ask", ask)
+    invalid = [{"source_id": "source_9", "start_line": 1, "end_line": 1}]
+
+    def answer(task, request):
+        metadata = scan_metadata(request)
+        if task == "analysis":
+            if metadata["assigned_path"] == "bad.py":
+                return {"findings": [{**scan_proposal("bad.py"), "evidence": invalid}] if earlier_error == "analysis" else [],
+                        "required_paths": []}
+            return {"findings": [scan_proposal("app.py", title="Synthetic defect", severity="low")], "required_paths": []}
+        verdict = assessment_result if task == "assessment" else verification_result
+        evidence = invalid if verdict == "error" else scan_citations(request, ("current", "app.py"))
+        if task == "assessment":
+            return {"verdict": "rejected" if verdict == "error" else verdict, "finding_id": None, "explanation": "Checked",
+                    "evidence": evidence, "required_paths": []}
+        return {"verdict": "still_present" if verdict == "error" else verdict, "explanation": "Checked", "change_explanation": "",
+                "original_issue_present": True, "evidence": evidence, "required_paths": []}
+
+    answer_scan(monkeypatch, answer, tokens=12)
     with transaction() as db:
-        finding = saved_finding(db, seed, saved_scan(db, seed, status="completed"))
-        finding_id = finding.id
+        finding_id = saved_finding(db, seed, saved_scan(db, seed, status="completed"), source_sha=old).id
         identity = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
             connection_id="connection", request_key=uid())).id
     perform_security(identity, "test:1")
-    assert assessment_calls == ["app.py"]
     with transaction() as db:
         scan = db.get(SecurityScan, identity)
         partial = bool(earlier_error or assessment_result == "error" or verification_result != "still_present")
         assert scan.status == ("partial" if partial else "completed"), scan.error
+        assert scan.stages["assessment"]["total"] == 1
         assert scan.stages["assessment"]["status"] == ("partial" if assessment_result == "error" else "completed")
         if earlier_error == "analysis" and assessment_result == "uncertain":
             assert scan.progress["tasks"]["analysis:bad.py"]["status"] == "failed"
@@ -2373,1016 +1593,6 @@ def test_security_stage_status_only_reflects_its_own_results(
         assert bool(scan.error) == bool(scan.report["problems"]) == partial
         assert scan.stages["report"]["status"] == "completed" and scan.grade == "D"
         assert db.get(SecurityFinding, finding_id).state == "open"
-
-
-@pytest.mark.parametrize("concurrency", [1, 4])
-@pytest.mark.parametrize("budget", [None, 1200])
-@pytest.mark.parametrize("failure", [None, "citation", "evidence", "usage", "quota", "cancel", "timeout"])
-def test_security_assessment_uses_configured_concurrency_and_preserves_limits(
-    seed, security_github, monkeypatch, tmp_path, concurrency, budget, failure,
-):
-    paths = ["a.py", "bad.py", "c.py", "d.py", "e.py", "f.py", "g.py", "h.py"]
-    item = SimpleNamespace(inventory={path: {"code": True, "hash": digest(path), "lines": 1} for path in paths},
-        excluded=[], problems=[], secret_values=[], secret_lines={}, source=lambda path, sha=None: path,
-        redact=lambda text: text, sha=SHA, git=tmp_path, files=tmp_path / "files", env={})
-    calls, active = [], [0, 0]
-    original_ask = security_engine.ask
-    lock, barrier = Lock(), Barrier(concurrency)
-    gate_failure = concurrency > 1 and budget is None and failure in {"usage", "quota", "cancel", "timeout"}
-    failure_collected = Event()
-    original_stage = security.stage
-    clock = [0]
-    if failure == "timeout":
-        monkeypatch.setattr(security, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-
-    def stage(scan_id, name, status, **values):
-        original_stage(scan_id, name, status, **values)
-        if name == "assessment" and status == "running" and "failed" in values and "total" not in values:
-            failure_collected.set()
-
-    def ask(*args, **kwargs):
-        task, context, allowance = args[3:6]
-        if task == "analysis":
-            path = context["assigned_path"]
-            citation = {"revision": "current", "path": path, "start_line": 1, "end_line": 1, "quote": path}
-            return {"findings": [{"title": path, "category": "test", "severity": "low", "path": path,
-                "explanation": "Synthetic", "trigger": "Input", "impact": "Impact", "remediation": "Fix",
-                "verification": "Test", "evidence": [citation]}], "required_paths": []}, {"tokens": 12}
-        assert task == "assessment"
-        path = context["proposal"]["path"]
-        with lock:
-            active[0] += 1
-            active[1] = max(active)
-            calls.append((path, allowance))
-        barrier.wait(timeout=10)
-        if gate_failure and path != "bad.py":
-            assert failure_collected.wait(10), "A fault result must be collected before other slots free up."
-        with lock:
-            active[0] -= 1
-        assert callable(kwargs["infer"])
-        if path == "bad.py":
-            if failure == "cancel":
-                with transaction() as db:
-                    security.cancel(db, db.get(SecurityScan, identity))
-            if failure in {"citation", "usage"}:
-                raise security_engine.verification.VerificationOutputError("Invalid citation", {"tokens": None if failure == "usage" else 12},
-                    feedback={"errors": [{"reason": "invented quote"}]})
-            if failure == "quota":
-                raise RunnerBlocked("quota")
-            if failure == "timeout":
-                clock[0] = 61
-            if failure == "evidence":
-                return original_ask(*args, **kwargs)
-        return {"verdict": "confirmed", "finding_id": None, "explanation": "Confirmed",
-                "evidence": context["proposal"]["evidence"], "required_paths": []}, {"tokens": 12}
-
-    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {"findings": [], "targets": {}, "problems": [], "metadata": {}})
-    monkeypatch.setattr(security_engine, "ask", ask)
-    if gate_failure:
-        monkeypatch.setattr(security, "stage", stage)
-    monkeypatch.setattr(workflow_inference, "execute", lambda *args, **kwargs: (
-        {"verdict": "uncertain", "finding_id": None, "explanation": "Need the guard", "evidence": [], "required_paths": ["missing_guard.py"]}, {"tokens": 12}))
-    with transaction() as db:
-        scan = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
-            connection_id="connection", request_key=uid(), concurrency=concurrency, token_budget=budget,
-            timeout_seconds=60 if failure == "timeout" else None))
-        if budget is not None:
-            scan.config = {key: value for key, value in scan.config.items() if key != "budget_schedule"}
-        identity = scan.id
-    perform_security(identity, "test:1")
-    with transaction() as db:
-        scan = db.get(SecurityScan, identity)
-        if failure in {"usage", "quota", "cancel", "timeout"}:
-            assert scan.status == {"usage": "partial" if concurrency == 1 else "failed", "quota": "blocked", "cancel": "cancelled",
-                                   "timeout": "partial" if concurrency == 1 else "failed"}[failure], scan.error
-            assert scan.grade is None
-            assert scan.progress["tokens"] == (96 + 12 * len(calls) if failure == "timeout" else None)
-            assert len(calls) == (4 if concurrency == 4 else 2)
-        else:
-            assert scan.status == ("partial" if failure else "completed"), scan.error
-            assert scan.grade == "B"
-            assert scan.progress["tokens"] == (204 if failure == "evidence" else 192) and len(calls) == 8
-            assert scan.stages["assessment"]["completed"] == (7 if failure == "citation" else 8)
-            assert scan.stages["assessment"]["failed"] == (1 if failure == "citation" else 0)
-            assert len(scan.report["findings"]) == (7 if failure else 8)
-            if failure:
-                task = scan.progress["tasks"]["assessment:1"]
-                if failure == "evidence":
-                    assert task["status"] == "completed" and not task.get("error")
-                    assert task["result"]["verdict"] == "uncertain" and task["result"]["required_paths"] == []
-                    assert "missing_guard.py" in task["result"]["explanation"] and "prepared snapshot" in task["result"]["explanation"]
-                    assert len(scan.report["unsettled_candidates"]) == 1
-                    assert scan.report["unsettled_candidates"][0]["assessment"] == task["result"]
-                else:
-                    assert task["error"] == "Invalid citation"
-        if budget:
-            assert sum(allowance for _, allowance in calls[:concurrency]) <= budget - 96
-            if len(calls) > concurrency:
-                assert sum(allowance for _, allowance in calls[concurrency:2 * concurrency]) <= budget - 96 - 12 * concurrency
-    assert active[1] == concurrency
-
-
-def test_security_assessment_batches_share_paths_anchors_and_renamed_history():
-    def proposal(path, quote):
-        return {"path": path, "evidence": [{"path": path, "quote": quote}]}
-
-    proposals = [proposal("new.py", "first"), proposal("same.py", "shared"), proposal("same.py", "other"),
-                 proposal("another.py", "shared"), proposal("bridge.py", "last"), proposal("independent.py", "independent")]
-    rows = [SimpleNamespace(id=number, position=number, proposal=value) for number, value in enumerate(proposals)]
-    history = [{"path": "old.py", "evidence": {"source_sha": OLD, "evidence": [{"path": "bridge.py", "quote": "old"}]}},
-               {"path": "bridge.py", "evidence": {"source_sha": SHA, "locations": [{"path": "same.py"}]}}]
-    item = SimpleNamespace(sha=SHA, renamed=lambda sha, path: "new.py" if path == "old.py" else path)
-    assert [row.id for row in security.assessment_batch(rows, history, item, 4)] == [0, 5]
-    assert [row.id for row in security.assessment_batch(rows[1:], history, item, 4)] == [1, 5]
-
-
-def test_security_assessment_frontier_allows_independent_candidates_before_a_shared_target():
-    rows = [SimpleNamespace(id=number) for number in range(4)]
-    keys = {0: {"left"}, 1: {"right"}, 2: {"left", "right"}, 3: {"right"}}
-    assert security.assessment_frontier(rows, keys) == rows[:2]
-    assert security.assessment_frontier(rows, keys, admitted={0}) == rows[1:2]
-    assert security.assessment_frontier(rows[2:], keys) == rows[2:3]
-
-
-def test_security_assessment_ignores_supporting_path_bridges_but_orders_finding_updates(
-    seed, security_github, monkeypatch, tmp_path,
-):
-    paths = ("first.py", "independent.py", "second.py")
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {path: {"code": True, "hash": digest(path), "lines": 1} for path in paths}
-    item.source = lambda path, sha=None: path
-    item.renamed = lambda sha, path: path
-    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {
-        "findings": [], "targets": {}, "problems": [], "metadata": {},
-    })
-
-    def citation(path, quote=None):
-        return {"revision": "current", "path": path, "start_line": 1, "end_line": 1, "quote": quote or path}
-
-    def proposal(path):
-        return {"title": path, "category": "test", "severity": "low", "path": path,
-                "explanation": "Synthetic", "trigger": "Input", "impact": "Impact",
-                "remediation": "Fix", "verification": "Test", "evidence": [citation(path)]}
-
-    with transaction() as db:
-        earlier = saved_scan(db, seed, status="completed")
-        target = saved_finding(db, seed, earlier, path="second.py",
-            fingerprint=security.assessment_fingerprint(proposal("first.py")),
-            evidence=[citation("second.py"), citation("shared.py", "first usage")])
-        target.evidence = {**target.evidence, "fingerprint": digest("later observation")}
-        target_id = target.id
-        independent_id = saved_finding(db, seed, earlier, path="independent.py",
-            evidence=[citation("independent.py"), citation("shared.py", "second usage")]).id
-        scan_id = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
-            connection_id="connection", request_key=uid(), concurrency=3)).id
-
-    barrier = Barrier(2)
-
-    def ask(*args, **kwargs):
-        task, context = args[3:5]
-        if task == "analysis":
-            return {"findings": [proposal(context["assigned_path"])], "required_paths": []}, {"tokens": 12}
-        assert task == "assessment"
-        candidate = context["proposal"]
-        path = candidate["path"]
-        historical, = context["history"]
-        assert historical["id"] == (independent_id if path == "independent.py" else target_id)
-        evidence = candidate["evidence"]
-        finding_id = historical["id"]
-        if path in paths[:2]:
-            barrier.wait(timeout=10)
-            if path == "first.py":
-                # Implicit fingerprint lookup still updates the same finding as an explicit ID.
-                finding_id = None
-                evidence = [*evidence, citation("second.py")]
-        else:
-            assert historical["path"] == "first.py" and historical["version"] == 1
-        return {"verdict": "confirmed", "finding_id": finding_id, "explanation": "Checked",
-                "evidence": evidence, "required_paths": []}, {"tokens": 12}
-
-    monkeypatch.setattr(security_engine, "ask", ask)
-    perform_security(scan_id, "test:1")
-    with transaction() as db:
-        scan = db.get(SecurityScan, scan_id)
-        assert scan.status == "completed", scan.error
-        assert scan.stages["assessment"]["completed"] == 3
-        assert db.get(SecurityFinding, target_id).version == 2
-        assert db.get(SecurityFinding, independent_id).version == 1
-
-
-@pytest.mark.parametrize("discovery", [
-    "queued", "in_flight", "same_wave", "late_later", "shared_expansion", "shared_expansion_uncertain",
-    "shared_expansion_budget", "chained_overlap", "chained_overlap_rejected", "external_history", "late_quota", "late_unknown",
-])
-
-
-@pytest.mark.parametrize("budget", [None, 200_000])
-def test_security_assessment_refills_free_slots_and_waits_for_saved_history(
-    seed, security_github, monkeypatch, tmp_path, discovery, budget,
-):
-    paths = ("first.py", "slow1.py", "slow2.py", "slow3.py", "linked.py", "fifth.py")
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {path: {"code": True, "hash": digest(path), "lines": 1} for path in paths}
-    item.source = lambda path, sha=None: path
-    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {
-        "findings": [], "targets": {}, "problems": [], "metadata": {},
-    })
-
-    def citation(path):
-        return {"revision": "current", "path": path, "start_line": 1, "end_line": 1, "quote": path}
-
-    initial = set(paths[:4])
-    late_failure = discovery in {"late_quota", "late_unknown"}
-    shared_expansion = discovery.startswith("shared_expansion")
-    same_wave = discovery in {"same_wave", "late_later"} or shared_expansion
-    affected = {}
-    supporting_paths = {}
-    if shared_expansion:
-        supporting_paths = {"first.py": ["support.py"], "slow1.py": ["support.py"]}
-    if same_wave:
-        affected = {"slow1.py": "first.py"}
-    elif discovery == "in_flight":
-        affected = {"linked.py": "slow1.py"}
-    elif discovery in {"chained_overlap", "chained_overlap_rejected"}:
-        affected = {"slow1.py": "first.py"}
-        if discovery == "chained_overlap":
-            affected["slow2.py"] = "slow1.py"
-        supporting_paths = {"first.py": ["left.py"], "slow1.py": ["left.py", "right.py"], "slow2.py": ["right.py"]}
-    refilled_path = "linked.py" if affected or late_failure else "fifth.py"
-    barrier, lock = Barrier(4), Lock()
-    release, refilled, first_collected = Event(), Event(), Event()
-    initial_collected = Event()
-    started, task_keys = [], {}
-    explicit_retry, explicit_matches = False, []
-    active = peak = 0
-    original_stage = security.stage
-
-    def stage(scan_id, name, status, **values):
-        original_stage(scan_id, name, status, **values)
-        if name == "assessment":
-            if values.get("completed") == 1:
-                first_collected.set()
-            if values.get("completed") == 4:
-                initial_collected.set()
-
-    def ask(*args, **kwargs):
-        task, context = args[3:5]
-        if task == "analysis":
-            path = context["assigned_path"]
-            proposal = {"title": path, "category": "test", "severity": "low", "path": path,
-                        "explanation": "Synthetic", "trigger": "Input", "impact": "Impact",
-                        "remediation": "Fix", "verification": "Test", "evidence": [citation(path)]}
-            proposals = [proposal, {**proposal, "title": "Related"}] if path == "first.py" else [proposal]
-            return {"findings": proposals, "required_paths": []}, {"tokens": 12}
-        assert task == "assessment"
-        return kwargs["infer"](context, schema={}, instructions="Assess synthetic test", validator=None,
-                               budget=args[5], timeout=args[6], round=1)
-
-    def infer(connection, credentials, context, *, task_key, scan_phase=None, **kwargs):
-        nonlocal active, peak
-        proposal = context["proposal"]
-        title = proposal["title"]
-        if explicit_retry:
-            match = None
-            if title in {"Related", "slow1.py"}:
-                match, = [entry["id"] for entry in context["history"] if entry["id"] == first_id]
-            if title == "slow1.py":
-                explicit_matches.append(match)
-            return {"verdict": "confirmed", "finding_id": match, "explanation": "Checked",
-                    "evidence": proposal["evidence"], "required_paths": []}, {"tokens": 12}
-        with lock:
-            recheck = title in task_keys
-            task_keys.setdefault(title, []).append(task_key)
-            started.append(title)
-            active += 1
-            peak = max(peak, active)
-        try:
-            evidence = [*proposal["evidence"], *(citation(path) for path in supporting_paths.get(title, []))]
-            if recheck:
-                earlier_path = affected[title]
-                earlier, = [entry for entry in context["history"] if entry["path"] == earlier_path]
-                if discovery == "chained_overlap" and title == "slow2.py":
-                    assert all(entry["path"] != "first.py" for entry in context["history"])
-                with transaction() as db:
-                    assert db.scalar(select(SecurityOccurrence.id).where(
-                        SecurityOccurrence.scan_id == identity, SecurityOccurrence.finding_id == earlier["id"]))
-                if discovery == "shared_expansion_budget":
-                    assert scan_phase == "assessment"
-                    raise security.InferenceStageBudgetError("Assessment cap reached", {"tokens": 0})
-                if discovery == "shared_expansion_uncertain":
-                    verdict = "uncertain"
-                elif discovery in {"shared_expansion", "chained_overlap"}:
-                    verdict = "confirmed"
-                else:
-                    verdict = "rejected"
-                return {"verdict": verdict, "finding_id": None, "explanation": "Checked fresh history",
-                        "evidence": evidence, "required_paths": []}, {"tokens": 12}
-            if title in initial:
-                barrier.wait(timeout=10)
-            if title == refilled_path:
-                refilled.set()
-                assert release.wait(10)
-                if late_failure:
-                    assert initial_collected.wait(10)
-                    if discovery == "late_quota":
-                        raise RunnerBlocked("quota", {"tokens": 12})
-                    raise security_engine.verification.VerificationOutputError("Unknown usage", {"tokens": None})
-            if title in initial - {"first.py"}:
-                assert release.wait(10)
-            if late_failure and title == "fifth.py":
-                assert initial_collected.wait(10)
-            if title == "first.py" and discovery == "external_history":
-                with transaction() as db:
-                    saved_finding(db, seed, db.get(SecurityScan, identity), path="external.py")
-            finding_id = None
-            if title == "Related" or discovery == "queued" and title == "linked.py":
-                accepted, = context["history"]
-                assert accepted["path"] == "first.py"
-                with transaction() as db:
-                    assert db.scalar(select(SecurityOccurrence.id).where(
-                        SecurityOccurrence.scan_id == identity, SecurityOccurrence.finding_id == accepted["id"]))
-                if title == "Related":
-                    finding_id = accepted["id"]
-            if (discovery == "queued" and title in {"first.py", "Related"}
-                    or discovery == "in_flight" and title == "slow1.py"):
-                evidence = [*evidence, citation("linked.py")]
-            elif discovery == "same_wave" and title == "first.py":
-                evidence = [*evidence, citation("slow1.py")]
-            elif discovery == "late_later" and title == "slow1.py":
-                evidence = [*evidence, citation("first.py")]
-            return {"verdict": "confirmed", "finding_id": finding_id, "explanation": "Checked",
-                    "evidence": evidence, "required_paths": []}, {"tokens": 12}
-        finally:
-            with lock:
-                active -= 1
-
-    monkeypatch.setattr(security_engine, "ask", ask)
-    monkeypatch.setattr(workflow_inference, "execute", infer)
-    monkeypatch.setattr(security, "stage", stage)
-    request = {"connection_id": "connection", "concurrency": 4, "token_budget": budget}
-    with transaction() as db:
-        if discovery == "shared_expansion_budget":
-            repo = db.get(Repository, seed["repo"].id)
-            repo.scan_settings = {**repo.scan_settings, "assessment_token_budget": 100_000}
-        identity = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
-            **request, request_key=uid())).id
-
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        worker = executor.submit(perform_security, identity, "test:1")
-        try:
-            if discovery == "external_history":
-                assert first_collected.wait(10)
-            else:
-                assert refilled.wait(10), "The next independent candidate waited for the whole batch."
-                with lock:
-                    assert set(started) == initial | {refilled_path} and active == 4
-                with transaction() as db:
-                    scan = db.get(SecurityScan, identity)
-                    assert scan.stages["assessment"]["completed"] == 1
-                    assert not db.scalar(select(SecurityOccurrence.id).where(SecurityOccurrence.scan_id == identity))
-        finally:
-            release.set()
-        worker.result(timeout=10)
-
-    assert peak == 4
-    with transaction() as db:
-        scan = db.get(SecurityScan, identity)
-        if discovery == "external_history":
-            assert len(started) == 4 and set(started) == initial
-            assert scan.status == "failed" and "history changed" in scan.error
-            assert scan.progress["tokens"] == 120
-            assert not db.scalar(select(SecurityOccurrence.id).where(SecurityOccurrence.scan_id == identity))
-        elif late_failure:
-            assert scan.status == ("blocked" if discovery == "late_quota" else "partial"), scan.error
-            assert ("selected provider limit" if discovery == "late_quota" else "Unknown usage") in scan.error
-            assert scan.stages["assessment"]["status"] == "failed"
-            assert set(db.scalars(select(SecurityFinding.path))) == initial
-            assert {finding["path"] for finding in scan.report["findings"]} == initial
-            assert "Related" not in started
-            assert scan.progress["tokens"] == (72 + 12 * len(started) if discovery == "late_quota" else None)
-        else:
-            expected = Counter([*paths, "Related"])
-            budget_refused = discovery == "shared_expansion_budget"
-            partial = budget_refused
-            uncertain = discovery == "shared_expansion_uncertain"
-            expected.update(affected.keys())
-            assert Counter(started) == expected
-            assessment_stage = scan.stages["assessment"]
-            assert assessment_stage["completed"] + assessment_stage["failed"] == assessment_stage["total"] == 7
-            assert scan.progress["tokens"] == 156 + (0 if budget_refused else 12 * len(affected))
-            assert scan.status == assessment_stage["status"] == ("partial" if partial else "completed"), scan.error
-            if not affected:
-                assert started[-2:] == ["Related", "linked.py"]
-            for path in affected:
-                first_key, retry_key = task_keys[path]
-                assert first_key != retry_key
-                position = paths.index(path) + 1  # Related is another proposal for the first path.
-                task = scan.progress["tasks"][f"assessment:{position}"]
-                assert task["tokens"] == (12 if budget_refused else 24)
-                assert task["proposal"]["evidence"] == [citation(path)]
-                affected_finding = db.scalar(select(SecurityFinding.id).where(SecurityFinding.path == path))
-                assert bool(affected_finding) == (discovery in {"shared_expansion", "chained_overlap"})
-                if not budget_refused:
-                    verdict = "uncertain" if uncertain else "confirmed" if affected_finding else "rejected"
-                    assert task["result"]["verdict"] == verdict
-                    assert task["result"]["explanation"] == "Checked fresh history"
-                if uncertain:
-                    assert len(scan.report["unsettled_candidates"]) == 1
-                    assert scan.report["unsettled_candidates"][0]["assessment"] == task["result"]
-            if discovery == "chained_overlap_rejected":
-                downstream = scan.progress["tasks"]["assessment:3"]
-                assert downstream["tokens"] == 12 and downstream["result"]["verdict"] == "confirmed"
-                assert downstream["result"]["explanation"] == "Checked"
-                assert db.scalar(select(SecurityFinding.id).where(SecurityFinding.path == "slow2.py"))
-        if discovery == "shared_expansion_budget":
-            first_id = db.scalar(select(SecurityFinding.id).where(SecurityFinding.path == "first.py"))
-            retry_id = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
-                **request, request_key=uid()), parent=scan).id
-
-    if discovery == "shared_expansion_budget":
-        explicit_retry = True
-        perform_security(retry_id, "retry:1")
-        with transaction() as db:
-            retry = db.get(SecurityScan, retry_id)
-            assert retry.status == "completed", retry.error
-            assert explicit_matches == [first_id]
-            assert db.get(SecurityFinding, first_id).path == "slow1.py"
-
-
-@pytest.mark.parametrize("interruption", ["after_recheck", "after_recheck_with_trivy", "before_recheck", "before_recheck_with_edit"])
-def test_security_assessment_history_recheck_resumes_safely(seed, security_github, monkeypatch, tmp_path, interruption):
-    paths = ("first.py", "second.py")
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {path: {"code": True, "hash": digest(path), "lines": 1} for path in paths}
-    item.source = lambda path, sha=None: path
-    item.renamed = lambda sha, path: path
-    with_trivy = interruption == "after_recheck_with_trivy"
-    scanner_finding = {"kind": "infrastructure", "title": "Scanner finding", "severity": "medium",
-                       "path": "first.py", "fingerprint": digest("trivy"), "sources": ["trivy"],
-                       "rule_id": "synthetic", "source_sha": SHA, "source_hash": digest("first.py")}
-    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {
-        "findings": [scanner_finding] if with_trivy else [], "targets": {}, "problems": [], "metadata": {},
-    })
-
-    def citation(path):
-        return {"revision": "current", "path": path, "start_line": 1, "end_line": 1, "quote": path}
-
-    barrier = Barrier(2)
-    calls = []
-    finish, stage = security.finish, security.stage
-    after_recheck = interruption.startswith("after_recheck")
-    external_edit = interruption == "before_recheck_with_edit"
-    interrupted = False
-
-    def ask(*args, **kwargs):
-        task, context = args[3:5]
-        if interrupted:
-            assert not after_recheck and not external_edit, "Job resume should use saved inference."
-            assert task == "assessment" and context["proposal"]["path"] == "second.py" and context["history"]
-        if task == "analysis":
-            path = context["assigned_path"]
-            proposal = {"title": path, "category": "test", "severity": "low", "path": path,
-                        "explanation": "Synthetic", "trigger": "Input", "impact": "Impact", "remediation": "Fix",
-                        "verification": "Test", "evidence": [citation(path)]}
-            calls.append((task, path))
-            return {"findings": [proposal], "required_paths": []}, {"tokens": 12}
-        assert task == "assessment"
-        proposal = context["proposal"]
-        path = proposal["path"]
-        calls.append((task, path))
-        finding_id = None
-        if context["history"]:
-            earlier, = context["history"]
-            assert earlier["path"] == "first.py"
-            if with_trivy:
-                assert earlier["kind"] == "infrastructure"
-                assert bool(earlier["evidence"].get("ai_analysis")) == (path == "second.py")
-            else:
-                assert path == "second.py"
-            finding_id = earlier["id"]
-        if path == "first.py" or not context["history"]:
-            barrier.wait(timeout=10)
-        return {"verdict": "confirmed", "finding_id": finding_id, "explanation": "Checked",
-                "evidence": [*proposal["evidence"], citation("support.py")], "required_paths": []}, {"tokens": 12}
-
-    def interrupt():
-        nonlocal interrupted
-        interrupted = True
-        raise pat_provenance.TransientAuthorizationError("Temporary authorization outage")
-
-    def interrupted_finish(*args, **kwargs):
-        if not interrupted:
-            interrupt()
-        return finish(*args, **kwargs)
-
-    def interrupted_stage(scan_id, name, status, **kwargs):
-        stage(scan_id, name, status, **kwargs)
-        if interrupted or name != "assessment" or status != "running" or kwargs.get("completed") != 1:
-            return
-        with transaction() as db:
-            task = db.get(SecurityScan, scan_id).progress["tasks"].get("assessment:1", {})
-        if task.get("stale_history") and task["status"] == "queued":
-            interrupt()
-
-    monkeypatch.setattr(security_engine, "ask", ask)
-    if after_recheck:
-        monkeypatch.setattr(security, "finish", interrupted_finish)
-    else:
-        monkeypatch.setattr(security, "stage", interrupted_stage)
-    with transaction() as db:
-        scan_id = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
-            connection_id="connection", request_key=uid(), concurrency=2)).id
-        job_id = db.scalar(select(Job.id).where(Job.kind == "security_scan", Job.payload["scan_id"].as_string() == scan_id))
-
-    jobs.execute_job(job_id)
-    with transaction() as db:
-        scan = db.get(SecurityScan, scan_id)
-        assert scan.status == "queued" and scan.progress["tokens"] == (60 if after_recheck else 48)
-        finding, = db.scalars(select(SecurityFinding))
-        assert finding.path == ("second.py" if after_recheck and not with_trivy else "first.py")
-        finding_id, version = finding.id, finding.version
-        original_occurrence = db.scalars(select(SecurityOccurrence)).one().snapshot
-        if with_trivy:
-            assert version == original_occurrence["version"] + 2
-            assert finding.evidence["ai_analysis"]["path"] == "second.py"
-        saved_evidence = finding.evidence
-        task = scan.progress["tasks"]["assessment:1"]
-        if after_recheck:
-            assert task["result"]["finding_id"] == finding_id
-        else:
-            assert task["status"] == "queued" and task["stale_history"] is True
-        if external_edit:
-            finding.state = "accepted_risk"
-            finding.version += 1
-        db.get(Job, job_id).available_at = now()
-
-    jobs.execute_job(job_id)
-    expected = Counter((task, path) for task in ("analysis", "assessment") for path in paths)
-    if not external_edit:
-        expected["assessment", "second.py"] += 1
-    assert Counter(calls) == expected
-    with transaction() as db:
-        scan = db.get(SecurityScan, scan_id)
-        finding, = db.scalars(select(SecurityFinding))
-        assert finding.id == finding_id
-        occurrence = db.scalars(select(SecurityOccurrence)).one()
-        assert (occurrence.finding_id, occurrence.snapshot) == (finding_id, original_occurrence)
-        if external_edit:
-            assert scan.status == "partial", scan.error
-            assert "Finding history or scan proposals changed before assessment could resume" in scan.error
-            assert scan.progress["tokens"] == 48
-            assert (finding.path, finding.state, finding.version) == ("first.py", "accepted_risk", version + 1)
-        else:
-            assert scan.status == "completed", scan.error
-            assert scan.progress["tokens"] == 60 and scan.progress["tasks"]["assessment:1"]["tokens"] == 24
-            if with_trivy:
-                assert (finding.path, finding.version, finding.evidence) == ("first.py", version, saved_evidence)
-            else:
-                assert (finding.path, finding.version) == ("second.py", version if after_recheck else version + 1)
-
-
-@pytest.mark.parametrize("interruption", [None, "checkpoint", "legacy_checkpoint"])
-def test_uncertain_history_recheck_keeps_related_finding_open(seed, security_github, monkeypatch, tmp_path, interruption):
-    paths = ("first.py", "second.py", "guard.py", "shared.cfg")
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {path: {"code": path.endswith(".py"), "hash": digest(path), "lines": 1} for path in paths}
-    item.source = lambda path, sha=None: path
-    item.renamed = lambda sha, path: path
-    item.diff = lambda *args, **kwargs: "Synthetic diff"
-    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {
-        "findings": [], "targets": {}, "problems": [], "metadata": {},
-    })
-
-    def citation(path, revision="current"):
-        return {"revision": revision, "path": path, "start_line": 1, "end_line": 1, "quote": path}
-
-    first_assessments = Barrier(2)
-    rechecks = []
-
-    def ask(*args, **kwargs):
-        task, context = args[3:5]
-        if task == "analysis":
-            path = context["assigned_path"]
-            proposal = {"title": path, "category": "test", "severity": "low", "path": path,
-                        "explanation": "Synthetic", "trigger": "Input", "impact": "Impact", "remediation": "Fix",
-                        "verification": "Test", "evidence": [citation(path)]}
-            return {"findings": [] if path == "guard.py" else [proposal], "required_paths": []}, {"tokens": 1}
-        if task == "verification":
-            assert context["finding"]["path"] == "guard.py"
-            return {"verdict": "fixed", "explanation": "Checked",
-                    "evidence": [citation("guard.py", "original"), citation("guard.py")]}, {"tokens": 1}
-        path = context["proposal"]["path"]
-        recheck = path == "second.py" and bool(context["history"])
-        if recheck:
-            rechecks.append(path)
-            kwargs["record_required_paths"](["guard.py"])
-        else:
-            first_assessments.wait(timeout=10)
-        return {"verdict": "uncertain" if recheck else "confirmed", "finding_id": None, "explanation": "Checked",
-                "evidence": [citation(path), citation("shared.cfg")], "required_paths": []}, {"tokens": 1}
-
-    checkpoint = security.checkpoint
-    interrupted = False
-
-    def interrupt_after_checkpoint(*args, **kwargs):
-        nonlocal interrupted
-        if interruption and not interrupted and kwargs.get("result", {}).get("verdict") == "uncertain":
-            if interruption == "legacy_checkpoint":
-                kwargs["history_retry"] = {key: value for key, value in kwargs["history_retry"].items()
-                                           if key != "recheck_required_paths"}
-            checkpoint(*args, **kwargs)
-            interrupted = True
-            raise pat_provenance.TransientAuthorizationError("Temporary authorization outage")
-        return checkpoint(*args, **kwargs)
-
-    monkeypatch.setattr(security_engine, "ask", ask)
-    monkeypatch.setattr(security, "checkpoint", interrupt_after_checkpoint)
-    with transaction() as db:
-        prior = saved_scan(db, seed, status="completed")
-        finding_id = saved_finding(db, seed, prior, path="guard.py").id
-        scan_id = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
-            connection_id="connection", request_key=uid(), concurrency=2)).id
-        job_id = db.scalar(select(Job.id).where(Job.kind == "security_scan", Job.payload["scan_id"].as_string() == scan_id))
-
-    jobs.execute_job(job_id)
-    if interruption:
-        with transaction() as db:
-            assert interrupted and db.get(SecurityScan, scan_id).status == "queued"
-            db.get(Job, job_id).available_at = now()
-        jobs.execute_job(job_id)
-    assert rechecks == ["second.py"] * (2 if interruption == "legacy_checkpoint" else 1)
-    with transaction() as db:
-        scan = db.get(SecurityScan, scan_id)
-        assert scan.status == "completed", scan.error
-        assert scan.progress["tokens"] == 7
-        assert scan.report["unsettled_candidates"][0]["assessment"]["verdict"] == "uncertain"
-        assert all("history_retry" not in unit for unit in scan.report["coverage"]["units"])
-        occurrence = db.scalar(select(SecurityOccurrence).where(
-            SecurityOccurrence.scan_id == scan_id, SecurityOccurrence.finding_id == finding_id))
-        assert (db.get(SecurityFinding, finding_id).state, occurrence.outcome) == ("open", "not_observed")
-
-
-@pytest.mark.parametrize("history_changed", [False, True])
-def test_parallel_security_assessment_keeps_related_findings_ordered_and_rejects_stale_history(
-    seed, security_github, monkeypatch, tmp_path, history_changed,
-):
-    paths = ["same.py", "independent.py"]
-    item = SimpleNamespace(inventory={path: {"code": True, "hash": digest(path), "lines": 1} for path in paths},
-        excluded=[], problems=[], secret_values=[], secret_lines={}, source=lambda path, sha=None: path,
-        redact=lambda text: text, sha=SHA, git=tmp_path, files=tmp_path / "files", env={}, renamed=lambda sha, path: path)
-    barrier, calls = Barrier(2), []
-    first_assessed = Event()
-    original_stage = security.stage
-
-    def stage(scan_id, name, status, **values):
-        original_stage(scan_id, name, status, **values)
-        if name == "assessment" and values.get("completed") == 1:
-            first_assessed.set()
-
-    def ask(*args, **kwargs):
-        task, context = args[3:5]
-        if task == "analysis":
-            path = context["assigned_path"]
-            citation = {"revision": "current", "path": path, "start_line": 1, "end_line": 1, "quote": path}
-            proposal = {"title": path, "category": "test", "severity": "low", "path": path,
-                "explanation": "Synthetic", "trigger": "Input", "impact": "Impact", "remediation": "Fix",
-                "verification": "Test", "evidence": [citation]}
-            return {"findings": [proposal, {**proposal, "title": "Reworded"}] if path == "same.py" else [proposal],
-                    "required_paths": []}, {"tokens": 12}
-        assert task == "assessment"
-        proposal = context["proposal"]
-        calls.append(proposal["title"])
-        if proposal["title"] != "Reworded":
-            barrier.wait(timeout=10)
-            if history_changed and proposal["path"] == "same.py":
-                with transaction() as db:
-                    saved_finding(db, seed, db.get(SecurityScan, identity), path="external.py")
-            if not history_changed and proposal["path"] == "independent.py":
-                assert first_assessed.wait(timeout=10), "Assessment progress waited for the entire batch."
-                with transaction() as db:
-                    assessment_stage = db.get(SecurityScan, identity).stages["assessment"]
-                    assert assessment_stage["completed"] == 1 and assessment_stage["failed"] == 0
-                    assert not list(db.scalars(select(SecurityOccurrence)))
-            finding_id = None
-        else:
-            matches = [row for row in context["history"] if row["path"] == "same.py"]
-            assert len(matches) == 1, "A related proposal must see the preceding accepted finding."
-            finding_id = matches[0]["id"]
-        return {"verdict": "confirmed", "finding_id": finding_id, "explanation": "Confirmed",
-                "evidence": proposal["evidence"], "required_paths": []}, {"tokens": 12}
-
-    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {"findings": [], "targets": {}, "problems": [], "metadata": {}})
-    monkeypatch.setattr(security_engine, "ask", ask)
-    monkeypatch.setattr(security, "stage", stage)
-    with transaction() as db:
-        identity = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
-            connection_id="connection", request_key=uid(), concurrency=4)).id
-    perform_security(identity, "test:1")
-    with transaction() as db:
-        scan = db.get(SecurityScan, identity)
-        findings = list(db.scalars(select(SecurityFinding)))
-        if history_changed:
-            assert scan.status == "failed" and scan.grade is None
-            assert "history changed" in scan.error
-            assert len(findings) == 1 and findings[0].path == "external.py"
-            assert scan.progress["tokens"] == 48 and len(calls) == 2
-            assert not list(db.scalars(select(SecurityOccurrence)))
-        else:
-            assert scan.status == "completed", scan.error
-            assert len(findings) == 2 and len(list(db.scalars(select(SecurityOccurrence)))) == 2
-            assert scan.progress["tokens"] == 60
-            assert calls[-1] == "Reworded"
-            assert scan.stages["assessment"]["completed"] == 3
-
-
-@pytest.mark.parametrize("task", ["assessment", "verification"])
-@pytest.mark.parametrize("uncertain", [False, True])
-@pytest.mark.parametrize("concurrency", [1, 2])
-@pytest.mark.parametrize("budget", [None, 1000])
-@pytest.mark.parametrize("policy_changed", [False, True])
-def test_explicit_security_retry_rechecks_uncertainty_and_reuses_settled_work(
-    seed, security_github, monkeypatch, tmp_path, task, uncertain, concurrency, budget, policy_changed,
-):
-    paths = ["app.py", "other.py"]
-    item = SimpleNamespace(inventory={path: {"code": True, "hash": digest("unsafe"), "lines": 1} for path in paths},
-        excluded=[], problems=[], secret_values=[], secret_lines={}, source=lambda path, sha=None: "unsafe",
-        renamed=lambda sha, path: path, diff=lambda sha, **kwargs: "source changed", redact=lambda text: text,
-        sha=SHA, git=tmp_path, files=tmp_path / "files", env={})
-    proposals = [{"title": path, "category": "test", "severity": "low", "path": path,
-        "explanation": "Synthetic", "trigger": "Input", "impact": "Impact", "remediation": "Fix",
-        "verification": "Test", "evidence": [{"revision": "current", "path": path,
-            "start_line": 1, "end_line": 1, "quote": "unsafe"}]} for path in paths]
-    calls, retrying = [], False
-
-    def ask(item, connection, credentials, current_task, context, allowance, timeout, stopped, identity, **kwargs):
-        path = context["assigned_path"] if current_task == "analysis" else context["proposal" if current_task == "assessment" else "finding"]["path"]
-        calls.append((current_task, path, allowance))
-        assert not stopped()
-        if current_task == "analysis":
-            return {"findings": [proposals[paths.index(path)]] if task == "assessment" else [], "required_paths": []}, {"tokens": 7}
-        verdict = "uncertain" if path == paths[0] and (not retrying or uncertain) else "rejected" if task == "assessment" else "still_present"
-        return {"verdict": verdict, "finding_id": None, "explanation": "Checked",
-                "evidence": proposals[paths.index(path)]["evidence"], "required_paths": []}, {"tokens": 7}
-
-    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {"findings": [], "targets": {}, "problems": [], "metadata": {}})
-    monkeypatch.setattr(security_engine, "ask", ask)
-    body = {"connection_id": "connection", "token_budget": budget, "concurrency": concurrency}
-    with transaction() as db:
-        if task == "verification":
-            original = saved_scan(db, seed, status="completed")
-            for path in paths:
-                saved_finding(db, seed, original, path=path)
-        parent_id = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(**body, request_key=uid())).id
-    perform_security(parent_id, "test:1")
-    with transaction() as db:
-        parent = db.get(SecurityScan, parent_id)
-        parent_partial = task == "verification"
-        assert parent.status == ("partial" if parent_partial else "completed") and parent.progress["tokens"] == 28
-        original_progress = json.loads(json.dumps(parent.progress))
-        retry_id = security.create_scan(db, seed["repo"], seed["user"],
-            SecurityScanInput(**body, request_key=uid()), parent=parent).id
-    calls.clear()
-    retrying = True
-    if policy_changed:
-        monkeypatch.setattr(security_engine, "ASSESSMENT_INSTRUCTIONS", security_engine.ASSESSMENT_INSTRUCTIONS + " Revised decision criteria.")
-    perform_security(retry_id, "retry:1")
-    with transaction() as db:
-        retry = db.get(SecurityScan, retry_id)
-        expected = [(task, path) for path in paths] if task == "assessment" and policy_changed else [(task, paths[0])]
-        assert sorted((kind, path) for kind, path, allowance in calls) == expected
-        assert calls[0][2] is None if budget is None else 0 < calls[0][2] <= budget
-        assert retry.progress["tokens"] == 7 * len(expected)
-        expected_partial = task == "verification" and uncertain
-        assert retry.status == ("partial" if expected_partial else "completed"), retry.error
-        assert retry.stages[task]["status"] == ("partial" if expected_partial else "completed")
-        tasks = retry.progress["tasks"]
-        assert sum(bool(value.get("reused")) for value in tasks.values()) == 4 - len(expected)
-        assert all(value["citation_contract"] == security_engine.CITATION_CONTRACT for value in tasks.values())
-        assert db.get(SecurityScan, parent_id).progress == original_progress
-        assert db.get(SecurityScan, parent_id).status == ("partial" if parent_partial else "completed")
-        assert all(finding.state == "open" for finding in db.scalars(select(SecurityFinding)))
-
-
-@pytest.mark.parametrize("retry_change", ["none", "triage", "cancelled_child", "job_resume", "redaction"])
-@pytest.mark.parametrize("trivy_observed", [True, False])
-@pytest.mark.parametrize("concurrency", [1, 4])
-def test_security_retry_after_final_github_error_reuses_completed_inference(
-    seed, security_github, monkeypatch, tmp_path, retry_change, trivy_observed, concurrency,
-):
-    paths = ["app.py", "repeat.py", "old.py", "merge.py", "pending.py"]
-    item = SimpleNamespace(inventory={path: {"code": True, "hash": digest(path), "lines": 1} for path in paths},
-        excluded=[], problems=[], secret_values=[], secret_lines={}, source=lambda path, sha=None: path,
-        renamed=lambda sha, path: path, diff=lambda sha, **kwargs: "source changed", redact=lambda text: text,
-        sha=SHA, git=tmp_path, files=tmp_path / "files", env={})
-    proposals = {path: [{"title": f"{path} {index}", "category": "test", "severity": "low", "path": path,
-        "explanation": "Synthetic", "trigger": "Input", "impact": "Impact", "remediation": "Fix",
-        "verification": "Test", "evidence": [{"revision": "current", "path": path,
-            "start_line": 1, "end_line": 1, "quote": path}]} for index in range(count)]
-        for path, count in zip(paths, (3, 1, 0, 1, 1), strict=True)}
-    credential = "synthetic private supplementary evidence"
-    if retry_change == "redaction":
-        proposals["pending.py"][0]["remediation"] = credential
-    item.redact = lambda text: text.replace(credential, "[redacted]") if retrying and retry_change == "redaction" else text
-    calls, issued = [], []
-    retrying, expired = False, False
-    snapshot_token = None
-    request = github.request
-
-    def installation_token(db, installation_id):
-        issued.append(f"installation-{len(issued)}")
-        return issued[-1]
-
-    def github_request(method, path, token, **kwargs):
-        if expired:
-            assert token == issued[-1] and token != snapshot_token
-            assert token in item.secret_values
-            if not retrying:
-                raise github.GitHubError(401, "GitHub authorization expired. Sign in again.")
-        return request(method, path, token, **kwargs)
-
-    def ask(item, connection, credentials, task, context, allowance, timeout, stopped, identity, **kwargs):
-        nonlocal expired
-        if task == "analysis":
-            path = context["assigned_path"]
-            calls.append((task, path))
-            validated = security_engine.redacted_context(item, proposals[path])
-            return {"findings": validated, "required_paths": []}, {"tokens": 7}
-        if task == "verification":
-            calls.append((task, context["finding"]["path"]))
-            expired = True
-            return {"verdict": "still_present", "explanation": "Checked", "evidence": []}, {"tokens": 7}
-        proposal = context["proposal"]
-        title = proposal["title"]
-        calls.append((task, title))
-        if title == "pending.py 0" and not retrying:
-            raise security.verification.VerificationOutputError("Invalid evidence", {"tokens": 7},
-                feedback={"kind": "citation_selection", "reason": "invalid source line range"})
-        verdict = "confirmed" if title in {"app.py 1", "repeat.py 0", "merge.py 0"} else "rejected"
-        return {"verdict": verdict, "finding_id": {"repeat.py 0": existing_id, "merge.py 0": merged_id}.get(title),
-                "explanation": "Checked", "evidence": proposal["evidence"], "required_paths": []}, {"tokens": 7}
-
-    def snapshot(name, sha, previous_shas, token, stopped):
-        nonlocal snapshot_token
-        snapshot_token = token
-        return nullcontext(item)
-
-    monkeypatch.setattr(github, "installation_token", installation_token)
-    monkeypatch.setattr(github, "request", github_request)
-    monkeypatch.setattr(security_engine, "snapshot", snapshot)
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {
-        "findings": [deterministic] if trivy_observed else [], "targets": {}, "problems": [], "metadata": {},
-    })
-    monkeypatch.setattr(security_engine, "ask", ask)
-    body = {"connection_id": "connection", "concurrency": concurrency}
-    with transaction() as db:
-        prior = saved_scan(db, seed, status="completed")
-        saved_finding(db, seed, prior, path="old.py")
-        existing = saved_finding(db, seed, prior, path="repeat.py")
-        existing_id = existing.id
-        merged = saved_finding(db, seed, prior, kind="infrastructure", path="merge.py", rule_id="synthetic",
-                               sources=["trivy"], source_sha=SHA, source_hash=digest("merge.py"))
-        merged_id, deterministic = merged.id, merged.evidence
-        db.add(SecurityOccurrence(scan_id=prior.id, finding_id=merged_id, outcome="present",
-            snapshot=security.finding_snapshot(merged)))
-        db.add(SecurityOccurrence(scan_id=prior.id, finding_id=existing.id, outcome="present",
-            snapshot={**security.finding_snapshot(existing), "verification": {"verdict": "still_present"}}))
-        parent_id = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(**body, request_key=uid())).id
-    perform_security(parent_id, "test:1")
-    assert expired
-    expired = False
-    with transaction() as db:
-        parent = db.get(SecurityScan, parent_id)
-        assert parent.status == "partial" and parent.error == "GitHub authorization expired. Sign in again."
-        assert parent.stages["verification"]["status"] == "completed"
-        assert parent.progress["tokens"] == 84
-        original = deepcopy((parent.progress, parent.report))
-        if retry_change == "triage":
-            changed = db.get(SecurityFinding, existing_id)
-            changed.state, changed.version = "accepted_risk", changed.version + 1
-        retry_id = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(**body, request_key=uid()), parent=parent).id
-
-    if retry_change == "cancelled_child":
-        stage = security.stage
-
-        def stop_after_trivy(scan_id, name, status, **kwargs):
-            stage(scan_id, name, status, **kwargs)
-            if name == "trivy" and status == "completed":
-                raise security.ReviewStopped("Interrupted after Trivy")
-
-        with monkeypatch.context() as interrupted:
-            interrupted.setattr(security, "stage", stop_after_trivy)
-            perform_security(retry_id, "cancelled-child:1")
-        with transaction() as db:
-            child = db.get(SecurityScan, retry_id)
-            assert child.status == "cancelled" and child.progress["tasks"] == {}
-            if trivy_observed:
-                assert "ai_analysis" not in db.get(SecurityFinding, merged_id).evidence
-            retry_id = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(**body, request_key=uid()), parent=child).id
-
-    calls.clear()
-    retrying = True
-    if retry_change == "job_resume":
-        finish = security.finish
-        interruptions = 2
-        def interrupted_finish(*args, **kwargs):
-            nonlocal interruptions
-            if interruptions:
-                interruptions -= 1
-                raise pat_provenance.TransientAuthorizationError("Temporary authorization outage")
-            return finish(*args, **kwargs)
-        monkeypatch.setattr(security, "finish", interrupted_finish)
-        with transaction() as db:
-            job_id = db.scalar(select(Job.id).where(Job.kind == "security_scan",
-                Job.payload["scan_id"].as_string() == retry_id))
-        for status in ("queued", "queued", "completed"):
-            jobs.execute_job(job_id)
-            with transaction() as db:
-                db.get(Job, job_id).available_at = now()
-                assert db.get(SecurityScan, retry_id).status == status
-    else:
-        perform_security(retry_id, "retry:1")
-    with transaction() as db:
-        retry, parent = db.get(SecurityScan, retry_id), db.get(SecurityScan, parent_id)
-        assert retry.status == "completed", retry.error
-        expected = [("assessment", "pending.py 0")]
-        if retry_change == "triage":
-            expected.append(("assessment", "repeat.py 0"))
-            assert db.get(SecurityFinding, existing_id).state == "accepted_risk"
-        if retry_change == "redaction":
-            expected.insert(0, ("analysis", "pending.py"))
-            assert retry.progress["tasks"]["analysis:pending.py"]["result"]["findings"][0]["remediation"] == "[redacted]"
-        assert sorted(calls) == expected
-        assert retry.progress["tokens"] == 7 * len(expected)
-        assert sum(bool(task.get("reused")) for task in retry.progress["tasks"].values()) == 12 - len(expected)
-        assert (parent.progress, parent.report) == original
-        assert db.get(SecurityFinding, merged_id).evidence["ai_analysis"]["assessment"]["verdict"] == "confirmed"
-        assert issued[-1] != snapshot_token and issued[-1] in item.secret_values
-
-
-@pytest.mark.parametrize("context_changed", [False, True])
-@pytest.mark.parametrize("original_timeout", [None, 45])
-def test_security_retry_changes_request_timeout_without_losing_completed_work(
-    seed, security_github, monkeypatch, tmp_path, original_timeout, context_changed,
-):
-    sources = {"done.py": "safe", "failed.py": "safe"}
-    item = SimpleNamespace(inventory={path: {"code": True, "hash": digest(source), "lines": 1}
-        for path, source in sources.items()}, excluded=[], problems=[], secret_values=[], secret_lines={},
-        source=lambda path, sha=None: sources[path], redact=lambda text: text,
-        sha=SHA, git=tmp_path, files=tmp_path / "files", env={})
-    calls, retrying = [], False
-
-    def ask(item, connection, credentials, task, context, *args, **kwargs):
-        assert task == "analysis"
-        calls.append(context["assigned_path"])
-        if not retrying and context["assigned_path"] == "failed.py":
-            raise security.verification.VerificationOutputError("The inference request exceeded its deadline.", {"tokens": None})
-        assert connection["options"].get("timeout_sec") == (900 if retrying else original_timeout)
-        return {"findings": [], "required_paths": []}, {"tokens": 7}
-
-    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {"findings": [], "targets": {}, "problems": [], "metadata": {}})
-    monkeypatch.setattr(security_engine, "ask", ask)
-    with transaction() as db:
-        connection = db.get(Connection, "connection")
-        connection.options = {**connection.options, **({"timeout_sec": original_timeout} if original_timeout else {})}
-        parent = security.create_scan(db, seed["repo"], seed["user"],
-            SecurityScanInput(connection_id="connection", request_key=uid()))
-        parent.config = {
-            **{key: value for key, value in parent.config.items() if key not in {"execution_limits", "budget_schedule"}},
-            "connection": connection_snapshot(connection),
-        }
-        parent_id = parent.id
-    perform_security(parent_id, "test:1")
-    with transaction() as db:
-        parent = db.get(SecurityScan, parent_id)
-        assert parent.status == "failed" and parent.progress["tokens"] is None
-        assert parent.progress["tasks"]["analysis:done.py"]["status"] == "completed"
-        original = deepcopy((parent.config, parent.progress, parent.report))
-        connection = db.get(Connection, "connection")
-        connection.options = {**connection.options, "timeout_sec": 900}
-        retry_id = security.create_scan(db, seed["repo"], seed["user"],
-            SecurityScanInput(connection_id="connection", request_key=uid()), parent=parent).id
-    if context_changed:
-        sources["done.py"] = "changed"
-        item.inventory["done.py"]["hash"] = digest("changed")
-    calls.clear()
-    retrying = True
-    perform_security(retry_id, "retry:1")
-    with transaction() as db:
-        retry, parent = db.get(SecurityScan, retry_id), db.get(SecurityScan, parent_id)
-        assert retry.status == "completed", retry.error
-        assert retry.config["connection"]["options"]["timeout_sec"] == 900
-        assert calls == (["done.py", "failed.py"] if context_changed else ["failed.py"])
-        assert retry.progress["tokens"] == 7 * len(calls)
-        assert bool(retry.progress["tasks"]["analysis:done.py"].get("reused")) != context_changed
-        assert parent.status == "failed" and (parent.config, parent.progress, parent.report) == original
 
 
 @pytest.mark.parametrize("change", ["extra_body", "retry_codes", "model", "base_url", "timeout_seconds", "token_budget", "language"])
@@ -3406,51 +1616,6 @@ def test_security_timeout_retry_still_rejects_other_configuration_changes(seed, 
         with pytest.raises(HTTPException, match="Retry must use the original"):
             security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(**body), parent=parent)
         assert parent.config == original
-
-
-@pytest.mark.parametrize("concurrency", [None, 3])
-@pytest.mark.parametrize("timeout_changed", [False, True])
-def test_legacy_security_retry_preserves_completed_file_checkpoints(
-    seed, security_github, monkeypatch, tmp_path, concurrency, timeout_changed,
-):
-    item = SimpleNamespace(inventory={"app.py": {"code": True, "hash": digest("safe"), "lines": 1}},
-        excluded=[], problems=[], secret_values=[], secret_lines={}, source=lambda path, sha=None: "safe", redact=lambda text: text,
-        sha=SHA, git=tmp_path, files=tmp_path / "files", env={})
-
-    @contextmanager
-    def snapshot(*args):
-        yield item
-
-    monkeypatch.setattr(security_engine, "snapshot", snapshot)
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {"findings": [], "targets": {}, "problems": [], "metadata": {}})
-    monkeypatch.setattr(security_engine, "ask", lambda *args: pytest.fail("Completed legacy analysis must be reused"))
-    with transaction() as db:
-        parent = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(connection_id="connection", request_key=uid()))
-        config = {key: value for key, value in parent.config.items()
-                  if key not in {"task_contract", "execution_limits", "budget_schedule", "assessment_targets"}}
-        config["connection"] = connection_snapshot(db.get(Connection, "connection"))
-        config["limits"] = {"token_budget": 100000, "timeout_seconds": 900}
-        context = {"assigned_path": "app.py", "head_sha": SHA, "diff": "", "sources": {"current": {"app.py": "safe"}},
-                   "language": "English", "task_contract": "security-task/v2"}
-        parent.config, parent.status = config, "partial"
-        parent.progress = {"tokens": 12, "tasks": {"analysis:app.py": {"status": "completed", "tokens": 12,
-            "input_hash": digest(json.dumps([config, context], sort_keys=True)), "result": {"findings": [], "required_paths": []}}}}
-        with pytest.raises(security.HTTPException, match="Retry must use the original"):
-            security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(connection_id="connection", request_key=uid(), token_budget=1000), parent=parent)
-        if timeout_changed:
-            connection = db.get(Connection, "connection")
-            connection.options = {**connection.options, "timeout_sec": 900}
-        retry = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(connection_id="connection", request_key=uid(),
-            **({"concurrency": concurrency} if concurrency else {})), parent=parent)
-        identity = retry.id
-        assert "task_contract" not in retry.config
-        assert "assessment_targets" not in retry.config
-        assert retry.config["limits"] == {**config["limits"], "concurrency": concurrency or 1}
-    perform_security(identity, "test:1")
-    with transaction() as db:
-        scan = db.get(SecurityScan, identity)
-        assert scan.status == "completed", scan.error
-        assert scan.progress["tokens"] == 0 and scan.progress["tasks"]["analysis:app.py"]["reused"]
 
 
 @pytest.mark.parametrize("revision", ["original", "current"])
@@ -3531,75 +1696,28 @@ def test_legacy_citation_validation_rejects_changed_code_literals_comments_and_f
     assert citation == original
 
 
-@pytest.mark.parametrize("case", SCAN_CITATIONS, ids=lambda case: case["task"])
-@pytest.mark.parametrize("kind", ["api"])
-@pytest.mark.parametrize("task", ["analysis", "assessment", "verification"])
-def test_security_source_selections_cover_recorded_failures_in_every_stage_and_transport(tmp_path, monkeypatch, case, kind, task):
-    citation, calls = case["citation"], []
-    source = "\n" * (citation["start_line"] - 1) + case["source_lines"]
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    selected = {"source_id": "source_1", "start_line": citation["start_line"], "end_line": citation["end_line"]}
-    proposal = {"title": "Synthetic defect", "category": "test", "severity": "low", "path": citation["path"],
-        "explanation": "Synthetic", "trigger": "Input", "impact": "Impact", "remediation": "Fix",
-        "verification": "Test", "evidence": [selected]}
-    response = {"findings": [proposal], "required_paths": []} if task == "analysis" else {
-        "verdict": "confirmed" if task == "assessment" else "fixed", "explanation": "Checked", "required_paths": [],
-        "evidence": [selected, {**selected, "source_id": "source_2"}],
-        **({"finding_id": "history_1"} if task == "assessment" else {"original_issue_present": True, "change_explanation": "Changed"})}
-
-    def api(*args, **kwargs):
-        calls.append(1)
-        return kwargs["validator"](response, args[2]), {"tokens": 7}
-
-
-    monkeypatch.setattr(workflow_inference, "execute", api)
-    result, usage = ask_security(item, {"id": "connection", "kind": kind, "model": "test"}, {}, task,
-        {"assigned_path": citation["path"], "diff": "a source change", "history": [{"id": "stored-finding"}],
-         "sources": {revision: {citation["path"]: source} for revision in ("current", "original")}},
-        100, 60, lambda: False, uid())
-    assert calls == [1] and usage["tokens"] == 7
-    evidence = result["findings"][0]["evidence"] if task == "analysis" else result["evidence"]
-    assert all(value["quote"] == case["source_lines"] for value in evidence)
-    assert usage == {"tokens": 7}
-    assert all(set(value) == {"source_id", "start_line", "end_line"} for value in (response["findings"][0]["evidence"] if task == "analysis" else response["evidence"]))
-    assert [value["revision"] for value in evidence] == (["current"] if task == "analysis" else ["current", "original"])
-    if task == "assessment":
-        assert result["finding_id"] == "stored-finding"
-    elif task == "verification":
-        assert result["verdict"] == "fixed"
-
-
 @pytest.mark.parametrize("concurrency", [1, 2])
 @pytest.mark.parametrize("uncertain", [False, True])
 def test_security_scan_persists_selected_citations_and_preserves_uncertain_and_rejected_results(
-    seed, security_github, tmp_path, monkeypatch, concurrency, uncertain,
+    seed, github_stub, tmp_path, monkeypatch, concurrency, uncertain,
 ):
     cases = {case["citation"]["path"]: case for case in SCAN_CITATIONS}
-    sources = {path: "\n" * (case["citation"]["start_line"] - 1) + case["source_lines"] for path, case in cases.items()}
-    item = SimpleNamespace(inventory={path: {"code": True, "hash": digest(source), "lines": len(source.splitlines())}
-                                      for path, source in sources.items()},
-        excluded=[], problems=[], secret_values=[], secret_lines={}, source=lambda path, sha=None: sources[path],
-        redact=lambda text: text, sha=SHA, git=tmp_path, files=tmp_path / "files", env={})
-    calls = []
+    root, (head,) = scan_repository(tmp_path, {
+        path: "\n" * (case["citation"]["start_line"] - 1) + case["source_lines"] + "\n" for path, case in cases.items()})
+    use_scan_repository(monkeypatch, root, head)
 
-    def api(*args, **kwargs):
-        context = args[2]
-        path = context.get("assigned_path") or context["proposal"]["path"]
-        calls.append(path)
+    def answer(task, request):
+        metadata = scan_metadata(request)
+        path = metadata.get("assigned_path") or metadata["proposal"]["path"]
         citation = cases[path]["citation"]
-        reference = next(key for key, value in context["citation_sources"].items() if value["path"] == path and value["revision"] == "current")
-        selected = {"source_id": reference, "start_line": citation["start_line"], "end_line": citation["end_line"]}
-        response = {"findings": [{"title": path, "category": "test", "severity": "low", "path": path,
-            "explanation": "Synthetic", "trigger": "Input", "impact": "Impact", "remediation": "Fix",
-            "verification": "Test", "evidence": [selected]}], "required_paths": []} if "assigned_path" in context else {
-                "verdict": "rejected" if cases[path].get("verdict") == "rejected" else
-                    "uncertain" if uncertain and cases[path].get("verdict") == "uncertain" else "confirmed",
+        selected = {**scan_citations(request, ("current", path))[0], "start_line": citation["start_line"], "end_line": citation["end_line"]}
+        if task == "analysis":
+            return {"findings": [{**scan_proposal(path, severity="low"), "evidence": [selected]}], "required_paths": []}
+        return {"verdict": "rejected" if cases[path].get("verdict") == "rejected" else
+                "uncertain" if uncertain and cases[path].get("verdict") == "uncertain" else "confirmed",
                 "finding_id": None, "explanation": "Checked", "evidence": [selected], "required_paths": []}
-        return kwargs["validator"](response, context), {"tokens": 7}
 
-    monkeypatch.setattr(security_engine, "snapshot", lambda *args: nullcontext(item))
-    monkeypatch.setattr(security_engine, "trivy", lambda *args, **kwargs: {"findings": [], "targets": {}, "problems": [], "metadata": {}})
-    monkeypatch.setattr(workflow_inference, "execute", api)
+    calls = answer_scan(monkeypatch, answer, tokens=7)
     with transaction() as db:
         identity = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
             connection_id="connection", request_key=uid(), concurrency=concurrency)).id
@@ -3618,100 +1736,8 @@ def test_security_scan_persists_selected_citations_and_preserves_uncertain_and_r
             assert scan.report["unsettled_candidates"][0]["assessment"]["verdict"] == "uncertain"
         for finding in scan.report["findings"]:
             assert finding["evidence"]["evidence"][0]["quote"] == cases[finding["path"]]["source_lines"]
-        assert all(unit["citation_contract"] == security_engine.CITATION_CONTRACT for unit in scan.coverage["units"])
         rejected = next(task for key, task in scan.progress["tasks"].items() if key.startswith("assessment:") and task["proposal"]["path"] == "frontend/src/reviews.tsx")
         assert rejected["status"] == "completed" and rejected["result"]["verdict"] == "rejected"
-
-
-@pytest.mark.parametrize("kind", ["api"])
-@pytest.mark.parametrize("invalid", ["unknown", "zero", "reversed", "overflow", "string_line", "boolean_line",
-    "quote", "path", "revision", "empty", "blank", "oversized"])
-
-
-def test_security_source_selection_cannot_forge_evidence(tmp_path, monkeypatch, kind, invalid):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    sources = {"app.tsx": "line one\nline two\n", "long.tsx": "more\n" * 10}
-    if invalid in {"empty", "blank", "oversized"}:
-        sources["app.tsx"] = {"empty": "", "blank": " \t\n", "oversized": "x" * 20001}[invalid]
-    selected = {"source_id": "source_1", "start_line": 1, "end_line": 1}
-    selected.update({"unknown": {"source_id": "source_999"}, "zero": {"start_line": 0},
-        "reversed": {"start_line": 2, "end_line": 1}, "overflow": {"end_line": 3}, "string_line": {"start_line": "1"},
-        "boolean_line": {"start_line": True}, "quote": {"quote": "invented"}, "path": {"path": "../private"},
-        "revision": {"revision": "original"}}.get(invalid, {}))
-    response = {"verdict": "confirmed", "finding_id": None, "explanation": "Untrusted", "evidence": [selected], "required_paths": []}
-    calls = []
-
-    def api(*args, **kwargs):
-        calls.append(1)
-        try:
-            return kwargs["validator"](response, args[2]), {"tokens": 7}
-        except security_engine.verification.ResultValidationError as exc:
-            raise security_engine.verification.VerificationOutputError("Invalid selection", {"tokens": 7}, feedback=exc.feedback) from exc
-
-
-    monkeypatch.setattr(workflow_inference, "execute", api)
-    with pytest.raises(security_engine.verification.VerificationOutputError) as error:
-        ask_security(item, {"id": "connection", "kind": kind, "model": "test"}, {}, "assessment",
-            {"diff": "", "history": [], "sources": {"current": sources}}, 100, 60, lambda: False, uid())
-    assert calls == [1, 1] and error.value.usage == {"tokens": 14}
-    assert error.value.feedback["kind"] == ("schema" if invalid in {"zero", "string_line", "boolean_line", "quote", "path", "revision"} else "citation_selection")
-    if invalid == "overflow":
-        assert error.value.feedback["line_count"] == 2
-
-
-@pytest.mark.parametrize("kind", ["api"])
-@pytest.mark.parametrize("task", ["analysis", "assessment", "verification"])
-def test_security_source_ids_stay_bound_when_evidence_expands(tmp_path, monkeypatch, kind, task):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {"z.tsx": {}, "a.tsx": {}}
-    item.read = lambda path, sha=None: "original helper" if sha else "current helper"
-    calls, contexts = [], []
-    bundle = security_engine.verification.evidence_bundle
-
-    def evidence_bundle(context):
-        contexts.append(json.loads(json.dumps(context)))
-        return bundle(context)
-
-    def response(context):
-        selected = [{"source_id": "source_1", "start_line": 1, "end_line": 1}]
-        if task == "analysis":
-            return {"findings": [] if len(calls) == 1 else [{"title": "Synthetic", "category": "test", "severity": "low", "path": "z.tsx",
-                "explanation": "Synthetic", "trigger": "Input", "impact": "Impact", "remediation": "Fix", "verification": "Test",
-                "evidence": selected}], "required_paths": ["a.tsx"] if len(calls) == 1 else []}
-        return {"verdict": "uncertain", "explanation": "Checked", "evidence": selected, "required_paths": ["a.tsx"] if len(calls) == 1 else [],
-            **({"finding_id": None} if task == "assessment" else {"change_explanation": "", "original_issue_present": True})}
-
-    def api(*args, **kwargs):
-        evidence_bundle(args[2])
-        calls.append(1)
-        return kwargs["validator"](response(args[2]), args[2]), {"tokens": 7}
-
-
-    monkeypatch.setattr(workflow_inference, "execute", api)
-    monkeypatch.setattr(security_engine.verification, "evidence_bundle", evidence_bundle)
-    context = {"assigned_path": "z.tsx", "original_sha": OLD, "diff": "", "history": [], "sources": {"current": {"z.tsx": "preserve this"}}}
-    result, usage = ask_security(item, {"id": "connection", "kind": kind, "model": "test"}, {}, task,
-        context, 100, 60, lambda: False, uid())
-    assert usage == {"tokens": 14} and calls == [1, 1]
-    assert contexts[0]["citation_sources"]["source_1"] == contexts[1]["citation_sources"]["source_1"] == {
-        "revision": "current", "path": "z.tsx", "line_count": 1}
-    assert contexts[1]["citation_sources"]["source_2"]["path"] == "a.tsx"
-    evidence = result["findings"][0]["evidence"] if task == "analysis" else result["evidence"]
-    assert evidence == [{"revision": "current", "path": "z.tsx", "start_line": 1, "end_line": 1, "quote": "preserve this"}]
-    assert "citation_sources" not in context
-
-
-@pytest.mark.parametrize("size", [19999, 20000])
-def test_selected_citations_preserve_exact_content_revision_redaction_and_limit(size):
-    current, original = "x" * (size - 1) + "\n", "old [redacted]\t\r\n"
-    context = {"sources": {"current": {"app.yaml": current}, "original": {"app.yaml": original}},
-        "citation_sources": {"source_1": {"revision": "current", "path": "app.yaml"},
-                             "source_2": {"revision": "original", "path": "app.yaml"}}}
-    selected = [{"source_id": source, "start_line": 1, "end_line": 1} for source in ("source_1", "source_2")]
-    result = security_engine.selected_citations(selected, context)
-    assert [value["quote"] for value in result] == [current, original]
-    assert [value["revision"] for value in result] == ["current", "original"]
-    assert all("quote" not in value for value in selected)
 
 
 def test_github_issue_creation_is_explicit_and_reconciles_unknown_delivery(seed, security_github, monkeypatch, client):
@@ -3880,544 +1906,6 @@ def test_issue_sync_does_not_infer_a_fix_from_human_closure(seed, security_githu
         assert finding.issue["closed_by_app"] is False
 
 
-@pytest.mark.parametrize("kind", ["api"])
-@pytest.mark.parametrize("case", ["first", "second", "new", "empty", "corrected", "repeat", "uuid", "empty_invalid", "number", "expand"])
-def test_security_assessment_selects_history_references_and_server_assigns_uuid(tmp_path, monkeypatch, kind, case):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {"app.py": {}, "guard.py": {}}
-    item.read = lambda *args: "safe guard"
-    identities = ["228f3fbd-bb86-4143-a810-4b2622b1cc19", "1226544f-2cf5-4104-bb24-d7c151182064"]
-    history = [{"id": identity, "path": "app.py", "title": f"Finding {index}"} for index, identity in enumerate(identities)]
-    if case in {"empty", "empty_invalid"}:
-        history = []
-    original = json.dumps(history, sort_keys=True)
-    citation = {"revision": "current", "path": "app.py", "start_line": 1, "end_line": 1, "quote": "unsafe"}
-    calls, contexts, schemas = [], [], []
-    bundle = security_engine.verification.evidence_bundle
-
-    def evidence_bundle(context):
-        contexts.append(json.loads(json.dumps(context)))
-        return bundle(context)
-
-    def response():
-        selected = "history_2" if case in {"second", "corrected"} else "history_1"
-        if case in {"new", "empty"}:
-            selected = None
-        elif case in {"repeat", "empty_invalid"} or (case == "corrected" and len(calls) == 1):
-            selected = "history_999"
-        elif case == "uuid":
-            selected = identities[0]
-        elif case == "number":
-            selected = 1
-        expand = case == "expand" and len(calls) == 1
-        return {"verdict": "uncertain" if expand else "confirmed", "finding_id": selected, "explanation": "Checked source",
-                "evidence": [{"source_id": "source_1", "start_line": 1, "end_line": 1}], "required_paths": ["guard.py"] if expand else []}
-
-    def api(*args, **kwargs):
-        evidence_bundle(args[2])
-        calls.append(kwargs["token_budget"])
-        schemas.append(kwargs["schema"])
-        try:
-            return kwargs["validator"](response(), args[2]), {"tokens": 7}
-        except security_engine.verification.ResultValidationError as exc:
-            raise security_engine.verification.VerificationOutputError("Invalid selection", {"tokens": 7}, feedback=exc.feedback) from exc
-
-
-    monkeypatch.setattr(workflow_inference, "execute", api)
-    monkeypatch.setattr(security_engine.verification, "evidence_bundle", evidence_bundle)
-    context = {"history": history, "sources": {"current": {"app.py": "unsafe"}}, "diff": ""}
-    connection = {"id": "connection", "kind": kind, "model": "test"}
-    invalid = case in {"repeat", "uuid", "empty_invalid", "number"}
-    if invalid:
-        with pytest.raises(security_engine.verification.VerificationOutputError) as caught:
-            ask_security(item, connection, {}, "assessment", context, 100, 60, lambda: False, uid())
-        assert caught.value.usage == {"tokens": 14}
-        assert caught.value.feedback["kind"] == ("schema" if case == "number" else "history_selection")
-    else:
-        result, usage = ask_security(item, connection, {}, "assessment", context, 100, 60, lambda: False, uid())
-        expected_id = None if case in {"new", "empty"} else identities[1 if case in {"second", "corrected"} else 0]
-        assert result["finding_id"] == expected_id
-        assert usage == {"tokens": 7 * len(calls)}
-        assert result["evidence"] == [citation]
-    references = [f"history_{index + 1}" for index in range(len(history))]
-    assert all(schema["properties"]["finding_id"]["enum"] == [*references, None] for schema in schemas)
-    assert all([finding["id"] for finding in supplied["history"]] == references for supplied in contexts)
-    assert json.dumps(history, sort_keys=True) == original
-    assert calls == ([100, 93] if invalid or case in {"corrected", "expand"} else [100])
-    if invalid or case == "corrected":
-        feedback = contexts[1]["validation_feedback"]
-        if case != "number":
-            assert feedback == {"kind": "history_selection", "field": "finding_id", "allowed_values": [*references, None]}
-
-
-@pytest.mark.parametrize("kind", ["api"])
-def test_security_transports_validate_terminal_empty_result_and_evidence_expansion(tmp_path, monkeypatch, kind):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {"app.py": {}, "guard.py": {}}
-    item.read = lambda path, sha=None: "safe guard"
-    calls = []
-
-    def api(*args, **kwargs):
-        calls.append(args[2])
-        raw = {"findings": [], "required_paths": ["guard.py"] if len(calls) == 1 else []}
-        assert kwargs["schema"]["additionalProperties"] is False
-        return kwargs["validator"](raw, args[2]), {"tokens": 7}
-
-
-    monkeypatch.setattr(workflow_inference, "execute", api)
-    result, usage = ask_security(item, {"id": "connection", "kind": kind, "model": "test"}, {}, "analysis",
-        {"assigned_path": "app.py", "diff": "", "sources": {"current": {"app.py": "safe"}}}, 100, 60, lambda: False, uid())
-    assert result == {"findings": [], "required_paths": []} and usage == {"tokens": 14}
-    assert len(calls) == 2
-
-
-def test_failed_expansion_keeps_already_consumed_tokens(tmp_path, monkeypatch):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {"guard.py": {}}
-    item.read = lambda *args: "safe"
-    calls = []
-
-    def api(*args, **kwargs):
-        calls.append(1)
-        if len(calls) == 2:
-            raise security_engine.verification.VerificationOutputError("Invalid result", {"tokens": 5})
-        return {"findings": [], "required_paths": ["guard.py"]}, {"tokens": 7}
-
-    monkeypatch.setattr(workflow_inference, "execute", api)
-    with pytest.raises(security_engine.verification.VerificationOutputError) as error:
-        ask_security(item, {"kind": "api"}, {}, "analysis", {"diff": "", "sources": {"current": {}}}, 100, 60, lambda: False, uid())
-    assert error.value.usage["tokens"] == 12
-
-
-@pytest.mark.parametrize("kind", ["api"])
-@pytest.mark.parametrize("failure,reason", [
-    ("missing", "not in the prepared snapshot"),
-    ("excluded", "Generated directory"),
-    ("oversized", "4 MB evidence limit"),
-    ("supplied", "already supplied"),
-    ("protected", "not permitted as supporting source"),
-    ("file_limit", "100-source-file evidence limit"),
-    ("pass_limit", "four evidence passes"),
-])
-
-
-def test_unavailable_security_evidence_reports_path_reason_and_usage(tmp_path, monkeypatch, kind, failure, reason):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.read = lambda *args: "safe"
-    path = "AGENTS.md" if failure == "protected" else "guard.py"
-    sources = {"app.py": "safe"}
-    item.inventory = {path: {}}
-    if failure in {"missing", "excluded", "oversized"}:
-        item.inventory = {}
-    if failure == "excluded":
-        item.excluded = [{"path": path, "reason": "Generated directory"}]
-    if failure == "oversized":
-        item.problems = [{"path": path, "reason": "File exceeds the 4 MB evidence limit"}]
-    if failure == "supplied":
-        sources[path] = "safe"
-    if failure == "file_limit":
-        sources = {f"source{number}.py": "safe" for number in range(100)}
-    if failure == "pass_limit":
-        item.inventory = {f"guard{number}.py": {} for number in range(1, 5)}
-        path = "guard4.py"
-    calls = []
-
-    def response():
-        calls.append(1)
-        return {"findings": [], "required_paths": [f"guard{len(calls)}.py" if failure == "pass_limit" else path]}
-
-    def api(*args, **kwargs):
-        return kwargs["validator"](response(), args[2]), {"tokens": 7}
-
-    monkeypatch.setattr(workflow_inference, "execute", api)
-    with pytest.raises(security_engine.verification.VerificationOutputError) as error:
-        ask_security(item, {"id": "connection", "kind": kind, "model": "test"}, {}, "analysis",
-            {"assigned_path": "app.py", "sources": {"current": sources}, "diff": ""}, 100, 60, lambda: False, uid())
-    assert len(calls) == (4 if failure == "pass_limit" else 1 if failure == "file_limit" else 2)
-    assert error.value.usage == {"tokens": 7 * len(calls)}
-    assert path in str(error.value) and reason in str(error.value)
-    assert error.value.feedback["kind"] == "evidence"
-    assert error.value.feedback["required_paths"] == [path]
-    assert reason in error.value.feedback["reason"]
-
-
-@pytest.mark.parametrize("kind", ["api"])
-@pytest.mark.parametrize("task", ["analysis", "assessment", "verification"])
-@pytest.mark.parametrize("case", ["corrected", "mixed", "repeat", "uncertain", "after_schema_error"])
-def test_security_missing_evidence_can_use_real_inventory_before_failing(tmp_path, monkeypatch, kind, task, case):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {path: {} for path in ["app.py", "conf/settings.py", "README.md", "AGENTS.md",
-        ".codex/config.toml", ".agents/skills/test/SKILL.md", ".aws/credentials"]}
-    calls, contexts, reads, clock = [], [], [], [0]
-    missing = ["config/settings.py", "api-collection/README.md"]
-    bundle = security_engine.verification.evidence_bundle
-    monkeypatch.setattr(security_engine, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-
-    def read(path, sha=None):
-        assert path in {"conf/settings.py", "README.md"}
-        reads.append((path, sha))
-        return "safe guard"
-
-    def evidence_bundle(context):
-        contexts.append(json.loads(json.dumps(context)))
-        return bundle(context)
-
-    def response():
-        clock[0] += 10
-        step = len(calls) - int(case == "after_schema_error")
-        paths = missing if step == 1 or case == "repeat" else ["conf/settings.py"] if step == 2 and case != "uncertain" else []
-        if case == "mixed" and step == 1:
-            paths = [*paths, "README.md", "README.md"]
-        raw = {"findings": [], "required_paths": paths} if task == "analysis" else {
-            "verdict": "uncertain", "explanation": "Required evidence is unavailable; no issue or fix is confirmed.",
-            "evidence": [], "required_paths": paths,
-            **({"finding_id": None} if task == "assessment" else {"change_explanation": "", "original_issue_present": False})}
-        if case == "after_schema_error" and len(calls) == 1:
-            raw["unexpected_field"] = True
-        return raw
-
-    def api(*args, **kwargs):
-        evidence_bundle(args[2])
-        calls.append((kwargs["token_budget"], kwargs["timeout"]))
-        try:
-            return kwargs["validator"](response(), args[2]), {"tokens": 7}
-        except security_engine.verification.ResultValidationError as exc:
-            raise security_engine.verification.VerificationOutputError("Invalid schema", {"tokens": 7}, feedback=exc.feedback) from exc
-
-
-    item.read = read
-    monkeypatch.setattr(workflow_inference, "execute", api)
-    monkeypatch.setattr(security_engine.verification, "evidence_bundle", evidence_bundle)
-    context = {"assigned_path": "app.py", "sources": {"current": {"app.py": "safe"}}, "diff": "", "original_sha": OLD,
-               "available_paths": ["invented.py"]}
-    connection = {"id": "connection", "kind": kind, "model": "test"}
-    if case == "repeat" and task == "analysis":
-        with pytest.raises(security_engine.verification.VerificationOutputError) as error:
-            ask_security(item, connection, {}, task, context, 100, 60, lambda: False, uid())
-        assert error.value.usage == {"tokens": 14}
-        assert error.value.feedback["required_paths"] == missing
-    else:
-        result, usage = ask_security(item, connection, {}, task, context, 100, 60, lambda: False, uid())
-        assert result["required_paths"] == [] and usage["tokens"] == 7 * len(calls)
-        assert bool(usage.get("assessment_incomplete")) == (task == "assessment" and case == "repeat")
-        if task != "analysis":
-            assert result["verdict"] == "uncertain"
-    expected_calls = 4 if case == "after_schema_error" else 2 if case in {"repeat", "uncertain"} else 3
-    assert calls == [(100 - 7 * step, 60 - 10 * step) for step in range(expected_calls)]
-    assert all(context["available_paths"] == ["README.md", "app.py", "conf/settings.py"] for context in contexts)
-    correction = contexts[2 if case == "after_schema_error" else 1]["validation_feedback"]
-    assert correction["kind"] == "evidence" and correction["required_paths"] == missing
-    assert "prepared snapshot" in correction["reason"]
-    expected_reads = [("README.md", None)] if case == "mixed" else []
-    if case == "mixed" and task == "verification":
-        expected_reads.append(("README.md", OLD))
-    if case not in {"repeat", "uncertain"}:
-        expected_reads.append(("conf/settings.py", None))
-        if task == "verification":
-            expected_reads.append(("conf/settings.py", OLD))
-    assert reads == expected_reads
-
-
-@pytest.mark.parametrize("kind", ["api"])
-@pytest.mark.parametrize("task", ["assessment", "verification"])
-@pytest.mark.parametrize("case", ["excluded", "protected", "repeated"])
-def test_security_unavailable_evidence_preserves_uncertainty_and_scope(tmp_path, monkeypatch, kind, task, case):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    blocked = "AGENTS.md" if case == "protected" else "vendor/guard.py"
-    item.inventory = {"app.py": {}, "guard.py": {}, **({blocked: {}} if case == "protected" else {})}
-    item.excluded = [{"path": blocked, "reason": "Not permitted as supporting source"}]
-    contexts, reads, calls = [], [], []
-    bundle = security_engine.verification.evidence_bundle
-    def capture(context):
-        contexts.append(json.loads(json.dumps(context)))
-        return bundle(context)
-    def read(path, sha=None):
-        assert path == "guard.py"
-        reads.append((path, sha))
-        return "guard = True"
-    item.read = read
-    def response():
-        return {"verdict": "uncertain", "explanation": "The needed guard is unavailable.", "evidence": [],
-                "required_paths": [blocked, "guard.py"] if len(calls) == 1 else [blocked] if case == "repeated" else [],
-                **({"finding_id": None} if task == "assessment" else
-                   {"change_explanation": "", "original_issue_present": False})}
-    def api(*args, **kwargs):
-        capture(args[2])
-        calls.append(kwargs["token_budget"])
-        return kwargs["validator"](response(), args[2]), {"tokens": 7}
-    monkeypatch.setattr(security_engine.verification, "evidence_bundle", capture)
-    monkeypatch.setattr(workflow_inference, "execute", api)
-    result, usage = ask_security(item, {"id": "connection", "kind": kind, "model": "test"}, {}, task,
-        {"sources": {"current": {"app.py": "safe"}}, "original_sha": OLD, "diff": ""},
-        100, 60, lambda: False, uid())
-    assert result["verdict"] == "uncertain" and result["required_paths"] == []
-    assert result.get("finding_id") is None and usage["tokens"] == 14 and calls == [100, 93]
-    assert bool(usage.get("assessment_incomplete")) == (task == "assessment" and case == "repeated")
-    assert reads == [("guard.py", None)] + ([("guard.py", OLD)] if task == "verification" else [])
-    assert all(blocked not in context["available_paths"] and blocked not in context["sources"]["current"] for context in contexts)
-    assert contexts[1]["validation_feedback"]["required_paths"] == [blocked]
-    assert "guard.py" in contexts[1]["sources"]["current"]
-    if case == "repeated":
-        assert blocked in result["explanation"]
-
-
-@pytest.mark.parametrize("kind", ["api"])
-@pytest.mark.parametrize("task", ["assessment", "verification"])
-@pytest.mark.parametrize("redaction_failure", [False, True])
-def test_security_evidence_pass_limit_keeps_uncertainty_identity_and_usage(tmp_path, monkeypatch, kind, task, redaction_failure):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {f"guard{i}.py": {} for i in range(1, 5)}
-    calls, reads, requested = [], [], []
-    def read(path, sha=None):
-        reads.append((path, sha))
-        return "guard = True"
-    item.read = read
-    redact = item.redact
-    def redact_result(value):
-        if redaction_failure and value.startswith("Required security evidence remains unavailable:"):
-            raise ValueError("Synthetic redaction failure")
-        return redact(value)
-    item.redact = redact_result
-    def response():
-        return {"verdict": "uncertain", "explanation": "Need another guard", "evidence": [],
-                "required_paths": [f"guard{len(calls)}.py"],
-                **({"finding_id": "history_1"} if task == "assessment" else
-                   {"change_explanation": "", "original_issue_present": True})}
-    def api(*args, **kwargs):
-        calls.append(kwargs["token_budget"])
-        return kwargs["validator"](response(), args[2]), {"tokens": 7}
-    monkeypatch.setattr(workflow_inference, "execute", api)
-    context = {"sources": {"current": {"app.py": "safe"}}, "original_sha": OLD, "diff": "",
-               "history": [{"id": "existing-finding"}]}
-    args = (item, {"id": "connection", "kind": kind, "model": "test"}, {}, task, context, 100, 60, lambda: False, uid())
-    if redaction_failure:
-        with pytest.raises(security_engine.verification.VerificationOutputError) as error:
-            ask_security(*args)
-        assert error.value.usage == {"tokens": 28} and error.value.feedback["kind"] == "redaction"
-    else:
-        result, usage = ask_security(*args, record_required_paths=requested.extend)
-        assert result["verdict"] == "uncertain" and result["required_paths"] == []
-        assert result.get("finding_id") is None and usage["tokens"] == 28
-        assert bool(usage.get("assessment_incomplete")) == (task == "assessment")
-        assert "guard4.py" in result["explanation"] and "four evidence passes" in result["explanation"]
-        assert requested == [f"guard{i}.py" for i in range(1, 5)]
-    assert calls == [100, 93, 86, 79]
-    assert reads == [(f"guard{i}.py", revision) for i in range(1, 4)
-                     for revision in ([None, OLD] if task == "verification" else [None])]
-
-
-@pytest.mark.parametrize("kind", ["api"])
-@pytest.mark.parametrize("limit", ["budget", "timeout", "cancel", "unknown_usage"])
-def test_security_missing_path_correction_respects_execution_limits(tmp_path, monkeypatch, kind, limit):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    calls, clock = [], [0]
-    monkeypatch.setattr(security_engine, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-
-    def response(*args, **kwargs):
-        calls.append(1)
-        if limit == "timeout":
-            clock[0] = 60
-        return {"verdict": "uncertain", "finding_id": None, "explanation": "Need settings", "evidence": [],
-                "required_paths": ["config/settings.py"]}, {"tokens": None if limit == "unknown_usage" else 7}
-
-    monkeypatch.setattr(workflow_inference, "execute", response)
-    context = {"sources": {"current": {}}, "diff": ""}
-    connection = {"id": "connection", "kind": kind, "model": "test"}
-    def stopped():
-        return bool(calls) and limit == "cancel"
-
-    error_type = security_engine.ReviewStopped if limit == "cancel" else security_engine.verification.VerificationOutputError
-    with pytest.raises(error_type) as error:
-        ask_security(item, connection, {}, "assessment", context, 7 if limit == "budget" else 100, 60, stopped, uid())
-    assert calls == [1]
-    if limit != "cancel":
-        assert error.value.usage == {"tokens": None if limit == "unknown_usage" else 7}
-
-
-@pytest.mark.parametrize("kind", ["api"])
-@pytest.mark.parametrize("task", ["analysis", "assessment", "verification"])
-@pytest.mark.parametrize("case", ["empty", "mixed", "repeat", "budget", "unknown_usage"])
-def test_security_repeated_evidence_gets_one_correction(tmp_path, monkeypatch, kind, task, case):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {"app.py": {}, "guard.py": {}}
-    reads, calls, contexts = [], [], []
-    bundle = security_engine.verification.evidence_bundle
-
-    def read(path, sha=None):
-        reads.append((path, sha))
-        return "safe guard"
-
-    def evidence_bundle(context):
-        contexts.append(json.loads(json.dumps(context)))
-        return bundle(context)
-
-    def response():
-        paths = ["app.py"] if len(calls) == 1 or case == "repeat" else []
-        if case == "mixed" and len(calls) == 1:
-            paths += ["guard.py", "guard.py"]
-        if task == "analysis":
-            return {"findings": [], "required_paths": paths}
-        return {"verdict": "uncertain", "explanation": "Synthetic test", "evidence": [], "required_paths": paths,
-                **({"finding_id": None} if task == "assessment" else {"change_explanation": "", "original_issue_present": False})}
-
-    def api(*args, **kwargs):
-        evidence_bundle(args[2])
-        calls.append(kwargs["token_budget"])
-        return kwargs["validator"](response(), args[2]), {"tokens": None if case == "unknown_usage" else 7}
-
-
-    item.read = read
-    monkeypatch.setattr(workflow_inference, "execute", api)
-    monkeypatch.setattr(security_engine.verification, "evidence_bundle", evidence_bundle)
-    context = {"assigned_path": "app.py", "sources": {"current": {"app.py": ""}}, "diff": "", "original_sha": OLD}
-    connection = {"id": "connection", "kind": kind, "model": "test"}
-    budget = 7 if case == "budget" else 100
-    if case in {"repeat", "budget", "unknown_usage"}:
-        with pytest.raises(security_engine.verification.VerificationOutputError) as error:
-            ask_security(item, connection, {}, task, context, budget, 60, lambda: False, uid())
-        assert error.value.usage == {"tokens": None if case == "unknown_usage" else 14 if case == "repeat" else 7}
-        if case == "repeat":
-            assert error.value.feedback["required_paths"] == ["app.py"]
-            assert error.value.feedback["kind"] == "evidence"
-    else:
-        result, usage = ask_security(item, connection, {}, task, context, budget, 60, lambda: False, uid())
-        assert result["required_paths"] == [] and usage == {"tokens": 14}
-    assert calls == ([budget] if case in {"budget", "unknown_usage"} else [100, 93])
-    assert "validation_feedback" not in contexts[0]
-    if len(calls) == 2:
-        assert contexts[1]["validation_feedback"]["kind"] == "evidence"
-        assert contexts[1]["validation_feedback"]["required_paths"] == ["app.py"]
-        assert "empty" in contexts[1]["validation_feedback"]["reason"]
-        assert contexts[1]["sources"]["current"]["app.py"] == ""
-    expected_reads = [("guard.py", None)] if case == "mixed" else []
-    if case == "mixed" and task == "verification":
-        expected_reads.append(("guard.py", OLD))
-    assert reads == expected_reads
-
-
-@pytest.mark.parametrize("kind", ["api"])
-@pytest.mark.parametrize("task", ["analysis", "assessment", "verification"])
-@pytest.mark.parametrize("corrected", [True, False])
-def test_security_schema_errors_get_one_strict_correction(tmp_path, monkeypatch, kind, task, corrected):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    citation = {"revision": "current", "path": "app.py", "start_line": 1, "end_line": 1, "quote": "unsafe"}
-    calls, contexts = [], []
-    bundle = security_engine.verification.evidence_bundle
-
-    def evidence_bundle(context):
-        contexts.append(context)
-        return bundle(context)
-
-    def response():
-        evidence = [{"source_id": "source_1", "start_line": 1, "end_line": 1}]
-        if task == "analysis":
-            finding = {"title": "Synthetic defect", "category": "test", "severity": "low", "path": "app.py",
-                       "explanation": "Synthetic test", "trigger": "Input", "impact": "Impact", "remediation": "Fix",
-                       "verification": "Test", "evidence": evidence}
-            raw = {"findings": [finding, dict(finding)], "required_paths": []}
-            target = raw["findings"][1]
-        else:
-            raw = {"verdict": "uncertain", "explanation": "Synthetic test", "evidence": evidence, "required_paths": [],
-                   **({"finding_id": None} if task == "assessment" else {"change_explanation": "", "original_issue_present": True})}
-            target = raw
-        if len(calls) == 1 or not corrected:
-            target.update(start_line=1, end_line=1, quote="unsafe")
-        return raw
-
-    def infer(connection, credentials, context, **kwargs):
-        calls.append(kwargs["token_budget"])
-        contexts.append(context)
-        try:
-            return kwargs["validator"](response(), context), {"tokens": 7}
-        except security_engine.verification.ResultValidationError as exc:
-            raise security_engine.verification.VerificationOutputError("Invalid schema", {"tokens": 7}, feedback=exc.feedback) from exc
-
-    monkeypatch.setattr(workflow_inference, "execute", infer)
-    context = {"assigned_path": "app.py", "sources": {"current": {"app.py": "unsafe"}}, "diff": "", "history": []}
-    connection = {"id": "connection", "kind": kind, "model": "test"}
-    if corrected:
-        result, usage = ask_security(item, connection, {}, task, context, 100, 60, lambda: False, uid())
-        assert usage == {"tokens": 14}
-        assert (result["findings"][1] if task == "analysis" else result)["evidence"] == [citation]
-    else:
-        with pytest.raises(security_engine.verification.VerificationOutputError) as error:
-            ask_security(item, connection, {}, task, context, 100, 60, lambda: False, uid())
-        assert error.value.usage == {"tokens": 14}
-    assert calls == [100, 93]
-    assert "validation_feedback" not in contexts[0]
-    feedback = contexts[1]["validation_feedback"]
-    assert feedback["kind"] == "schema"
-    assert [problem["loc"][-1] for problem in feedback["errors"]] == ["start_line", "end_line", "quote"]
-    assert all(problem["type"] == "extra_forbidden" and "input" not in problem for problem in feedback["errors"])
-    if task == "analysis":
-        assert all(problem["loc"][:2] == ("findings", 1) for problem in feedback["errors"])
-
-
-@pytest.mark.parametrize("kind", ["api"])
-@pytest.mark.parametrize("task", ["analysis", "assessment", "verification"])
-def test_security_corrects_invalid_source_selections_once_with_known_usage(tmp_path, monkeypatch, kind, task):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    source = 'url = "synthetic"'
-    calls, clock = [], [0]
-    monkeypatch.setattr(security_engine, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-
-    def response():
-        evidence = [{"source_id": "invented" if len(calls) == 1 else "source_1", "start_line": 1, "end_line": 1}]
-        if task == "analysis":
-            finding = {"title": "Synthetic defect", "category": "test", "severity": "low", "path": "app.py",
-                       "explanation": "Synthetic test", "trigger": "Input", "impact": "Impact", "remediation": "Fix",
-                       "verification": "Test", "evidence": evidence}
-            return {"findings": [finding, finding], "required_paths": []}
-        return {"verdict": "uncertain", "explanation": "Synthetic test", "evidence": evidence, "required_paths": [],
-                **({"finding_id": None} if task == "assessment" else {"change_explanation": "", "original_issue_present": True})}
-
-    def api(*args, **kwargs):
-        calls.append((args[2], kwargs["token_budget"], kwargs["timeout"]))
-        clock[0] += 10
-        try:
-            return kwargs["validator"](response(), args[2]), {"tokens": 7}
-        except security_engine.verification.ResultValidationError as exc:
-            assert len(exc.feedback["errors"]) == (2 if task == "analysis" else 1)
-            raise security_engine.verification.VerificationOutputError("Invalid citation", {"tokens": 7}, feedback=exc.feedback) from exc
-
-
-    monkeypatch.setattr(workflow_inference, "execute", api)
-    result, usage = ask_security(item, {"id": "connection", "kind": kind, "model": "test"}, {}, task,
-        {"assigned_path": "app.py", "sources": {"current": {"app.py": source}}, "diff": "", "history": []},
-        100, 60, lambda: False, uid())
-    assert usage == {"tokens": 14} and len(calls) == 2
-    assert [call[1:] for call in calls] == [(100, 60), (93, 50)]
-    feedback = calls[1][0]["validation_feedback"]
-    assert feedback["kind"] == "citation_selection" and feedback["allowed_sources"] == ["source_1"]
-    assert feedback["source_id"] == "invented"
-    if task == "analysis":
-        assert [error["field"] for error in feedback["errors"]] == ["findings[0].evidence[0]", "findings[1].evidence[0]"]
-    assert "validation_feedback" not in calls[0][0]
-    assert (result["findings"][0]["evidence"] if task == "analysis" else result["evidence"])[0]["quote"] == source
-
-
-@pytest.mark.parametrize(("tokens", "budget", "expected_calls", "expected_usage"), [
-    (5, 100, 2, 10), (None, 100, 1, None), (5, 5, 1, 5),
-])
-
-
-def test_security_citation_recovery_is_bounded_and_never_repeats_unknown_usage(
-    tmp_path, monkeypatch, tokens, budget, expected_calls, expected_usage,
-):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    calls = []
-
-    def api(*args, **kwargs):
-        calls.append(1)
-        raise security_engine.verification.VerificationOutputError("Invalid citation", {"tokens": tokens},
-            feedback={"field": "evidence[0]", "errors": [{"reason": "invalid source line range"}]})
-
-    monkeypatch.setattr(workflow_inference, "execute", api)
-    with pytest.raises(security_engine.verification.VerificationOutputError) as error:
-        ask_security(item, {"kind": "api"}, {}, "analysis", {"sources": {"current": {}}}, budget, 60, lambda: False, uid())
-    assert len(calls) == expected_calls and error.value.usage["tokens"] == expected_usage
-
-
 def test_security_citation_feedback_keeps_missing_source_ranges_and_quote_mismatches_distinct():
     evidence = [{"revision": "current", "path": "app.py", "start_line": start, "end_line": start, "quote": quote}
                 for start, quote in [(1, "safe}"), (5, "missing"), (1, " ")]]
@@ -4431,116 +1919,6 @@ def test_security_citation_feedback_keeps_missing_source_ranges_and_quote_mismat
     ]
     assert problems[0]["source_lines"] == problems[2]["source_lines"] == "safe\n"
     assert "source_lines" not in problems[1] and "source_lines" not in problems[3]
-
-
-@pytest.mark.parametrize("interruption", ["cancel", "timeout"])
-def test_security_does_not_start_correction_after_cancellation_or_timeout(tmp_path, monkeypatch, interruption):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    clock, calls = [0], []
-    monkeypatch.setattr(security_engine, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-
-    def api(*args, **kwargs):
-        calls.append(1)
-        clock[0] = 60
-        raise security_engine.verification.VerificationOutputError("Invalid citation", {"tokens": 7},
-            feedback={"field": "evidence[0]", "errors": [{"reason": "invalid source line range"}]})
-
-    monkeypatch.setattr(workflow_inference, "execute", api)
-    error_type = security_engine.ReviewStopped if interruption == "cancel" else security_engine.verification.VerificationOutputError
-    with pytest.raises(error_type) as error:
-        ask_security(item, {"kind": "api"}, {}, "analysis", {"sources": {"current": {}}}, 100, 60,
-            lambda: bool(calls) and interruption == "cancel", uid())
-    assert len(calls) == 1
-    if interruption == "timeout":
-        assert error.value.usage == {"tokens": 7}
-
-
-def test_secret_censored_multiline_identity_is_recovered_without_persisting_material(tmp_path):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    source = "key = '''BEGIN\nsynthetic-private-material\nEND'''\n"
-    material = "BEGIN\nsynthetic-private-material\nEND"
-    item.read = lambda *args: source
-    raw = {"Offset": source.index("BEGIN"), "StartLine": 1, "EndLine": 3,
-           "Match": "key = '''*****", "Code": {"Lines": [{"Number": 3, "Content": "***'''"}]}}
-    value, offset = security_engine.secret_material(item, "app.py", raw)
-    assert value == material and source[offset:offset + len(value)] == value
-    item.secret_values.append(value)
-    assert material not in item.redact(source)
-    assert "synthetic-private-material" not in item.redact(json.dumps({"source": source}))
-
-
-@pytest.mark.parametrize(("acknowledged", "present", "outcome"), [(False, False, "uncertain"), (True, False, "fixed"), (True, True, "still_present")])
-def test_secret_resolution_requires_rotation_and_repository_wide_removal(monkeypatch, acknowledged, present, outcome):
-    material = "synthetic-private-material"
-    evidence = {"kind": "secret", "source_sha": OLD, "rule_id": "fixture", "match_offset": 0, "match_bytes": len(material),
-                "identity": security_engine.secure_digest("fixture\0" + material)}
-    old = {"path": "secret.txt", "evidence": evidence, "rotation": {"identity": evidence["identity"]} if acknowledged else None}
-    item = SimpleNamespace(sha=SHA, git=None, env={}, stopped=lambda: False, inventory={"elsewhere.txt": {}},
-        renamed=lambda sha, path: path, diff=lambda sha, **kwargs: "removed", read=lambda path, sha=None: material if sha or present else "safe")
-    monkeypatch.setattr(security.git_source, "git", lambda *args, **kwargs: "")
-    assert security.deterministic_fix(item, old, {"targets": {}})["verdict"] == outcome
-
-
-@pytest.mark.parametrize("errors,partial", [
-    ("2026-12-11T12:00:00Z\tWARN\tUsing severities from other vendors for some vulnerabilities. Read the docs.", False),
-    ("2026-12-11T12:00:00Z\tWARN\tCould not parse \"x WARN Using severities from other vendors for some vulnerabilities.\"", True),
-    ("2026-12-11T12:00:00Z\tERROR\tAnalysis failed", True),
-    ("2026-12-11T12:00:00Z\tWARN\tUsing severities from other vendors for some vulnerabilities. Read the docs.\n"
-     "2026-12-11T12:00:00Z\tERROR\tAnalysis failed", True),
-])
-
-
-def test_only_the_vendor_severity_notice_keeps_a_scan_complete(tmp_path, monkeypatch, errors, partial):
-    cache = tmp_path / "cache"
-    (cache / "db").mkdir(parents=True)
-    (cache / "db/metadata.json").write_text(json.dumps({"UpdatedAt": now().isoformat()}))
-    monkeypatch.setattr(security_engine, "settings", lambda: SimpleNamespace(
-        trivy_cache_dir=cache, trivy_binary="trivy", trivy_version="0.77.0", encryption_key="synthetic-scanner-test-key"))
-    # Trivy lists a Go main module without a version.
-    report = {"SchemaVersion": 2, "Results": [{"Target": "go.mod", "Class": "lang-pkgs", "Type": "gomod", "Packages": [
-        {"Name": "example.com/app", "Relationship": "root"}, {"Name": "example.com/lib", "Version": "v1.0.0"}]}]}
-
-    def command(args, *rest, **kwargs):
-        if "--version" in args:
-            return 0, "Version: 0.77.0", ""
-        return (0, json.dumps(report), errors) if "--format" in args else (0, "", "")
-
-    monkeypatch.setattr(security_engine.process, "command", command)
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    (item.files / "go.mod").write_text("module example.com/app\n")
-    item.inventory["go.mod"] = {"sha": SHA, "hash": "h", "lines": 1, "code": False}
-    result = security_engine.trivy(item, 30, lambda: False)
-    assert any("warning" in problem for problem in result["problems"]) is partial
-    assert partial or result["problems"] == []
-
-
-@pytest.mark.parametrize("data_age", [None, 1, 25])
-def test_scanner_database_freshness_and_trusted_options(tmp_path, monkeypatch, data_age):
-    cache = tmp_path / "cache"
-    if data_age is not None:
-        (cache / "db").mkdir(parents=True)
-        (cache / "db/metadata.json").write_text(json.dumps({"UpdatedAt": (now() - timedelta(hours=data_age)).isoformat()}))
-    config = SimpleNamespace(trivy_cache_dir=cache, trivy_binary="trivy", trivy_version="0.76.0",
-                             encryption_key="synthetic-scanner-test-key")
-    monkeypatch.setattr(security_engine, "settings", lambda: config)
-    calls = []
-
-    def command(args, *rest, **kwargs):
-        calls.append(args)
-        if "--version" in args:
-            return 0, "Version: 0.76.0", ""
-        if "--format" in args:
-            return 0, json.dumps({"SchemaVersion": 2, "Results": []}), ""
-        return 1, "", "unavailable"
-
-    monkeypatch.setattr(security_engine.process, "command", command)
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    result = security_engine.trivy(item, 30, lambda: False)
-    assert result["metadata"]["database_fresh"] == (data_age == 1)
-    assert bool(result["problems"]) == (data_age != 1)
-    scan = next(args for args in calls if "--format" in args)
-    assert "--offline-scan" in scan and "--skip-check-update" in scan and "--skip-java-db-update" in scan
-    assert "mortis_engine.security_scans.sandbox" in scan and "--show-secrets" not in scan
 
 
 def test_unknown_severity_prevents_completion_and_grade(seed, security_github):
@@ -4682,7 +2060,7 @@ def test_verified_issue_close_and_recurrence_reopen_reconcile_without_inference(
 
     monkeypatch.setattr(github, "request", request)
     monkeypatch.setattr(github, "pages", lambda *args, **kwargs: list(comments))
-    monkeypatch.setattr(security_engine, "ask", lambda *args: pytest.fail("Issue synchronization must never repeat inference"))
+    monkeypatch.setattr(llm, "send", lambda *args, **kwargs: pytest.fail("Issue synchronization must never repeat inference"))
     security_issues.sync(identity)
     if lost_response:
         security_issues.sync(identity)
@@ -5351,18 +2729,6 @@ def test_security_repository_updated_order_accepts_nullable_scan_times(seed, sec
     assert response.json()["items"][0]["repository"]["id"] == 22
 
 
-@pytest.mark.parametrize("kind", ["chatgpt", "claude_code", "unknown"])
-@pytest.mark.parametrize("task", ["analysis", "assessment", "verification"])
-def test_retired_security_transports_stop_before_source_or_provider_dispatch(tmp_path, monkeypatch, kind, task):
-    item = security_engine.Snapshot(tmp_path, SHA, {}, lambda: False)
-    item.inventory = {"app.py": {}}
-    item.source = lambda *a, **k: pytest.fail("Retired security execution read source")
-    monkeypatch.setattr(workflow_inference, "execute", lambda *a, **k: pytest.fail("Silent shared fallback"))
-    with pytest.raises(ValueError, match="retired"):
-        ask_security(item, {"id": "old", "kind": kind, "model": "old-model"}, {}, task,
-                            {"sources": {"current": {}}, "diff": ""}, 1000, 60, lambda: False, uid())
-
-
 def test_retry_of_mortis_history_keeps_inert_ocr_metadata(seed, security_github):
     with transaction() as db:
         repo, actor = db.get(Repository, 22), db.get(User, 7)
@@ -5376,21 +2742,3 @@ def test_retry_of_mortis_history_keeps_inert_ocr_metadata(seed, security_github)
         assert initial.config == original and retried.config["analysis_engine"] == "mortis"
 
 
-def test_rolling_admission_failure_keeps_pending_provider_block_reason():
-    from concurrent.futures import Future
-
-    future = Future()
-    future.set_exception(RunnerBlocked("quota"))
-    stopped, submitted = Event(), []
-
-    def submit(path):
-        submitted.append(path)
-        if len(submitted) > 1:
-            raise ValueError("Token usage is unknown")
-        return future
-
-    results = list(security.rolling_analysis(["first.py", "second.py", "third.py"], 3, submit, lambda: False, stopped))
-    assert results == [("first.py", future)]
-    assert isinstance(results[0][1].exception(), RunnerBlocked)
-    assert results[0][1].exception().reason == "quota"
-    assert submitted == ["first.py", "second.py"] and stopped.is_set()

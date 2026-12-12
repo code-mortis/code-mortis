@@ -227,3 +227,40 @@ def test_inline_summary_dispatch_respects_timeout_with_precreated_unbounded_stag
     with transaction() as db:
         budget = db.get(AnalysisBudget, (plan.id, "summary"))
         assert budget.deadline_at is None and budget.charged_tokens == 12
+
+
+@pytest.mark.parametrize("rejected", [False, True])
+def test_engine_session_request_is_a_durable_task_that_replays_and_repairs(workflow, rejected):
+    import asyncio
+
+    from code_mortis.core.engine_session import DurableSession
+
+    validated = []
+
+    def validate(raw):
+        validated.append(raw)
+        if rejected and len(validated) == 1:
+            raise ValueError("The first result is rejected.")
+        return raw
+
+    def ask(claim):
+        session = DurableSession(workflow["connection"], copy.deepcopy(CREDENTIALS), claim=claim,
+                                 stopped=lambda: False, run_id="mortis-run")
+        result = asyncio.run(session.ask("assessment", "candidate:0", instructions="Inspect supplied evidence only",
+                                         context={"source": "safe source"}, schema=SCHEMA, validate=validate))
+        return result, session.tokens
+
+    requests = 2 if rejected else 1
+    # The Engine validates the result and asks once more for a result that it rejects.
+    assert ask("mortis-job:1") == ({"ok": True}, 12 * requests)
+    assert len(workflow["wire"]) == requests
+    with transaction() as db:
+        db.get(Job, "mortis-job").attempts = 2
+        run = db.get(ReviewRun, "mortis-run")
+        run.progress = {**run.progress, "execution": "mortis-job:2"}
+    # After a worker restart the saved task results answer the same requests; nothing is sent again.
+    assert ask("mortis-job:2") == ({"ok": True}, 12 * requests)
+    assert len(workflow["wire"]) == requests
+    with transaction() as db:
+        assert len(list(db.scalars(select(AnalysisAttempt)))) == requests
+        assert "safe source" not in json.dumps(db.scalar(select(AnalysisPlan)).snapshot)

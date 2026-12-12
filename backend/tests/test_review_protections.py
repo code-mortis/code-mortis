@@ -4,9 +4,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from mortis_engine.review import assessment as engine_assessment
+from mortis_engine.review import source_lines
+from mortis_engine.review import verification as engine_verification
 
-from code_mortis.reviews import assessment, verification
 from code_mortis.reviews import context as review_context
+from code_mortis.reviews import verification
 
 
 @pytest.mark.parametrize("stage", ["assessment", "verification"])
@@ -14,18 +17,12 @@ def test_repeated_empty_source_produces_correctable_feedback(stage):
     context = {"sources": {"current": {"empty.py": ""}}}
     with pytest.raises(verification.ResultValidationError) as caught:
         if stage == "assessment":
-            assessment.expand_context(Path("/tmp"), {}, SimpleNamespace(base_sha="a" * 40, head_sha="b" * 40, config={"settings": {}}), context, ["empty.py"], lambda: False)
+            engine_assessment.expand_context(Path("/tmp"), {}, SimpleNamespace(base_sha="a" * 40, head_sha="b" * 40, config={"settings": {}}), context, ["empty.py"], lambda: False)
         else:
-            verification.expand_context(Path("/tmp"), {}, context,
+            engine_verification.expand_context(Path("/tmp"), {}, context,
                 [{"revision": "current", "path": "empty.py"}], {}, lambda: False)
     assert caught.value.feedback["kind"] == "evidence"
     assert "empty" in caught.value.feedback["reason"]
-
-
-@pytest.mark.parametrize("kind,expected", [("citation_selection", True), ("delivery", True),
-    ("evidence", True), ("context_limit", False), ("redaction", False)])
-def test_only_correctable_feedback_retries(kind, expected):
-    assert review_context.correctable({"kind": kind}) is expected
 
 
 @pytest.mark.parametrize("credential", ["synthetic-credential", "雪🔑\nsecond line", 'quoted"\\value'])
@@ -51,47 +48,19 @@ def test_sanitization_withholds_structural_identifiers():
     assert caught.value.usage == {"tokens": 0} and caught.value.feedback["kind"] == "redaction"
 
 
-def test_selection_contract_keeps_exact_quotes_and_maps_only_history_ids():
-    context = {"sources": {"original": {"app.py": '雪\r\nprint("a")\r\n'},
-                           "current": {"app.py": '雪\nprint("b")\n'}},
-               "history": [{"id": "stored-uuid", "status": "dismissed"}], "prior_candidates": [{"id": "candidate"}]}
-    supplied, schema, ids = review_context.selection_context(context, assessment.output_schema(context))
-    assert supplied["history"][0]["id"] == "history_1" and context["history"][0]["id"] == "stored-uuid"
-    assert schema["properties"]["finding_id"]["anyOf"][0]["enum"] == ["history_1"]
-    result = review_context.selected_result({"finding_id": "history_1", "evidence": [
-        {"source_id": review_context.source_id("original", "app.py"), "start_line": 1, "end_line": 2}]}, supplied, ids)
-    assert result["finding_id"] == "stored-uuid" and result["evidence"][0]["quote"] == '雪\r\nprint("a")\r\n'
-    for invalid in ("stored-uuid", "candidate", "history_2"):
-        with pytest.raises(verification.ResultValidationError):
-            review_context.selected_result({"finding_id": invalid, "evidence": []}, supplied, ids)
-
-
-@pytest.mark.parametrize("selection", [
-    {"source_id": "missing", "start_line": 1, "end_line": 1},
-    {"source_id": review_context.source_id("current", "app.py"), "start_line": 0, "end_line": 1},
-    {"source_id": review_context.source_id("current", "app.py"), "start_line": 2, "end_line": 1},
-    {"source_id": review_context.source_id("current", "app.py"), "start_line": 1, "end_line": 3},
-    {"source_id": review_context.source_id("current", "app.py"), "start_line": 1, "end_line": 1, "quote": "invented"},
-])
-def test_source_selection_rejects_unavailable_ranges_and_model_quotes(selection):
-    context, _, ids = review_context.selection_context({"sources": {"current": {"app.py": "safe"}}}, verification.output_schema())
-    with pytest.raises(verification.ResultValidationError):
-        review_context.selected_result({"evidence": [selection]}, context, ids)
-
-
 def test_unavailable_history_commit_does_not_abort_unrelated_current_assessment(monkeypatch):
     calls, renamed = [], {}
     def git(*args, **kwargs):
         calls.append(args)
         raise ValueError("historical commit unavailable")
-    monkeypatch.setattr(assessment.git_source, "git", git)
+    monkeypatch.setattr(engine_assessment.git_source, "git", git)
     previous = {"findings": [{"id": "old", "snapshot": {"path": "unrelated.py", "existing_code": "old"},
                  "sha": "a" * 40, "fingerprint": "old"}], "prior_candidates": []}
     for _ in range(2):
-        assert assessment.related_history(Path("/tmp"), {}, {}, "b" * 40,
+        assert engine_assessment.related_history(Path("/tmp"), {}, "b" * 40,
             {"path": "current.py", "existing_code": "current", "content": "different defect"}, previous, lambda: False, renamed) == ([], [])
-    assert len(calls) == 2
-    assert assessment.related_history(Path("/tmp"), {}, {}, "b" * 40,
+    assert len(calls) == 1
+    assert engine_assessment.related_history(Path("/tmp"), {}, "b" * 40,
         {"path": "current.py", "existing_code": "old", "content": "same defect"}, previous, lambda: False, renamed)[0][0]["id"] == "old"
 
 
@@ -109,24 +78,15 @@ def test_historical_secret_matching_remains_in_worker_memory_and_keeps_usage():
     assert caught.value.usage == {"tokens": 17}
 
 
-def test_source_references_remain_stable_after_evidence_expansion():
-    context = {"sources": {"current": {"z.py": "source"}}}
-    before, _, _ = review_context.selection_context(context, verification.output_schema())
-    context["sources"]["current"]["a.py"] = "new source"
-    after, _, _ = review_context.selection_context(context, verification.output_schema())
-    reference = review_context.source_id("current", "z.py")
-    assert before["citation_sources"][reference] == after["citation_sources"][reference]
-
-
 def test_rejected_candidate_history_follows_renames_and_connects_secondary_citations(monkeypatch):
     def git(*args, **kwargs):
         return "R100\0old.py\0new.py\0" if "--name-status" in args else ""
-    monkeypatch.setattr(assessment.git_source, "git", git)
+    monkeypatch.setattr(engine_assessment.git_source, "git", git)
     previous = {"findings": [], "prior_candidates": [{"id": "rejected", "snapshot": {
         "path": "old.py", "source_sha": "a" * 40, "existing_code": "previous"},
         "result": {"verdict": "rejected", "evidence": [{"path": "helper.py", "quote": "guard"}]}}]}
     for path in ("new.py", "helper.py"):
-        findings, prior = assessment.related_history(Path("/tmp"), {}, {}, "b" * 40,
+        findings, prior = engine_assessment.related_history(Path("/tmp"), {}, "b" * 40,
             {"path": path, "existing_code": "different", "content": "current defect"}, previous, lambda: False)
         assert findings == [] and [item["id"] for item in prior] == ["rejected"]
 
@@ -145,7 +105,9 @@ def test_citations_accept_compatible_line_endings_without_changing_quotes(stage,
                "history": [], "sources": {"current": {COMMENT["path"]: source}}, "diff": "changed"}
     evidence = [{"revision": "current", "path": COMMENT["path"], "start_line": 1, "end_line": 2, "quote": quote}]
     result = verdict(context, evidence=evidence) if stage == "assessment" else {**RESULT, "verdict": "uncertain", "evidence": evidence}
-    validator = assessment.validate_result if stage == "assessment" else verification.validate_result
+    # Runs without the Engine line policy count every line ending, as their saved citations do.
+    validator = source_lines.use(None)(
+        engine_assessment.validate_result if stage == "assessment" else engine_verification.validate_result)
     assert validator(result, context)["evidence"][0]["quote"] == quote
     for changed in (quote.replace("literal", "different"), quote.replace("second", "SECOND")):
         with pytest.raises(verification.ResultValidationError):

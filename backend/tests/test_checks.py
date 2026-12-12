@@ -8,15 +8,17 @@ from datetime import timedelta
 import pytest
 from alembic import command
 from alembic.config import Config
+from mortis_engine.review import engine
+from runtime_helpers import review_plan as plan
+from runtime_helpers import review_unit as unit
 from sqlalchemy import func, select
-from test_pr_engine import plan, unit
 from test_review_flow import COMMENT, new_run, perform_review, remote
 
 from code_mortis import jobs
 from code_mortis.core.db import now, transaction
 from code_mortis.integrations import github
 from code_mortis.models import Connection, Job, Membership, Repository, ReviewRun, User, WebhookDelivery
-from code_mortis.reviews import checks, engine, mortis
+from code_mortis.reviews import checks, mortis
 from code_mortis.reviews import service as reviews
 
 

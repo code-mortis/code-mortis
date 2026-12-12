@@ -52,7 +52,9 @@ def test_full_mortis_workflow_discards_paid_results_after_authority_changes(work
         attempts = list(db.scalars(select(AnalysisAttempt)))
         assert run.status != "completed"
         assert not list(db.scalars(select(Finding))) and not list(db.scalars(select(Occurrence)))
-        assert attempts and all(row.usage_state == "known" and row.usage_tokens == 12 for row in attempts)
+        # Each file has its own request. The request that was not sent before the change has no tokens.
+        assert all(row.usage_state == "known" and row.usage_tokens in {0, 12} for row in attempts)
+        assert any(row.usage_tokens == 12 for row in attempts)
         assert all(row.result is None for row in db.scalars(select(AnalysisTask)))
         assert not list(db.scalars(select(InferenceAdmission).where(InferenceAdmission.status == "active")))
         assert not workflow["reviews"]

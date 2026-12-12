@@ -26,7 +26,8 @@ def read(db, scan):
                  if key.startswith("analysis:") and key.removeprefix("analysis:") not in paths)
     for path in paths:
         task = tasks.get("analysis:" + path, {})
-        if task.get("status") == "completed":
+        # Mortis Engine also assesses the candidates that an incomplete analysis kept.
+        if task.get("status") in {"completed", "failed"}:
             findings = task.get("result", {}).get("findings", [])
             # The worker assigns assessment positions after file analysis finishes, in inventory order.
             # Until then, rows use a path-based ID that stays stable while other files finish.

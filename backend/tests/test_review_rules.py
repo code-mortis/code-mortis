@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 import pytest
+from mortis_engine.review import engine
 from sqlalchemy import func, select
 from test_checks import rerun_body
 from test_pr_planning import commit, git, plan, write
@@ -27,7 +28,7 @@ from code_mortis.models import (
     ReviewRun,
     WebhookDelivery,
 )
-from code_mortis.reviews import checks, engine, planning, rules
+from code_mortis.reviews import checks, planning, rules
 from code_mortis.schemas.code_graph import EXTRACTOR_VERSION
 from code_mortis.schemas.common import RepoSettings, ReviewRule, StoredReviewRule
 

@@ -4,10 +4,12 @@ from datetime import timedelta
 from uuid import uuid4
 
 import pytest
+from mortis_engine.review import source as engine_source
+from runtime_helpers import answer_engine_requests
 from sqlalchemy import select
 
 from code_mortis import jobs
-from code_mortis.core import source, workflow_inference
+from code_mortis.core import source
 from code_mortis.core.db import now, transaction
 from code_mortis.core.process import child_environment
 from code_mortis.integrations import github
@@ -32,7 +34,7 @@ def generation(seed, github_stub, monkeypatch):
         calls.append((connection, prompt, timeout, token_budget))
         return {"background": "A review service using Python and React.", "project_summary": PARAGRAPH}, {"tokens": 10}
 
-    monkeypatch.setattr(workflow_inference, "execute", generate)
+    answer_engine_requests(monkeypatch, generate)
     return calls
 
 
@@ -300,7 +302,7 @@ def test_summary_refresh_discards_result_when_saved_inputs_change(generation, cl
             repo.settings = {**repo.settings, field: "Newer edit."}
         return {"project_summary": PARAGRAPH}, {"tokens": 10}
 
-    monkeypatch.setattr(workflow_inference, "execute", generate)
+    answer_engine_requests(monkeypatch, generate)
     identity = start(client, mode="summary_refresh", generation_id=str(uuid4()))
     jobs.execute_job(identity)
     result = status(client, identity).json()
@@ -335,7 +337,7 @@ def test_missing_model_and_other_owners_account_rejected(generation, client):
 
 @pytest.mark.parametrize("value", [{}, {"background": " "}, {"background": "x" * 20001}, {"background": "ok", "extra": "no"}, []])
 def test_invalid_results_never_replace_the_background(generation, client, monkeypatch, value):
-    monkeypatch.setattr(workflow_inference, "execute", lambda *a, **kwargs: (value, {"tokens": 0}))
+    answer_engine_requests(monkeypatch, lambda *a, **kwargs: (value, {"tokens": 0}))
     identity = start(client)
     jobs.execute_job(identity)
     result = status(client, identity).json()
@@ -383,7 +385,7 @@ def test_revocation_during_inference_drops_result(generation, client, monkeypatc
         with transaction() as db:
             db.get(Membership, 7).role = "member"
         return {"background": "Must not be saved"}, {"tokens": 10}
-    monkeypatch.setattr(workflow_inference, "execute", revoke)
+    answer_engine_requests(monkeypatch, revoke)
     identity = start(client)
     jobs.execute_job(identity)
     with transaction() as db:
@@ -439,14 +441,14 @@ def test_source_sample_includes_entrypoints_across_modules(monkeypatch, tmp_path
             return "\0".join(f"100644 blob {'a' * 40} 1\t{path}" for path in paths)
         return "x"
 
-    monkeypatch.setattr(source, "git", git)
+    monkeypatch.setattr(engine_source, "git", git)
     result = background.collect(tmp_path, {}, "a" * 40, lambda: False)
     assert "backend/main.py" in result["sources"] and "frontend/src/App.tsx" in result["sources"]
     assert len(result["sources"]) == 10
 
 
 def test_result_secrets_are_redacted(generation, client, monkeypatch):
-    monkeypatch.setattr(workflow_inference, "execute", lambda *a, **kwargs: (
+    answer_engine_requests(monkeypatch, lambda *a, **kwargs: (
         {"background": "Never expose installation-token or provider-secret",
          "project_summary": "Uses provider-secret\n\nand installation-token."}, {"tokens": 10}))
     identity = start(client)
@@ -491,7 +493,7 @@ def test_generation_lease_and_queue_deadline_are_bounded(generation, client, mon
 def test_failed_generation_stores_diagnostics_without_exposing_them(generation, client, monkeypatch):
     def fail(*args, **kwargs):
         raise background.GenerationError("Generation exceeded its token allowance.", '{"total_tokens": 0}')
-    monkeypatch.setattr(workflow_inference, "execute", fail)
+    answer_engine_requests(monkeypatch, fail)
     identity = start(client)
     jobs.execute_job(identity)
     response = status(client, identity).json()
@@ -542,6 +544,6 @@ def test_unlimited_generation_renews_lease_without_reapplying_queue_deadline(gen
         with transaction() as db:
             assert (db.get(Job, identity).lease_until - now()).total_seconds() > 300
         return {"background": "A validated draft", "project_summary": PARAGRAPH}, {"tokens": 10}
-    monkeypatch.setattr(workflow_inference, "execute", generate)
+    answer_engine_requests(monkeypatch, generate)
     jobs.execute_job(identity)
     assert status(client, identity).json()["status"] == "done"

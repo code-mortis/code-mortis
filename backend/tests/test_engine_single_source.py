@@ -9,8 +9,6 @@ from pathlib import Path
 from mortis_engine import gateway
 from mortis_engine.http_transport import PinnedAsyncHTTPTransport
 from mortis_engine.providers import PRESETS
-from mortis_engine.review import assessment_policy
-from mortis_engine.review import verification as engine_verification
 
 from code_mortis.integrations import llm
 from code_mortis.reviews import assessment, verification
@@ -42,9 +40,9 @@ def test_the_app_adds_no_copy_of_an_engine_function():
 
 
 def test_model_results_are_checked_by_the_engine():
-    assert verification.validate_result.__wrapped__ is engine_verification.validate_result
-    assert assessment.validate_result.__wrapped__ is assessment_policy.validate_result
-    assert assessment.exact_repeat.__wrapped__ is assessment_policy.exact_repeat
+    # The Engine workflows validate each result; the App keeps no validator of its own.
+    assert not any(hasattr(module, name) for module in (verification, assessment)
+                   for name in ("validate_response", "validate_result", "exact_repeat"))
 
 
 def test_provider_requests_use_the_engine_pinned_client():
@@ -75,3 +73,15 @@ def test_connection_options_follow_the_engine_rules(seed, client, monkeypatch):
         assert "extra_body cannot replace protected inference inputs" in rejected.json()["detail"]
     accepted = client.post("/api/v1/connections", json={**body, "options": {"extra_body": {"temperature": 0}}})
     assert accepted.status_code == 201, accepted.text
+
+
+def test_a_run_without_policy_markers_keeps_engine_policies_off():
+    from mortis_engine.review import planning as engine_planning
+
+    from code_mortis.reviews import planning
+
+    unmarked = planning.engine_options({})
+    # The Engine default for a missing marker is on; an App run without it predates the policy.
+    assert not engine_planning.reviews_tests(unmarked) and not engine_planning.supports_test_evidence(unmarked)
+    assert unmarked["_assessment_attribution"] is None and unmarked["_trusted_rule_path"] == planning.TRUSTED_RULE_PATH
+    assert engine_planning.reviews_tests(planning.engine_options({"_test_target_policy": engine_planning.TEST_TARGET_POLICY}))

@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
-from mortis_engine.review import run_policy
+from mortis_engine.review import engine, run_policy
 from mortis_engine.review.policy import REVIEW_SCOPE_POLICY
 from sqlalchemy import func, select
 
@@ -29,7 +29,7 @@ from code_mortis.models import (
     ReviewRun,
     User,
 )
-from code_mortis.reviews import engine, mortis, planning
+from code_mortis.reviews import mortis, planning
 from code_mortis.reviews import service as reviews
 
 
@@ -522,12 +522,19 @@ def test_review_upgrade_reuses_active_same_revision(seed):
         assert first.config["planner_version"] == planning.VERSION
         legacy_settings = dict(first.config["settings"])
         assert legacy_settings.pop("incremental_reviews") is False
-        first.config = {**first.config, "planner_version": planning.LEGACY_VERSION, "settings": legacy_settings}
+        first.config = {**first.config, "planner_version": "mortis-pr-plan/v2", "settings": legacy_settings}
         db.flush()
+        # The earlier workflow cannot start its analysis, so the request gets a new run.
         again = reviews.create_run(db, pr, repo, "manual", actor)
-        assert again.id == first.id
-        assert again.config["planner_version"] == planning.LEGACY_VERSION
-        assert "incremental_reviews" not in again.config["settings"]
+        assert again.id != first.id and again.config["planner_version"] == planning.VERSION
+        again.status = "completed"
+        # With its analysis saved, the earlier run finishes its later stages and is reused.
+        first.progress = {**first.progress, "analysis_saved": True}
+        db.flush()
+        reused = reviews.create_run(db, pr, repo, "manual", actor)
+        assert reused.id == first.id
+        assert reused.config["planner_version"] == "mortis-pr-plan/v2"
+        assert "incremental_reviews" not in reused.config["settings"]
 
 
 @pytest.mark.parametrize("marker, policy", [("_test_target_policy", planning.TEST_TARGET_POLICY),

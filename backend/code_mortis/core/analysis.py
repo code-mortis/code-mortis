@@ -333,6 +333,23 @@ def second_pass_task(db, job_id, job_attempt, plan_id, specification: TaskSpec):
     return task
 
 
+class ImmutableTaskError(ValueError):
+    """A saved task has other inputs than the request that now uses its key."""
+
+
+def attempts_usage(db, *conditions, pending=False):
+    """Tokens of the requests of the selected tasks. None when the usage of one request is unknown.
+
+    `pending` also counts a request in flight as unknown.
+    """
+    rows = db.execute(select(AnalysisAttempt.usage_state, AnalysisAttempt.usage_tokens)
+                      .join(AnalysisTask, AnalysisAttempt.task_id == AnalysisTask.id)
+                      .join(AnalysisPlan, AnalysisTask.plan_id == AnalysisPlan.id).where(*conditions)).all()
+    if any(state == "unknown" or pending and state == "reserved" for state, _ in rows):
+        return None
+    return sum(tokens for state, tokens in rows if state == "known")
+
+
 def workflow_task(db, plan_id, job_attempt, specification: TaskSpec):
     """Freeze discovered assessment/security work without rewriting its owning plan."""
     specification = TaskSpec.model_validate(specification.model_dump(mode="json"))
@@ -348,7 +365,7 @@ def workflow_task(db, plan_id, job_attempt, specification: TaskSpec):
     if task:
         if (task.stage != specification.stage or task.input_hash != specification.input_hash
                 or task.scope != specification.scope or task.dependencies):
-            raise ValueError("Saved workflow task inputs are immutable; start new work for changed evidence")
+            raise ImmutableTaskError("Saved workflow task inputs are immutable; start new work for changed evidence")
         return task
     task = AnalysisTask(id=fingerprint([plan.id, specification.key]), plan_id=plan.id,
                         key=specification.key, stage=specification.stage,

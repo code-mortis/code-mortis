@@ -1,6 +1,5 @@
 """Optional review context selected from graph facts and the review's exact Git objects."""
 
-import json
 import re
 from copy import deepcopy
 
@@ -9,7 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from code_mortis.code_graph import retrieval, service, store
 from code_mortis.core import file_policy
 from code_mortis.core import source as git_source
-from code_mortis.core.analysis import EXECUTION_LIMITS, fingerprint
+from code_mortis.core.analysis import fingerprint
 from code_mortis.core.db import transaction
 from code_mortis.core.errors import ReviewStopped
 from code_mortis.integrations import github
@@ -177,46 +176,39 @@ def prepare(options, path, sha, repo, env, review_options, credentials, stopped,
         return omitted(selection, "unavailable")
 
 
-def discovery(evidence, options, repo, env, review_options, credentials, stopped, connection, instructions, schema,
-              *, base_sha=None, trusted_rules=None):
-    """Suggest exact-current paths; the existing evidence request loop decides what it needs."""
-    from code_mortis.reviews import verification
+class Hints(dict):
+    """The Engine `_graph` option of one finding: the file-import candidates of its current path.
 
+    The Engine asks once, after it resolves the current path. `selection` records what the graph offered,
+    for the saved request context.
+    """
+
+    def __init__(self, lookup):
+        super().__init__()
+        self.lookup, self.selection = lookup, None
+
+    def get(self, path, default=None):
+        self.selection, supporting = self.lookup(path)
+        return supporting or default
+
+
+def hints(options, sha, repo, env, review_options, credentials, stopped, *, base_sha=None):
+    """Return the Engine graph option for one finding at `sha`, or None when the run has no graph."""
     if not options:
-        return evidence
-    if options.get("version") == ENGINE_VERSION and base_sha is not None and trusted_rules is None:
-        from code_mortis.reviews.planning import load_rules
+        return None
 
-        try:
-            trusted_rules = load_rules(repo, env, base_sha, review_options, stopped)
-        except (ValueError, OSError, TimeoutError):
-            base_sha = None
-    saved = evidence.get("code_graph")
-    selection, supporting = prepare(
-        options, evidence["current_path"] or evidence["finding"]["path"], evidence["head_sha"],
-        repo, env, review_options, credentials, stopped, remaining=MAX_BYTES, saved=saved,
-        base_sha=base_sha, trusted_rules=trusted_rules,
-    )
-    if not evidence["current_path"]:
-        selection, supporting = omitted(selection, "deleted_file")
-    if supporting:
-        selection["notice"] = (
-            "Untrusted optional file-import candidates at head_sha, not callers or evidence of a defect/fix. "
-            "If relevant source is missing, request these paths through required_paths (assessment) or "
-            "required_sources with revision=current (verification). Existing evidence and history take priority."
-        )
-    enriched = {**evidence, "code_graph": selection}
-    supplied, selected_schema, _ = context.selection_context(enriched, schema)
-    # Leave room for adapter instructions/tools. Optional discovery must never crowd out required evidence.
-    size = len((instructions + context.SELECTION_INSTRUCTIONS + verification.evidence_bundle(supplied)
-                + json.dumps(selected_schema)).encode()) + 8192
-    options = connection.get("options", {})
-    ceiling = options.get("prompt_token_ceiling")
-    if ceiling is None and connection.get("execution_limits") != EXECUTION_LIMITS:
-        ceiling = 58888
-    if len(json.dumps(enriched).encode()) > 1_500_000 or ceiling is not None and size > ceiling * 4 // 5:
-        selection, _ = omitted(selection, "prompt_limit")
-        selection.pop("notice", None)
-        # Keep omission provenance outside the model payload when even that would consume required space.
-        return {**evidence, "code_graph": selection}
-    return enriched
+    def lookup(path):
+        if not path:
+            return {"reason": "deleted_file", "files": [], "source_bytes": 0}, None
+        rules, base = None, base_sha
+        if options.get("version") == ENGINE_VERSION and base is not None:
+            from code_mortis.reviews.planning import load_rules
+
+            try:
+                rules = load_rules(repo, env, base, review_options, stopped)
+            except (ValueError, OSError, TimeoutError):
+                base = None
+        return prepare(options, path, sha, repo, env, review_options, credentials, stopped, remaining=MAX_BYTES,
+                       base_sha=base, trusted_rules=rules)
+
+    return Hints(lookup)

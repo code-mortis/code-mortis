@@ -11,7 +11,7 @@ from threading import Event
 
 import httpx
 import pytest
-from mortis_engine.review import source_lines
+from mortis_engine.review import engine, source_lines
 from sqlalchemy import select
 from test_code_graph_workflow import fixture_git
 from test_llm_http import result as wire_result
@@ -36,7 +36,8 @@ from code_mortis.models import (
     ReviewRun,
     User,
 )
-from code_mortis.reviews import assessment, comparison, engine, graph_context, mortis, planning
+from code_mortis.reviews import assessment, comparison, graph_context, mortis, planning
+from code_mortis.reviews import candidates as candidate_list
 from code_mortis.reviews.service import connection_snapshot, save_analysis
 from code_mortis.schemas.code_graph import EXTRACTOR_VERSION, blob_sha
 from code_mortis.schemas.common import RepoSettings
@@ -89,7 +90,8 @@ def scenario(seed, tmp_path, monkeypatch, request):
         db.add(ReviewRun(id="mortis-run", pr_id="pr", actor_id=7, trigger="manual", engine="mortis",
                          dedup_key="mortis-run", base_sha=base, head_sha=head, status="running", started_at=now(),
                          config={"analysis_engine": "mortis", "settings": options, "connection": snapshot,
-                                 "assessment_contract": assessment.ASSESSMENT_CONTRACT},
+                                 "assessment_contract": assessment.ASSESSMENT_CONTRACT,
+                                 "planner_version": planning.VERSION},
                          progress={"execution": "mortis-job:1"}))
         db.add(Job(id="mortis-job", kind="review", payload={"run_id": "mortis-run"}, status="running",
                    attempts=1, lease_until=now() + timedelta(minutes=10)))
@@ -167,6 +169,38 @@ def settings(scenario, **changes):
         run = db.get(ReviewRun, "mortis-run")
         run.config = {**run.config, "settings": scenario["options"]}
         db.get(Repository, 22).settings = scenario["options"]
+
+
+def assigned(body):
+    return next(json.loads(message["content"]) for message in body["messages"]
+                if message["role"] == "user" and "assigned_units" in message["content"])
+
+
+def route(scenario, monkeypatch, respond):
+    """Answer each request with `respond(path, number, body, valid)`; None keeps the valid answer.
+
+    `number` counts the requests for the assigned file, so an answer does not depend on which batch runs first.
+    """
+    counts = Counter()
+
+    def handler(request):
+        valid = scenario["handler"](request)
+        body = json.loads(request.content)
+        path = assigned(body)["assigned_units"][0]["path"]
+        counts[path] += 1
+        return respond(path, counts[path], body, valid) or valid
+
+    monkeypatch.setattr(llm, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False))
+
+
+def read_support(number=1):
+    return httpx.Response(200, json=wire_result("openai", content=None, call=ToolCall(
+        id=f"source-{number}", name="read_source", arguments={"path": "support.py", "start_line": 1, "end_line": 2})))
+
+
+def requests_of(db):
+    """The durable tasks of the provider requests; the other analysis rows hold validated unit results."""
+    return [task for task in db.scalars(select(AnalysisTask)) if task.key.startswith("workflow:analysis:")]
 
 
 @pytest.mark.parametrize(("case", "new_paths", "reused_paths"), [
@@ -253,7 +287,7 @@ def test_incremental_review_uses_only_compatible_saved_coverage(scenario, monkey
 
 
 @pytest.mark.parametrize("workflow", [False, True])
-def test_production_adapter_plans_persists_validates_and_replays_without_inference(scenario, monkeypatch, workflow):
+def test_review_plans_with_the_engine_saves_each_request_and_replays_without_inference(scenario, monkeypatch, workflow):
     if workflow:
         monkeypatch.setattr(llm, "safe_endpoint", lambda url: url)
         monkeypatch.setattr(llm.engine_http, "safe_endpoint", lambda url: url)
@@ -261,42 +295,50 @@ def test_production_adapter_plans_persists_validates_and_replays_without_inferen
             run = db.get(ReviewRun, "mortis-run")
             scenario["connection"] = connection_snapshot(db.get(Connection, "connection"), workflow=True)
             run.config = {**run.config, "connection": scenario["connection"],
-                          "execution_limits": engine.analysis.EXECUTION_LIMITS}
+                          "execution_limits": analysis.EXECUTION_LIMITS, "budget_schedule": analysis.ROLLING_BUDGET}
     first = review(scenario)
     status, report, comments = first
-    assert status == "completed" and report["summary"]["total_tokens"] == 12
+    # One request for each file: the App keeps the files in separate batches.
+    assert status == "completed" and report["summary"]["total_tokens"] == 24
+    assert "usage" not in report and "reserved_tokens" not in report["summary"]
     coverage = report["manifest"]["coverage"]
     assert {entry["path"] for entry in coverage["selected"]} == {"app.py", "guide.md"}
     assert coverage["completed"] == coverage["selected"] and not coverage["failed"]
     assert len(comments) == 1 and comments[0]["source_sha"] == scenario["head"]
     assert comments[0]["existing_code"] == "    return 0"
     assert scenario["progress"][0] == {"phase": "analysis", "selected": 2, "completed": 0, "failed": 0}
+    assert scenario["progress"][-1]["items"] == {"app.py": {"status": "completed"}, "guide.md": {"status": "completed"}}
     assert comments[0]["evidence"] == [{"revision": scenario["head"], "path": "app.py", "start_line": 2,
                                          "end_line": 2, "quote": "    return 0"}]
-    assert len(scenario["wire"]) == 1 and scenario["wire"][0]["model"] == scenario["connection"]["model"]
+    assert len(scenario["wire"]) == 2 and scenario["wire"][0]["model"] == scenario["connection"]["model"]
     assert scenario["snapshots"] == [(scenario["base"], scenario["head"])]
     with transaction() as db:
         plan = db.scalar(select(AnalysisPlan))
         assert plan.run_id == "mortis-run" and plan.job_id == "mortis-job"
-        assert plan.snapshot["versions"]["planner"] == planning.LEGACY_VERSION
+        assert plan.snapshot["versions"]["planner"] == planning.VERSION == "mortis-pr-plan/v3"
         assert plan.snapshot["versions"]["source_code"] == engine.SOURCE_CODE_POLICY
+        assert plan.snapshot["versions"]["source_tools"] == "bounded-reads/v2"
         assert plan.snapshot["versions"]["output_tokens"] == (
-            engine.analysis.WORKFLOW_OUTPUT_POLICY if workflow else engine.analysis.OUTPUT_TOKEN_POLICY)
+            analysis.WORKFLOW_OUTPUT_POLICY if workflow else analysis.OUTPUT_TOKEN_POLICY)
         assert plan.snapshot["revisions"] == {"base": scenario["base"], "head": scenario["head"], "merge_base": scenario["base"]}
         assert {entry["path"] for entry in plan.snapshot["selected"]} == {"app.py", "guide.md"}
         assert any(entry["path"] == ".env" for entry in plan.snapshot["exclusions"])
-        task = db.scalar(select(AnalysisTask))
-        assert task.status == "completed" and task.result["kind"] == "final"
-        attempt = db.scalar(select(AnalysisAttempt))
-        assert attempt.usage_tokens == 12 and attempt.usage_state == "known"
-        assert db.scalar(select(InferenceAdmission)).status == "released"
-        assert db.get(AnalysisBudget, (plan.id, "analysis")).charged_tokens == 12
+        assert plan.snapshot["tasks"] == []
+        tasks = requests_of(db)
+        # The task of a request holds the sanitized response; the Engine validates it again on each replay.
+        assert len(tasks) == 2 and all(task.status == "completed" and "output" in task.result for task in tasks)
+        saved = [task for task in db.scalars(select(AnalysisTask)) if task.key.startswith("outcome:")]
+        assert [task.result for task in saved] == [{"kind": "final", "comments": comments}]
+        attempts = list(db.scalars(select(AnalysisAttempt)))
+        assert [(row.usage_tokens, row.usage_state) for row in attempts] == [(12, "known")] * 2
+        assert all(ticket.status == "released" for ticket in db.scalars(select(InferenceAdmission)))
+        assert db.get(AnalysisBudget, (plan.id, "analysis")).charged_tokens == 24
         frozen = copy.deepcopy(plan.snapshot)
     assert review(scenario) == first
-    assert len(scenario["wire"]) == 1
+    assert len(scenario["wire"]) == 2
     with transaction() as db:
         assert db.scalar(select(AnalysisPlan)).snapshot == frozen
-        assert len(list(db.scalars(select(AnalysisAttempt)))) == 1
+        assert len(list(db.scalars(select(AnalysisAttempt)))) == 2
 
 
 def test_file_scoped_review_counts_validated_file_while_peer_is_running(scenario, monkeypatch):
@@ -339,7 +381,7 @@ def test_file_scoped_review_counts_validated_file_while_peer_is_running(scenario
                 frozen = copy.deepcopy(db.scalar(select(AnalysisPlan)).snapshot)
                 assert frozen["versions"]["planner"] == planning.VERSION
                 assert frozen["budgets"]["analysis"] is None
-                assert sorted(task.status for task in db.scalars(select(AnalysisTask))) == ["completed", "running"]
+                assert sorted(task.status for task in requests_of(db)) == ["completed", "running"]
         finally:
             release.set()
         first = run.result(timeout=10)
@@ -405,7 +447,7 @@ def test_finite_review_analysis_refills_and_counts_validated_files(scenario, mon
                 plan = db.scalar(select(AnalysisPlan))
                 assert plan.snapshot["versions"]["budget_schedule"] == analysis.ROLLING_BUDGET
                 assert db.get(AnalysisBudget, (plan.id, "analysis")).charged_tokens <= budget
-                assert sum(row.status == "running" for row in db.scalars(select(AnalysisTask))) == 4
+                assert sum(row.status == "running" for row in requests_of(db)) == 4
         finally:
             release.set()
         status, _, _ = future.result(timeout=10)
@@ -413,36 +455,21 @@ def test_finite_review_analysis_refills_and_counts_validated_files(scenario, mon
     assert [value["completed"] for value in scenario["progress"] if "items" in value] == list(range(6))
 
 
-def test_legacy_source_code_plan_replays_without_rewriting_contract(scenario, monkeypatch):
-    with monkeypatch.context() as legacy:
-        legacy.setattr(engine, "SOURCE_CODE_POLICY", None)
-        original = review(scenario)
-    assert original[0] == "completed"
-    with transaction() as db:
-        frozen = copy.deepcopy(db.scalar(select(AnalysisPlan)).snapshot)
-        assert "source_code" not in frozen["versions"]
-    assert review(scenario) == original
-    assert len(scenario["wire"]) == 1
-    with transaction() as db:
-        assert db.scalar(select(AnalysisPlan)).snapshot == frozen
-
-
+@pytest.mark.parametrize("marked", [False, True])
 @pytest.mark.parametrize("scenario", [
     pytest.param("def limit():\n    return 0  # first\u2028continued comment\n", id="unicode-line-separator"),
 ], indirect=True)
-def test_saved_plan_replays_with_original_source_line_coordinates(scenario):
-    with source_lines.use(None):
-        original = review(scenario)
+def test_run_keeps_the_source_line_coordinates_of_its_saved_marker(scenario, marked):
+    if marked:
+        settings(scenario, _source_line_policy=source_lines.POLICY)
+    original = review(scenario)
     assert original[0] == "completed"
-    assert original[2][0]["existing_code"] == "    return 0  # first"
+    # Without the marker, U+2028 ends a line as in the runs that predate Git line coordinates.
+    assert original[2][0]["existing_code"] == ("    return 0  # first\u2028continued comment" if marked else "    return 0  # first")
     with transaction() as db:
-        frozen = copy.deepcopy(db.scalar(select(AnalysisPlan)).snapshot)
-        selected = next(item for item in frozen["selected"] if item["path"] == "app.py")
-        assert selected["units"][0]["end_line"] == 3
-    assert review(scenario) == original
-    assert len(scenario["wire"]) == 1
-    with transaction() as db:
-        assert db.scalar(select(AnalysisPlan)).snapshot == frozen
+        selected = next(item for item in db.scalar(select(AnalysisPlan)).snapshot["selected"] if item["path"] == "app.py")
+        assert selected["units"][0]["end_line"] == (2 if marked else 3)
+    assert review(scenario) == original and len(scenario["wire"]) == 2
 
 
 def test_file_limit_keeps_waived_denominator_and_never_dispatches(scenario):
@@ -498,12 +525,13 @@ def test_changed_target_or_lost_authority_stops_before_inference(scenario, chang
 def test_authority_is_checked_again_after_paid_response_before_acceptance(scenario, change):
     def revoke():
         scenario["remote_head" if change == "revision" else "revoked"] = "f" * 40 if change == "revision" else True
+    settings(scenario, exclusions="guide.md")
     scenario["after_wire"] = revoke
     with pytest.raises((ReviewStopped, github.GitHubError)):
         review(scenario)
     assert len(scenario["wire"]) == 1
     with transaction() as db:
-        assert db.scalar(select(AnalysisTask)).result is None
+        assert [task.result for task in requests_of(db)] == [None]
         assert db.scalar(select(AnalysisAttempt)).usage_tokens == 12
         assert db.scalar(select(InferenceAdmission)).status == "released"
 
@@ -530,13 +558,12 @@ def test_missing_paused_graph_is_optional_and_keeps_ordinary_coverage(scenario):
         assert set(selections) == {"app.py", "guide.md"}
         assert all(record["reason"] == "unavailable" for record in selections.values())
         assert list(db.scalars(select(Job).where(Job.kind == "code_graph_refresh"))) == []
-    assigned = next(json.loads(message["content"]) for message in scenario["wire"][0]["messages"]
-                    if message["role"] == "user" and "assigned_units" in message["content"])
-    assert "code_graph" not in assigned
+    assert all("code_graph" not in assigned(body) for body in scenario["wire"])
 
 
-def test_source_expansion_uses_real_pinned_git_and_replays_saved_dynamic_round(scenario):
-    scenario["expand"] = True
+def test_source_expansion_reads_pinned_git_and_replays_the_saved_round(scenario, monkeypatch):
+    settings(scenario, exclusions="guide.md")
+    route(scenario, monkeypatch, lambda path, number, body, valid: read_support() if number == 1 else None)
     first = review(scenario)
     assert first[0] == "completed" and first[1]["summary"]["total_tokens"] == 24
     assert len(scenario["wire"]) == 2
@@ -545,46 +572,38 @@ def test_source_expansion_uses_real_pinned_git_and_replays_saved_dynamic_round(s
     assert second_payload["supporting_sources"][0]["revision"] == scenario["head"]
     assert second_payload["supporting_sources"][0]["text"] == "def maximum():\n    return 1"
     with transaction() as db:
-        tasks = list(db.scalars(select(AnalysisTask)))
-        root = next(task for task in tasks if not task.dependencies)
-        child = next(task for task in tasks if task.dependencies)
-        assert root.result["kind"] == "expansion" and child.result["kind"] == "final"
-        assert child.dependencies == [root.id] and child.scope == root.scope
+        tasks = requests_of(db)
+        assert len(tasks) == 2 and all(task.status == "completed" for task in tasks)
+        assert sorted(bool(task.result["tool_calls"]) for task in tasks) == [False, True]
         assert len(list(db.scalars(select(AnalysisAttempt)))) == 2
     assert review(scenario) == first
     assert len(scenario["wire"]) == 2
 
 
-@pytest.mark.parametrize("marked", [False, True])
 @pytest.mark.parametrize("content", ["not JSON", "missing coverage"])
-def test_final_repair_after_the_last_source_round_is_saved_and_replayed(
-        scenario, monkeypatch, marked, content):
-    policy = {"_final_repair_policy": engine.FINAL_REPAIR_POLICY} if marked else {}
-    settings(scenario, effort="low", **policy)
-    scenario["expand"] = True
+def test_engine_repairs_an_invalid_final_result_and_the_repair_replays(scenario, monkeypatch, content):
+    settings(scenario, effort="low", exclusions="guide.md", _final_repair_policy=engine.FINAL_REPAIR_POLICY)
 
-    def handler(request):
-        answer = scenario["handler"](request)
-        if len(scenario["wire"]) != 2:
-            return answer
-        output = json.loads(json.loads(answer.content)["choices"][0]["message"]["content"])
-        text = content if content == "not JSON" else json.dumps({**output, "completed_units": []})
-        return httpx.Response(200, json=wire_result("openai", content=text))
+    def respond(path, number, body, valid):
+        if number == 1:
+            return read_support()
+        if number == 2:
+            output = json.loads(json.loads(valid.content)["choices"][0]["message"]["content"])
+            text = content if content == "not JSON" else json.dumps({**output, "completed_units": []})
+            return httpx.Response(200, json=wire_result("openai", content=text))
 
-    transport = httpx.MockTransport(handler)
-    monkeypatch.setattr(llm, "http_client", lambda: httpx.AsyncClient(transport=transport, trust_env=False))
+    route(scenario, monkeypatch, respond)
     first = review(scenario)
-    calls = 3 if marked else 2
-    assert first[0] == ("completed" if marked else "failed") and len(scenario["wire"]) == calls
-    assert first[1]["summary"]["total_tokens"] == 12 * calls
-    assert len(first[2]) == int(marked)
+    # The source round used the only round of low effort; the invalid result still gets its one repair.
+    assert first[0] == "completed" and len(scenario["wire"]) == 3
+    assert first[1]["summary"]["total_tokens"] == 36 and len(first[2]) == 1
+    assert "validation_diagnostics" in json.loads(scenario["wire"][2]["messages"][-1]["content"])
     with transaction() as db:
-        kinds = [(task.result or {}).get("kind") for task in db.scalars(select(AnalysisTask))]
         assert all(row.usage_state == "known" for row in db.scalars(select(AnalysisAttempt)))
-    # Without the marker, an unparsable answer fails its task, so that task has no result.
-    unrepaired = None if content == "not JSON" else "feedback"
-    assert Counter(kinds) == Counter(["expansion", "feedback", "final"] if marked else ["expansion", unrepaired])
-    assert review(scenario) == first and len(scenario["wire"]) == calls
+        # An answer that is not JSON fails its task, and its text is not saved.
+        assert sorted(task.status for task in requests_of(db)) == (
+            ["completed", "completed", "failed"] if content == "not JSON" else ["completed"] * 3)
+    assert review(scenario) == first and len(scenario["wire"]) == 3
 
 
 def test_two_batches_can_use_a_finite_budget_after_first_reservation_settles(scenario, monkeypatch):
@@ -597,12 +616,6 @@ def test_two_batches_can_use_a_finite_budget_after_first_reservation_settles(sce
             blocked.append(True)
         return lease
     monkeypatch.setattr(analysis, "claim_task", claim)
-    original = planning.plan_review
-    def split(*args, **kwargs):
-        plan = original(*args, **kwargs)
-        plan.batches = [[unit] for unit in plan.units]
-        return plan
-    monkeypatch.setattr(planning, "plan_review", split)
     async def delayed(request):
         await asyncio.sleep(0.05)
         return scenario["handler"](request)
@@ -645,71 +658,29 @@ def optional_graph(scenario, monkeypatch):
     return state, options
 
 
-@pytest.mark.parametrize("expanded", [False, True])
-def test_lost_graph_replays_saved_final_chain_without_rejecting_immutable_plan(scenario, optional_graph, expanded):
+def test_lost_graph_on_resume_fails_only_the_requests_that_it_changes(scenario, optional_graph):
     graph, options = optional_graph
-    scenario["expand"] = expanded
     first = review(scenario, graph_options=options)
-    assert first[0] == "completed"
+    assert first[0] == "completed" and len(scenario["wire"]) == 2
     with transaction() as db:
         plan = db.scalar(select(AnalysisPlan))
         identity, frozen = plan.id, copy.deepcopy(plan.snapshot)
-        before_attempts = len(list(db.scalars(select(AnalysisAttempt))))
-    paid = len(scenario["wire"])
     graph["available"] = False
-    second = review(scenario, graph_options=options)
-    assert second == first
-    assert len(scenario["wire"]) == paid == (2 if expanded else 1)
-    assert second[1]["summary"]["total_tokens"] == (24 if expanded else 12)
+    status, report, comments = review(scenario, graph_options=options)
+    # The request without the graph source differs from the saved one. No request is sent and no result is reused.
+    assert status == "failed" and not comments and len(scenario["wire"]) == 2
+    assert {unit["error"] for unit in report["units"]} == {"saved_input_mismatch"}
+    assert report["summary"]["total_tokens"] == 24
     assert all(saved is not None for _, saved in graph["calls"][-2:])
     with transaction() as db:
         plan = db.scalar(select(AnalysisPlan))
         assert plan.id == identity and plan.snapshot == frozen
         assert all(record["reason"] == "used" for record in plan.snapshot["graph"]["selections"].values())
-        assert len(list(db.scalars(select(AnalysisAttempt)))) == before_attempts
+        assert len(list(db.scalars(select(AnalysisAttempt)))) == 2
     graph_progress = [value for value in scenario["progress"] if "analysis_plan_id" in value][-1]
     assert all(record["reason"] == "source_unavailable" for record in graph_progress["code_graph"].values())
-
-
-def test_lost_graph_preserves_completed_batch_and_fences_pending_frozen_request(scenario, optional_graph, monkeypatch):
-    graph, options = optional_graph
-    settings(scenario, concurrency=1)
-    original = planning.plan_review
-    def split(*args, **kwargs):
-        plan = original(*args, **kwargs)
-        plan.batches = [[unit] for unit in plan.units]
-        return plan
-    monkeypatch.setattr(planning, "plan_review", split)
-    execute, dispatches = llm.execute_task, []
-    async def interrupt_second(*args, **kwargs):
-        dispatches.append(args[0])
-        if len(dispatches) == 2:
-            raise ReviewStopped("Synthetic worker interruption before the second task")
-        return await execute(*args, **kwargs)
-    monkeypatch.setattr(llm, "execute_task", interrupt_second)
-    with pytest.raises(ReviewStopped, match="worker interruption"):
-        review(scenario, graph_options=options)
-    with transaction() as db:
-        tasks = list(db.scalars(select(AnalysisTask)))
-        assert sorted(task.status for task in tasks) == ["completed", "pending"]
-        frozen = copy.deepcopy(db.scalar(select(AnalysisPlan)).snapshot)
-    assert len(scenario["wire"]) == 1
-    monkeypatch.setattr(llm, "execute_task", execute)
-    graph["available"] = False
-    status, report, comments = review(scenario, graph_options=options)
-    assert status == "partial" and len(scenario["wire"]) == 1
-    coverage = report["manifest"]["coverage"]
-    assert {item["path"] for item in coverage["selected"]} == {"app.py", "guide.md"}
-    assert [item["path"] for item in coverage["completed"]] == ["app.py"]
-    assert [item["path"] for item in coverage["failed"]] == ["guide.md"]
-    assert report["errors"] == [{"path": "guide.md", "message": "frozen_context_unavailable"}]
-    assert len(comments) == 1 and comments[0]["path"] == "app.py"
-    assert report["summary"]["total_tokens"] == 12
-    with transaction() as db:
-        assert db.scalar(select(AnalysisPlan)).snapshot == frozen
-        tasks = list(db.scalars(select(AnalysisTask)))
-        assert sorted(task.status for task in tasks) == ["completed", "pending"]
-        assert len(list(db.scalars(select(AnalysisAttempt)))) == 1
+    graph["available"] = True
+    assert review(scenario, graph_options=options) == first and len(scenario["wire"]) == 2
 
 
 def test_prompt_omissions_preserve_graph_selection_provenance_and_replay(scenario, optional_graph):
@@ -722,19 +693,18 @@ def test_prompt_omissions_preserve_graph_selection_provenance_and_replay(scenari
         run = db.get(ReviewRun, "mortis-run")
         run.config = {**run.config, "connection": scenario["connection"]}
     first = review(scenario, graph_options=options)
-    assert first[0] == "completed" and len(scenario["wire"]) == 1
-    payload = next(json.loads(message["content"]) for message in scenario["wire"][0]["messages"]
-                   if message["role"] == "user" and "assigned_units" in message["content"])
-    assert "code_graph" not in payload
-    assert {source["path"] for source in payload["citation_sources"]} == {"app.py", "guide.md"}
+    assert first[0] == "completed" and len(scenario["wire"]) == 2
+    payloads = [assigned(body) for body in scenario["wire"]]
+    assert all("code_graph" not in payload for payload in payloads)
+    assert {source["path"] for payload in payloads for source in payload["citation_sources"]} == {"app.py", "guide.md"}
     with transaction() as db:
         frozen_graph = db.scalar(select(AnalysisPlan)).snapshot["graph"]
         assert all(record["reason"] == "used" for record in frozen_graph["selections"].values())
-        assert list(frozen_graph["prompt_omissions"].values()) == [["app.py", "guide.md"]]
+        assert sorted(frozen_graph["prompt_omissions"].values()) == [["app.py"], ["guide.md"]]
     progress = next(value for value in scenario["progress"] if "analysis_plan_id" in value)
     assert progress["code_graph_prompt_omissions"] == frozen_graph["prompt_omissions"]
     assert review(scenario, graph_options=options) == first
-    assert len(scenario["wire"]) == 1
+    assert len(scenario["wire"]) == 2
 
 
 def test_small_prompt_ceiling_splits_required_source_and_diff_into_complete_batches(scenario, monkeypatch):
@@ -788,358 +758,265 @@ def test_small_prompt_ceiling_splits_required_source_and_diff_into_complete_batc
     assert [line for unit in app for line in rows(unit["diff"])] == rows(expected_diff)
     with transaction() as db:
         frozen = db.scalar(select(AnalysisPlan)).snapshot
-        assert len(frozen["tasks"]) == len(scenario["wire"])
+        assert len(requests_of(db)) == len(scenario["wire"])
         assert {entry["path"] for entry in frozen["selected"]} == {"app.py", "guide.md"}
-        assert all(task.status == "completed" for task in db.scalars(select(AnalysisTask)))
+        assert all(task.status == "completed" for task in requests_of(db))
 
 
-@pytest.mark.parametrize("policy", [None, "remaining-rounds/v1", engine.SOURCE_TOOL_POLICY])
-def test_source_tool_policy_is_pinned_for_new_and_legacy_plan_replay(scenario, monkeypatch, policy):
-    from code_mortis.reviews import engine
+def test_resumed_job_keeps_the_source_tools_of_its_saved_plan(scenario, monkeypatch):
+    settings(scenario, exclusions="guide.md")
 
-    settings(scenario, effort="low")
-    scenario["expand"] = True
-    with monkeypatch.context() as patcher:
-        patcher.setattr(engine, "SOURCE_TOOL_POLICY", policy)
-        if policy is None:
-            patcher.setattr(engine.analysis, "configured_output_policy", lambda config: None)
-        first = review(scenario)
-    assert first[0] == "completed" and len(scenario["wire"]) == 2
-    with transaction() as db:
-        saved = db.scalar(select(AnalysisPlan)).snapshot
-        assert saved["versions"].get("source_tools") == policy
-        assert saved["versions"].get("output_tokens") == (None if policy is None else engine.analysis.OUTPUT_TOKEN_POLICY)
-    assert all(request["max_tokens"] == (8192 if policy is None else 16384) for request in scenario["wire"])
-    assert review(scenario) == first
-    assert len(scenario["wire"]) == 2
-
-
-@pytest.mark.parametrize("policy", ["remaining-rounds/v1", engine.SOURCE_TOOL_POLICY])
-@pytest.mark.parametrize("bounds", [{"start_line": 2, "end_line": 1}, {"start_line": 1, "end_line": 2.0}])
-def test_repeated_source_range_failures_preserve_final_attempt_and_durable_accounting(scenario, monkeypatch, policy, bounds):
-    original = scenario["handler"]
-
-    def handler(request):
-        valid = original(request)
-        if len(scenario["wire"]) <= 2:
-            return httpx.Response(200, json=wire_result("openai", content=None, call=ToolCall(
-                id="bad-range", name="read_source", arguments={"path": "support.py", **bounds})))
-        return valid
-
-    monkeypatch.setattr(llm, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False))
-    with monkeypatch.context() as patcher:
-        patcher.setattr(engine, "SOURCE_TOOL_POLICY", policy)
-        first = review(scenario)
-    bounded = policy == engine.SOURCE_TOOL_POLICY
-    assert first[0] == ("completed" if bounded else "failed")
-    assert len(scenario["wire"]) == (3 if bounded else 2)
-    assert first[1]["summary"]["total_tokens"] == (36 if bounded else 24)
-    if bounded:
-        assert "tools" not in scenario["wire"][-1]
-    with transaction() as db:
-        attempts = list(db.scalars(select(AnalysisAttempt)))
-        assert all(attempt.usage_state == "known" for attempt in attempts)
-        assert sum(attempt.usage_tokens for attempt in attempts) == first[1]["summary"]["total_tokens"]
-        assert all(ticket.status == "released" for ticket in db.scalars(select(InferenceAdmission)))
-    assert review(scenario) == first and len(scenario["wire"]) == (3 if bounded else 2)
-
-
-@pytest.mark.parametrize("legacy", [False, True])
-def test_prompt_version_preserves_frozen_evidence_requests_across_upgrade(scenario, monkeypatch, legacy):
-    settings(scenario, effort="low")
-    scenario["expand"] = True
-    with monkeypatch.context() as patcher:
-        if legacy:
-            patcher.setattr(engine, "PROMPT_VERSION", "mortis-pr-prompt/v1")
-        first = review(scenario)
-    assert first[0] == "completed" and len(scenario["wire"]) == 2
-    payload = json.loads(scenario["wire"][-1]["messages"][-1]["content"])
-    assert ("remaining_source_rounds" in payload) is not legacy
-    with transaction() as db:
-        saved = db.scalar(select(AnalysisPlan)).snapshot
-        assert saved["versions"]["prompt"] == ("mortis-pr-prompt/v1" if legacy else engine.PROMPT_VERSION)
-    assert review(scenario) == first and len(scenario["wire"]) == 2
-
-
-def test_run_created_before_the_assessment_contract_keeps_the_v2_prompt(scenario):
-    with transaction() as db:
-        run = db.get(ReviewRun, "mortis-run")
-        run.config = {key: value for key, value in run.config.items() if key != "assessment_contract"}
-    assert review(scenario)[0] == "completed"
-    with transaction() as db:
-        assert db.scalar(select(AnalysisPlan)).snapshot["versions"]["prompt"] == engine.LEGACY_PROMPT_VERSION
-    assert planning.native.LEGACY_BUILTIN_RULE in json.dumps(scenario["wire"][-1]["messages"])
-
-
-def test_frozen_v2_prompt_plan_resumes_with_its_review_rule(scenario, monkeypatch):
     async def interrupt(*args, **kwargs):
         raise ReviewStopped("Synthetic worker interruption before analysis")
 
     with monkeypatch.context() as patcher:
-        patcher.setattr(engine, "PROMPT_VERSION", "mortis-pr-prompt/v2")
         patcher.setattr(llm, "execute_task", interrupt)
         with pytest.raises(ReviewStopped, match="worker interruption"):
             review(scenario)
+    # The App adopts the symbol search of the Engine between the two attempts of the job.
+    monkeypatch.setattr(mortis, "SOURCE_TOOL_POLICY", engine.SOURCE_TOOL_POLICY)
+    assert review(scenario)[0] == "completed" and len(scenario["wire"]) == 1
+    assert [tool["function"]["name"] for tool in scenario["wire"][0]["tools"]] == ["read_source"]
     with transaction() as db:
-        assert db.scalar(select(AnalysisPlan)).snapshot["versions"]["prompt"] == "mortis-pr-prompt/v2"
-    # After the upgrade, re-planning must rebuild the same unit keys from the saved prompt's rule.
-    status, _report, _comments = review(scenario)
-    assert status == "completed" and scenario["wire"]
-    assert planning.native.LEGACY_BUILTIN_RULE in json.dumps(scenario["wire"][-1]["messages"])
-    assert planning.native.BUILTIN_RULE not in json.dumps(scenario["wire"][-1]["messages"])
+        assert db.scalar(select(AnalysisPlan)).snapshot["versions"]["source_tools"] == "bounded-reads/v2"
 
 
-@pytest.mark.parametrize("limited", [False, True])
-def test_incomplete_provider_results_remain_uncovered_and_replay_their_diagnostic(scenario, monkeypatch, limited):
-    # Historical plans retain their original terminal-failure behavior.
-    calls = []
+@pytest.mark.parametrize("failure", ["server_error", "output_limit", "unknown_usage"])
+def test_failed_provider_request_leaves_its_file_uncovered_and_replays(scenario, monkeypatch, failure):
+    settings(scenario, exclusions="guide.md")
 
-    def handler(request):
-        calls.append(True)
-        return (httpx.Response(200, json=wire_result("openai", stop="length")) if limited
-                else httpx.Response(500, json={"error": {"message": "PRIVATE_PROVIDER_TEXT"}}))
+    def respond(path, number, body, valid):
+        if failure == "server_error":
+            return httpx.Response(500, json={"error": {"message": "PRIVATE_PROVIDER_TEXT"}})
+        return httpx.Response(200, json=wire_result("openai", stop="length", usage=failure == "output_limit"))
 
-    monkeypatch.setattr(llm, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False))
-    with monkeypatch.context() as legacy:
-        legacy.setattr(analysis, "OUTPUT_RECOVERY_POLICY", None)
-        first = review(scenario)
-    assert first[0] == "failed" and not first[1]["manifest"]["coverage"]["completed"] and not first[2]
-    assert len(first[1]["manifest"]["coverage"]["failed"]) == 2
-    assert first[1]["summary"]["total_tokens"] == (12 if limited else None)
-    assert {unit["error"] for unit in first[1]["units"]} == {"output_limit" if limited else "provider_http_500"}
-    assert review(scenario) == first and len(calls) == 1
-
-
-@pytest.mark.parametrize("failure", ["output_limit", "unknown_usage", "server_error", "child_output_limit"])
-def test_output_limit_after_exhausted_evidence_rounds_recovers_exact_units(scenario, monkeypatch, failure):
-    original = scenario["handler"]
-
-    def handler(request):
-        valid = original(request)
-        number = len(scenario["wire"])
-        if number <= 2:
-            call = ToolCall(id=f"read-{number}", name="read_source", arguments={"path": "support.py",
-                            "start_line": 1, "end_line": 401 if number == 1 else 2})
-            return httpx.Response(200, json=wire_result("openai", content=None, call=call))
-        if number == 3 or number == 4 and failure == "child_output_limit":
-            if failure == "server_error":
-                return httpx.Response(500, json={"error": {"message": "PRIVATE_PROVIDER_TEXT"}})
-            return httpx.Response(200, json=wire_result("openai", stop="length", usage=failure != "unknown_usage"))
-        return valid
-
-    monkeypatch.setattr(llm, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False))
+    route(scenario, monkeypatch, respond)
     first = review(scenario)
-    recovered = failure in {"output_limit", "child_output_limit"}
-    assert len(scenario["wire"]) == (5 if recovered else 3)
-    assert first[0] == {"output_limit": "completed", "child_output_limit": "partial"}.get(failure, "failed")
-    assert len(first[1]["manifest"]["coverage"]["completed"]) == (
-        2 if failure == "output_limit" else 1 if failure == "child_output_limit" else 0)
-    assert first[1]["summary"]["total_tokens"] == (60 if recovered else None)
-    assert bool(first[2]) is (failure == "output_limit")
-    if failure == "output_limit":
-        assert all(progress.get("failed", 0) == 0 for progress in scenario["progress"])
-    if recovered:
-        assignments = []
-        for request in scenario["wire"][3:]:
-            assert "tools" not in request and request["max_tokens"] == 32768
-            user = [json.loads(message["content"]) for message in request["messages"] if message["role"] == "user"]
-            assert len(user[0]["assigned_units"]) == len(user[0]["context_units"]) == 1
-            assert user[-1]["supporting_sources"][0]["path"] == "support.py"
-            assert user[0]["remaining_source_rounds"] == user[-1]["remaining_source_rounds"] == 0
-            assignments.extend(user[0]["assigned_units"])
-        original_units = next(json.loads(message["content"])["assigned_units"]
-                              for message in scenario["wire"][0]["messages"] if message["role"] == "user")
-        assert assignments == original_units
+    # An answer that reached the output limit gets one narrowed request. Unknown usage ends the unit.
+    calls = 2 if failure == "output_limit" else 1
+    assert first[0] == "failed" and not first[1]["manifest"]["coverage"]["completed"] and not first[2]
+    assert len(scenario["wire"]) == calls
+    assert first[1]["summary"]["total_tokens"] == (24 if failure == "output_limit" else None)
+    assert [unit["error"] for unit in first[1]["units"]] == [
+        {"server_error": "provider_http_500", "output_limit": "output_limit", "unknown_usage": "output_limit"}[failure]]
+    assert "PRIVATE_PROVIDER_TEXT" not in json.dumps(first[1])
     with transaction() as db:
-        tasks = list(db.scalars(select(AnalysisTask)))
-        attempts = list(db.scalars(select(AnalysisAttempt)))
-        assert len(tasks) == len(attempts) == len(scenario["wire"])
-        parent = next(task for task in tasks if ":round:2:" in task.key and ":unit:" not in task.key)
-        assert parent.result is None and parent.status == ("failed" if recovered else "uncertain")
-        children = [task for task in tasks if ":unit:" in task.key]
-        assert len(children) == (2 if recovered else 0)
-        assert all(task.dependencies == [parent.id] for task in children)
         assert all(ticket.status == "released" for ticket in db.scalars(select(InferenceAdmission)))
-        expected = sum(attempt.usage_tokens if attempt.usage_state == "known" else attempt.reserved_tokens
-                       for attempt in attempts)
-        assert db.get(AnalysisBudget, (parent.plan_id, "analysis")).charged_tokens == expected
-    assert review(scenario) == first and len(scenario["wire"]) == (5 if recovered else 3)
+    assert review(scenario) == first and len(scenario["wire"]) == calls
 
 
-@pytest.mark.parametrize("policy", ["split-units/v1", analysis.OUTPUT_RECOVERY_POLICY])
-def test_settled_recovery_survives_worker_loss_without_repeating_completed_units(scenario, monkeypatch, policy):
-    original = scenario["handler"]
+def test_output_limit_gets_one_narrowed_request_under_a_new_task(scenario, monkeypatch):
+    settings(scenario, exclusions="guide.md")
+    route(scenario, monkeypatch, lambda path, number, body, valid:
+          httpx.Response(200, json=wire_result("openai", stop="length")) if number == 1 else None)
+    first = review(scenario)
+    assert first[0] == "completed" and len(scenario["wire"]) == 2 and len(first[2]) == 1
+    assert first[1]["summary"]["total_tokens"] == 24
+    narrowed = scenario["wire"][1]
+    assert "tools" not in narrowed and assigned(narrowed)["remaining_source_rounds"] == 0
+    with transaction() as db:
+        assert sorted(task.status for task in requests_of(db)) == ["completed", "failed"]
+        plan = db.scalar(select(AnalysisPlan))
+        assert db.get(AnalysisBudget, (plan.id, "analysis")).charged_tokens == 24
+    assert review(scenario) == first and len(scenario["wire"]) == 2
 
-    def handler(request):
-        valid = original(request)
-        return (httpx.Response(200, json=wire_result("openai", stop="length"))
-                if len(scenario["wire"]) == 1 else valid)
 
-    monkeypatch.setattr(llm, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False))
-    validate = engine._completed_outcomes
+@pytest.mark.parametrize("path", ["docs/ghp_" + "a" * 36 + ".md", "docs/a\u0007b.md"])
+def test_unsafe_identifier_in_a_model_answer_fails_only_its_batch(scenario, monkeypatch, path):
+    def respond(assigned_path, number, body, valid):
+        if assigned_path == "app.py":
+            return httpx.Response(200, json=wire_result("openai", content=None, call=ToolCall(
+                id="unsafe", name="read_source", arguments={"path": path, "start_line": 1, "end_line": 2})))
 
-    def crash(result, batch):
-        if ":unit:" in batch.key:
-            raise RuntimeError("worker lost after durable recovery result")
-        return validate(result, batch)
+    route(scenario, monkeypatch, respond)
+    first = review(scenario)
+    status, report, comments = first
+    # Redaction would change the requested path, so the answer is not saved. The other file is still reviewed.
+    assert status == "partial" and not comments and len(scenario["wire"]) == 2
+    assert [item["path"] for item in report["manifest"]["coverage"]["completed"]] == ["guide.md"]
+    assert report["errors"] == [{"path": "app.py", "message": "invalid_result"}]
+    assert report["summary"]["total_tokens"] == 24
+    with transaction() as db:
+        assert sorted((task.status, task.result is None) for task in requests_of(db)) == [("completed", False), ("failed", True)]
+    assert review(scenario) == first and len(scenario["wire"]) == 2
+
+
+SECRET = "arbitrary historical credential 雪"
+
+
+@pytest.mark.parametrize("scenario", [f"def limit():\n    return 0  # {SECRET}\n"], indirect=True)
+def test_saved_secret_reaches_neither_the_provider_nor_the_saved_rows(scenario):
+    from code_mortis.security_scans import engine as security_engine
+
+    rule = {"rule_id": "fixture", "match_bytes": len(SECRET.encode()),
+            "identity": security_engine.secure_digest("fixture\0" + SECRET)}
+    status, report, comments = mortis.review(
+        "team/project", 3, scenario["base"], scenario["head"], scenario["connection"],
+        {**copy.deepcopy(CREDENTIALS), "redaction_values": ["synthetic-github-token"], "redaction_rules": [rule]},
+        copy.deepcopy(scenario["options"]), "synthetic-github-token", run_id="mortis-run", claim="mortis-job:1")
+    # The Engine redacts with the App key, so the saved identity of the secret matches the source text.
+    assert status == "completed" and len(comments) == 1 and comments[0]["existing_code"].startswith("    return 0")
+    assert SECRET not in json.dumps([scenario["wire"], report, comments], ensure_ascii=False)
+    with transaction() as db:
+        rows = list(db.scalars(select(AnalysisTask)))
+        assert len(rows) == 3 and SECRET not in json.dumps([row.result for row in rows], ensure_ascii=False)
+
+
+def test_model_cannot_read_excluded_source(scenario, monkeypatch):
+    settings(scenario, exclusions="guide.md")
+    route(scenario, monkeypatch, lambda path, number, body, valid: httpx.Response(200, json=wire_result(
+        "openai", content=None, call=ToolCall(id="env", name="read_source",
+                                              arguments={"path": ".env", "start_line": 1, "end_line": 1})))
+          if number == 1 else None)
+    status, _report, _comments = review(scenario)
+    assert status == "completed" and len(scenario["wire"]) == 2
+    answer = json.loads(scenario["wire"][1]["messages"][-1]["content"])
+    assert [(item["path"], item["reason"]) for item in answer["source_read_results"]] == [(".env", "excluded")]
+    assert not answer["supporting_sources"]
+    assert "synthetic-unreviewable-value" not in json.dumps(scenario["wire"])
+
+
+def test_worker_loss_after_a_saved_response_does_not_repeat_the_request(scenario, monkeypatch):
+    record = mortis.ReviewSession.record
+
+    def crash(self, key, outcome, discovery_pass):
+        raise RuntimeError("worker lost after the durable response")
 
     with monkeypatch.context() as patcher:
-        patcher.setattr(analysis, "OUTPUT_RECOVERY_POLICY", policy)
-        patcher.setattr(engine, "_completed_outcomes", crash)
+        patcher.setattr(mortis.ReviewSession, "record", crash)
         with pytest.raises(RuntimeError, match="worker lost"):
             review(scenario)
-    assert len(scenario["wire"]) == 2
+    paid = len(scenario["wire"])
+    assert 1 <= paid <= 2 and mortis.ReviewSession.record is record
     completed = review(scenario)
-    assert completed[0] == "completed" and completed[1]["summary"]["total_tokens"] == 36
-    assert len(scenario["wire"]) == 3
-    assert review(scenario) == completed and len(scenario["wire"]) == 3
-    assert [wire["max_tokens"] for wire in scenario["wire"]] == [
-        16384, *([16384 if policy == "split-units/v1" else 32768] * 2)]
+    assert completed[0] == "completed" and completed[1]["summary"]["total_tokens"] == 24
+    assert len(scenario["wire"]) == 2
+    assert review(scenario) == completed and len(scenario["wire"]) == 2
 
 
-@pytest.mark.parametrize("policy", ["split-units/v1", analysis.OUTPUT_RECOVERY_POLICY])
-@pytest.mark.parametrize("truncated_again", [False, True])
-def test_single_unit_truncation_gets_one_larger_attempt_only_for_new_plans(scenario, monkeypatch, policy, truncated_again):
-    settings(scenario, exclusions="guide.md")
-    original = scenario["handler"]
+def test_github_outage_before_a_request_stops_the_job_and_leaves_no_failed_task(scenario):
+    def progress(value):
+        scenario["progress"].append(value)
+        if "analysis_plan_id" in value:
+            scenario["revoked"] = True  # The outage starts after the plan is saved.
 
-    def handler(request):
-        valid = original(request)
-        return (httpx.Response(200, json=wire_result("openai", stop="length"))
-                if len(scenario["wire"]) == 1 or truncated_again else valid)
-
-    monkeypatch.setattr(llm, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False))
-    with monkeypatch.context() as patcher:
-        patcher.setattr(analysis, "OUTPUT_RECOVERY_POLICY", policy)
-        first = review(scenario)
-    new = policy != "split-units/v1"
-    assert first[0] == ("completed" if new and not truncated_again else "failed")
-    assert [wire["max_tokens"] for wire in scenario["wire"]] == ([16384, 32768] if new else [16384])
-    assert first[1]["summary"]["total_tokens"] == (24 if new else 12)
-    assert review(scenario) == first and len(scenario["wire"]) == (2 if new else 1)
+    with pytest.raises(github.GitHubError):
+        review(scenario, progress=progress)
+    assert not scenario["wire"]
+    with transaction() as db:
+        assert db.scalar(select(AnalysisPlan)) is not None and requests_of(db) == []
+    scenario["revoked"] = False
+    status, report, comments = review(scenario)
+    assert status == "completed" and len(scenario["wire"]) == 2 and len(comments) == 1
 
 
-def test_recovery_reserves_the_larger_allowance_before_dispatch(scenario, monkeypatch):
-    settings(scenario, exclusions="guide.md", token_budget=30000)
-    original = scenario["handler"]
-
-    def handler(request):
-        original(request)
-        return httpx.Response(200, json=wire_result("openai", stop="length"))
-
-    monkeypatch.setattr(llm, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False))
-    result = review(scenario)
-    assert result[0] == "failed" and len(scenario["wire"]) == 1
-    assert result[1]["units"][0]["error"] == "budget"
-    assert result[1]["summary"]["total_tokens"] == 12
+def test_run_of_an_earlier_review_workflow_does_not_start_analysis(scenario):
+    with transaction() as db:
+        run = db.get(ReviewRun, "mortis-run")
+        run.config = {**run.config, "planner_version": "mortis-pr-plan/v2"}
+    with pytest.raises(ValueError, match="earlier review workflow"):
+        review(scenario)
+    assert not scenario["wire"]
+    with transaction() as db:
+        assert db.scalar(select(AnalysisPlan)) is None
 
 
-@pytest.mark.parametrize("partial", [False, True])
-def test_recovery_replays_validated_units_when_optional_graph_disappears(scenario, optional_graph, monkeypatch, partial):
-    graph, options = optional_graph
-    original = scenario["handler"]
+def test_service_cancels_a_run_of_an_earlier_review_workflow_with_a_message(scenario):
+    from code_mortis.reviews import service
 
-    def handler(request):
-        valid = original(request)
-        return (httpx.Response(200, json=wire_result("openai", stop="length"))
-                if len(scenario["wire"]) == 1 or partial and len(scenario["wire"]) == 3 else valid)
-
-    monkeypatch.setattr(llm, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False))
-    first = review(scenario, graph_options=options)
-    assert first[0] == ("partial" if partial else "completed") and len(scenario["wire"]) == 3
-    graph["available"] = False
-    replay = review(scenario, graph_options=options)
-    assert replay[0] == first[0] and replay[2] == first[2]
-    assert replay[1]["summary"]["total_tokens"] == first[1]["summary"]["total_tokens"] == 36
-    assert replay[1]["manifest"]["coverage"] == first[1]["manifest"]["coverage"]
-    assert len(scenario["wire"]) == 3
+    with transaction() as db:
+        run = db.get(ReviewRun, "mortis-run")
+        run.config = {**run.config, "planner_version": "mortis-pr-plan/v2"}
+    service.perform_review("mortis-run", "mortis-job:1")
+    assert not scenario["wire"]
+    with transaction() as db:
+        run = db.get(ReviewRun, "mortis-run")
+        assert run.status == "cancelled" and run.error == planning.EARLIER_FLOW_MESSAGE
+        assert db.scalar(select(AnalysisPlan)) is None
 
 
-def test_invalid_recovery_result_never_counts_coverage_or_starts_unbounded_repairs(scenario, monkeypatch):
-    original = scenario["handler"]
+def test_validated_candidates_are_listed_while_the_analysis_runs(scenario):
+    with transaction() as db:
+        run = db.get(ReviewRun, "mortis-run")
+        run.config = {**run.config, "assessment_policy": assessment.POLICY_VERSION}
+    seen = []
 
-    def handler(request):
-        valid = original(request)
-        if len(scenario["wire"]) == 1:
-            return httpx.Response(200, json=wire_result("openai", stop="length"))
-        if len(scenario["wire"]) == 2:
-            payload = next(json.loads(message["content"]) for message in json.loads(request.content)["messages"]
-                           if message["role"] == "user")
-            return httpx.Response(200, json=wire_result("openai", content=json.dumps({
-                "task_key": payload["task_key"], "completed_units": [], "findings": []})))
-        return valid
+    def progress(value):
+        with transaction() as db:
+            run = db.get(ReviewRun, "mortis-run")
+            run.progress = {**run.progress, **value}
+            seen.append([item.snapshot["path"] for item in candidate_list.found(db, run)])
 
-    monkeypatch.setattr(llm, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False))
-    first = review(scenario)
-    assert first[0] == "partial" and len(first[1]["manifest"]["coverage"]["completed"]) == 1
-    assert len(scenario["wire"]) == 3 and first[1]["summary"]["total_tokens"] == 36
-    assert review(scenario) == first and len(scenario["wire"]) == 3
+    status, _report, comments = review(scenario, progress=progress)
+    assert status == "completed" and len(comments) == 1
+    # The candidate of app.py is listed as soon as its unit is validated, before the analysis is saved.
+    assert seen[0] == [] and seen[-1] == ["app.py"]
+    with transaction() as db:
+        found = candidate_list.found(db, db.get(ReviewRun, "mortis-run"))
+        assert [item.snapshot for item in found] == comments and found[0].status == "found"
 
 
 def test_graph_context_reaches_the_actual_shared_provider_payload(scenario, optional_graph):
     graph, options = optional_graph
     result = review(scenario, graph_options=options)
     assert result[0] == "completed"
-    assert len(scenario["wire"]) == 1
-    payload = next(json.loads(message["content"]) for message in scenario["wire"][0]["messages"]
-                   if message["role"] == "user" and "assigned_units" in message["content"])
+    assert len(scenario["wire"]) == 2
+    payload = next(assigned(body) for body in scenario["wire"] if assigned(body)["assigned_units"][0]["path"] == "app.py")
     assert payload["head_sha"] == scenario["head"]
     records = payload["code_graph"]
     assert records and all(record["commit_sha"] == scenario["head"] for record in records.values())
     supporting = [source for record in records.values() for source in record["sources"]]
     assert supporting and all(source["path"] == "support.py" for source in supporting)
     assert all(source["text"] == graph["text"] for source in supporting)
-    assert {unit["path"] for unit in payload["assigned_units"]} == {"app.py", "guide.md"}
+    assert {unit["path"] for unit in payload["assigned_units"]} == {"app.py"}
     assert all(unit["source"] and unit["diff"] for unit in payload["assigned_units"])
 
 
-def test_second_pass_persists_its_own_task_shares_the_budget_and_replays(scenario):
+def test_second_pass_runs_as_durable_requests_shares_the_budget_and_replays(scenario):
     settings(scenario, second_pass="candidates", incremental_reviews=True)
-    with transaction() as db:
-        run = db.get(ReviewRun, "mortis-run")
-        run.config = {**run.config, "planner_version": planning.VERSION}
     first = review(scenario)
     status, report, comments = first
     # app.py and guide.md are separate batches; only app.py nominated a candidate.
     assert status == "completed" and len(scenario["wire"]) == 3
-    second_requests = [body for body in scenario["wire"]
-                       if any('"discovery_pass": 2' in (message["content"] or "") for message in body["messages"])]
+    second_requests = [body for body in scenario["wire"] if assigned(body).get("discovery_pass") == 2]
     assert len(second_requests) == 1
     assert report["second_pass"]["selection"] == "candidates"
     assert [unit["path"] for unit in report["second_pass"]["units"]] == ["app.py"]
     # The fixture provider repeats the first allegation, which the merge drops.
     assert report["second_pass"]["added_candidates"] == 0 and len(comments) == 1
     assert report["summary"]["total_tokens"] == 36 and "comparison" not in report
+    # The first-pass coverage stays in the progress of the second pass.
+    last = scenario["progress"][-1]
+    assert last["discovery_pass"] == 2 and last["second_pass_units"] == {"selected": 1, "completed": 1}
+    assert last["completed"] == 2 and last["failed"] == 0
     with transaction() as db:
         plan = db.scalar(select(AnalysisPlan))
         assert plan.snapshot["settings"]["second_pass"] == "candidates"
         assert not plan.snapshot["settings"].get("comparison")
-        second = [task for task in db.scalars(select(AnalysisTask)) if task.key.endswith(analysis.SECOND_PASS_SUFFIX)]
-        assert len(second) == 1 and second[0].status == "completed" and second[0].dependencies == []
+        assert len(requests_of(db)) == 3 and all(task.status == "completed" for task in requests_of(db))
         assert db.get(AnalysisBudget, (plan.id, "analysis")).charged_tokens == 36
     assert review(scenario) == first and len(scenario["wire"]) == 3
 
 
-def test_second_pass_output_limit_recovery_never_replaces_first_pass_coverage(scenario, monkeypatch):
+def test_failed_second_pass_never_replaces_first_pass_coverage(scenario, monkeypatch):
     settings(scenario, second_pass="all")
-    original = scenario["handler"]
-
-    def handler(request):
-        valid = original(request)
-        # The first pass completes; the second pass and both of its split units reach the output limit.
-        if len(scenario["wire"]) >= 2:
-            return httpx.Response(200, json=wire_result("openai", stop="length"))
-        return valid
-
-    monkeypatch.setattr(llm, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False))
+    route(scenario, monkeypatch, lambda path, number, body, valid:
+          httpx.Response(200, json=wire_result("openai", stop="length")) if assigned(body).get("discovery_pass") == 2 else None)
     first = review(scenario)
     status, report, comments = first
-    assert len(scenario["wire"]) == 4 and status == "partial"
+    # Each second-pass request and its one narrowed request reach the output limit.
+    assert len(scenario["wire"]) == 6 and status == "partial"
     assert len(report["manifest"]["coverage"]["completed"]) == 2 and not report["manifest"]["coverage"]["failed"]
     assert len(comments) == 1 and comments[0]["path"] == "app.py"
     assert {unit["error"] for unit in report["second_pass"]["units"]} == {"output_limit"}
-    with transaction() as db:
-        children = [task for task in db.scalars(select(AnalysisTask))
-                    if task.key.endswith(":unit:" + task.key.rsplit(":unit:", 1)[-1]) and ":discovery:2:unit:" in task.key]
-        assert len(children) == 2
-    assert review(scenario) == first and len(scenario["wire"]) == 4
+    assert review(scenario) == first and len(scenario["wire"]) == 6
+
+
+def test_unknown_usage_of_one_request_does_not_stop_the_other_files_without_a_budget(scenario, monkeypatch):
+    settings(scenario, token_budget=None, concurrency=1)
+    route(scenario, monkeypatch, lambda path, number, body, valid:
+          httpx.Response(504, json={"error": {"message": "gateway"}}) if path == "app.py" else None)
+    status, report, _ = review(scenario)
+    units = {unit["path"]: unit for unit in report["units"]}
+    assert (status, units["app.py"]["error"], units["guide.md"]["status"]) == ("partial", "provider_http_504", "completed")
+    assert report["summary"]["total_tokens"] is None  # The unknown request stays unknown, never zero.
