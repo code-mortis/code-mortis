@@ -85,14 +85,13 @@ class ReviewSession(DurableSession):
         return {"requests": [], "reserved_tokens": tokens or 0, "total_tokens": tokens, "budget_exceeded": False}
 
     def _charge(self, usage, key=None):
-        if usage is None:
-            # The error carried no usage. It is unknown only if a request of this task was sent and not settled.
-            with transaction() as db:
-                known = analysis.attempts_usage(
-                    db, AnalysisTask.plan_id == self.plan_id,
-                    AnalysisTask.key == "workflow:analysis:" + analysis.fingerprint(key), pending=True)
-            usage = {"tokens": 0 if known is not None else None}
-        super()._charge(usage, key)
+        # The durable tasks hold the usage of the review. Unknown usage blocks a request there only when a token
+        # limit applies (`analysis.budget_state`), so one unknown request does not stop the other files.
+        return None
+
+    def allowance(self, token_budget):
+        tokens = self.usage()["total_tokens"]
+        return None if token_budget is None else max(0, token_budget - (tokens or 0))
 
     async def send(self, stage, key, request, **options):
         try:

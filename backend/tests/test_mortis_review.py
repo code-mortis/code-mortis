@@ -1010,3 +1010,13 @@ def test_failed_second_pass_never_replaces_first_pass_coverage(scenario, monkeyp
     assert len(comments) == 1 and comments[0]["path"] == "app.py"
     assert {unit["error"] for unit in report["second_pass"]["units"]} == {"output_limit"}
     assert review(scenario) == first and len(scenario["wire"]) == 6
+
+
+def test_unknown_usage_of_one_request_does_not_stop_the_other_files_without_a_budget(scenario, monkeypatch):
+    settings(scenario, token_budget=None, concurrency=1)
+    route(scenario, monkeypatch, lambda path, number, body, valid:
+          httpx.Response(504, json={"error": {"message": "gateway"}}) if path == "app.py" else None)
+    status, report, _ = review(scenario)
+    units = {unit["path"]: unit for unit in report["units"]}
+    assert (status, units["app.py"]["error"], units["guide.md"]["status"]) == ("partial", "provider_http_504", "completed")
+    assert report["summary"]["total_tokens"] is None  # The unknown request stays unknown, never zero.
