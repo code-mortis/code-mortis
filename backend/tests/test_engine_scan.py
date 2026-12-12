@@ -430,3 +430,14 @@ def test_saved_secret_with_invalid_redaction_metadata_fails_the_scan_and_names_t
                                              f"redacted. Finding {finding_id}: Saved finding (bun.lock).")
         assert db.get(SecurityFinding, finding_id).state == "open"
     assert not case["wire"]
+
+
+def test_trivy_name_is_looked_up_in_path(monkeypatch, tmp_path):
+    installed = tmp_path / "trivy"
+    installed.write_text("#!/bin/sh\n")
+    installed.chmod(0o755)
+    monkeypatch.setattr(security_engine.process, "child_environment", lambda: {"PATH": str(tmp_path)})
+    sent = {}
+    monkeypatch.setattr(security_engine.scanner, "trivy", lambda item, timeout, stopped, **kwargs: sent.update(kwargs))
+    security_engine.trivy(None, 300, lambda: False)
+    assert sent["binary"] == str(installed)

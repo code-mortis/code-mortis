@@ -2,6 +2,7 @@
 
 import base64
 import re
+import shutil
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -72,7 +73,9 @@ def fetched(full_name, sha, previous_shas, token, stopped):
 def trivy(item, timeout, stopped):
     """Mortis Engine runs the Trivy installation of the App."""
     config, environment = settings(), process.child_environment()
-    return scanner.trivy(item, timeout, stopped, binary=config.trivy_binary, version=config.trivy_version,
+    # The Engine makes a relative name absolute from the current folder, so a bare `trivy` is looked up in PATH first.
+    binary = shutil.which(config.trivy_binary, path=environment.get("PATH")) or config.trivy_binary
+    return scanner.trivy(item, timeout, stopped, binary=binary, version=config.trivy_version,
                          cache_dir=config.trivy_cache_dir,
                          env={key: environment[key] for key in ("LANG", "SSL_CERT_FILE", "SSL_CERT_DIR") if key in environment})
 
