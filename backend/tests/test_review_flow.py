@@ -344,6 +344,38 @@ def new_run(*, assessed=False, overview=False, parallel=False):
         return run.id
 
 
+def test_review_start_locks_the_pull_request_before_the_run(seed, github_stub, monkeypatch):
+    """A new review locks the PR, then its runs. A starting review that took the run first deadlocked with it."""
+    import threading
+    import time
+
+    from sqlalchemy import text
+
+    identity = new_run()
+
+    def stop(*args, **kwargs):
+        raise RuntimeError("stop after the locks")
+
+    monkeypatch.setattr(github, "authorize_repo", stop)
+    monkeypatch.setattr(github, "request", stop)
+    worker = threading.Thread(target=lambda: pytest.raises(RuntimeError, perform_review, identity))
+    with transaction() as db:
+        db.scalar(select(PullRequest).where(PullRequest.id == "pr").with_for_update())  # As create_run does.
+        worker.start()
+        deadline, waiting = time.monotonic() + 5, False
+        while not waiting and time.monotonic() < deadline:
+            with transaction() as probe:
+                waiting = bool(probe.scalar(text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%pull_requests%'")))
+            time.sleep(0.05)
+        assert waiting, "The starting review must wait for the PR lock"
+        with transaction() as probe:
+            probe.execute(text("SET LOCAL lock_timeout = '1s'"))
+            probe.scalar(select(ReviewRun.id).where(ReviewRun.id == identity).with_for_update())
+    worker.join(10)
+    assert not worker.is_alive()
+
+
 @pytest.mark.parametrize("claim", [None, "", "bare-uid", "job:0", "job:-1", "job:invalid"])
 def test_review_rejects_missing_or_malformed_claim_before_mutation(seed, github_stub, monkeypatch, claim):
     identity = new_run()

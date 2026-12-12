@@ -430,11 +430,19 @@ def review_stopped(run_id: str, claim: str | None = None, *, stage=None) -> bool
         return False
 
 
+def lock_run(db, run_id):
+    """Lock the run's PR, then the run, like run creation. The reverse order deadlocks with a new review."""
+    pr_id = db.scalar(select(ReviewRun.pr_id).where(ReviewRun.id == run_id))
+    if pr_id:
+        db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update())
+    return db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
+
+
 def perform_review(run_id: str, claim: str):
     if not isinstance(claim, str) or not re.fullmatch(r"[^:]+:[1-9][0-9]*", claim):
         raise ValueError("Mortis analysis requires a durable job attempt")
     with transaction() as db:
-        run = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
+        run = lock_run(db, run_id)
         if not run or run.status not in ACTIVE or run.cancel_requested:
             return
         from code_mortis.api_tokens import provenance as pat_provenance
@@ -587,7 +595,7 @@ def perform_review(run_id: str, claim: str):
             save_analysis(run_id, claim, *result)
             if parallel_stages:
                 with transaction() as db:
-                    current = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
+                    current = lock_run(db, run_id)
                     if current.progress.get("execution") != claim or current.cancel_requested:
                         return
                     pipeline.update(current, pipeline.analysis_stage(current), result[0], tokens=report_tokens(result[1]))
@@ -616,7 +624,7 @@ def perform_review(run_id: str, claim: str):
             if not parallel_stages:
                 return
             with transaction() as db:
-                current = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
+                current = lock_run(db, run_id)
                 if current.progress.get("execution") == claim and not current.cancel_requested:
                     current.progress = {**current.progress, "file_limit_checked": True, "file_limit_exceeded": limited is not None}
                     pipeline.enqueue_stages(db, current)
@@ -635,7 +643,7 @@ def perform_review(run_id: str, claim: str):
         )
     except ReviewStopped:
         with transaction() as db:
-            run = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
+            run = lock_run(db, run_id)
             if run.progress.get("execution") != claim:
                 return
             if run.status != "superseded":
@@ -644,7 +652,7 @@ def perform_review(run_id: str, claim: str):
         return
     save_analysis(run_id, claim, status, report, comments)
     with transaction() as db:
-        run = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
+        run = lock_run(db, run_id)
         if run.progress.get("execution") != claim or run.cancel_requested or run.status in {"cancelled", "superseded"}:
             return
         if parallel_stages:
@@ -705,7 +713,7 @@ def complete_saved_review(db, run, interruption=None, *, finalizing=False):
 
 def save_analysis(run_id, claim, status, report, comments):
     with transaction() as db:
-        run = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
+        run = lock_run(db, run_id)
         if run.progress.get("execution") != claim or run.cancel_requested or run.progress.get("analysis_saved"):
             return
         run.report = report
