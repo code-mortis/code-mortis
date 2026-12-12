@@ -1,8 +1,10 @@
 """Execution signals shared by workflows and source readers."""
 
+from mortis_engine.review.errors import Cancelled
 
-class ReviewStopped(Exception):
-    pass
+
+class ReviewStopped(Cancelled):
+    """The App stopped the work. Mortis Engine workflows let it reach the caller unchanged."""
 
 
 def engine_stopped(stopped):

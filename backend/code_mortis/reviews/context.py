@@ -1,29 +1,10 @@
 """Model-only context contracts; stored review results keep their existing shape."""
 
-import copy
 from types import SimpleNamespace
 
-from mortis_engine.review.context import evidence_feedback as evidence_feedback
 from mortis_engine.review.context import source_id as source_id
 
 from code_mortis.core.errors import ReviewStopped
-
-TASK_CONTRACT = "review-task/v2"
-# Saved verification and assessment tasks hash these exact words; the Engine text differs ("Mortis constructs").
-# shortcut: App-owned copy, replace with the Engine constant only together with a task contract version bump.
-SELECTION_INSTRUCTIONS = (
-    " Select evidence using only source_id, start_line and end_line from citation_sources. "
-    "Code Mortis constructs quotes, paths and revisions. Select finding_id only from supplied "
-    "history references; never copy an ID from prior_candidates."
-)
-
-
-def correctable(feedback):
-    if not isinstance(feedback, dict) or not feedback:
-        return False
-    if "kind" in feedback:
-        return feedback["kind"] in {"schema", "citation_selection", "history_selection", "delivery", "evidence"}
-    return "field" in feedback or "errors" in feedback
 
 
 def sanitize(value, credentials, stopped=lambda: False, *, usage=None):
@@ -44,62 +25,6 @@ def sanitize(value, credentials, stopped=lambda: False, *, usage=None):
         if usage is not None:
             exc.usage = usage
         raise
-
-
-def selection_context(context, schema):
-    from code_mortis.schemas.security import SecurityEvidenceSelection
-    from code_mortis.security_scans.engine import model_schema
-
-    supplied, schema = copy.deepcopy(context), copy.deepcopy(schema)
-    if supplied.get("code_graph", {}).get("reason") != "used":
-        supplied.pop("code_graph", None)
-    supplied["task_contract"] = TASK_CONTRACT
-    supplied["citation_sources"] = {
-        source_id(revision, path): {"revision": revision, "path": path, "line_count": len(source.splitlines())}
-        for revision, sources in sorted(context["sources"].items()) for path, source in sorted(sources.items())
-    }
-    definition = model_schema(SecurityEvidenceSelection)
-    definition["properties"]["source_id"]["enum"] = list(supplied["citation_sources"]) or ["unavailable"]
-    schema.setdefault("$defs", {})["SelectedEvidence"] = definition
-    schema["properties"]["evidence"]["items"] = {"$ref": "#/$defs/SelectedEvidence"}
-    history_ids = {f"history_{index + 1}": item["id"] for index, item in enumerate(context.get("history", []))}
-    if "history" in supplied:
-        supplied["history"] = [{**item, "id": ref} for ref, item in zip(history_ids, supplied["history"], strict=True)]
-        schema["properties"]["finding_id"] = {"anyOf": [
-            {"type": "string", "enum": list(history_ids)}, {"type": "null"}
-        ]} if history_ids else {"type": "null"}
-    return supplied, schema, history_ids
-
-
-def selected_result(raw, supplied, history_ids):
-    from code_mortis.reviews import verification
-    from code_mortis.schemas.security import SecurityEvidenceSelection
-    from code_mortis.security_scans import engine as security_engine
-
-    try:
-        if not isinstance(raw, dict) or not isinstance(raw.get("evidence"), list):
-            raise ValueError("Evidence selections must be a list.")
-        result = dict(raw)
-        evidence = [SecurityEvidenceSelection.model_validate(item, strict=True).model_dump()
-                    for item in result["evidence"]]
-    except (ValueError, TypeError) as exc:
-        raise verification.ResultValidationError("Invalid source selection.",
-            {"kind": "citation_selection", "reason": "Use only source_id, start_line and end_line."}) from exc
-    result["evidence"] = security_engine.selected_citations(evidence, supplied)
-    if result.get("finding_id") is not None:
-        if result["finding_id"] not in history_ids:
-            raise verification.ResultValidationError("Select an established history reference.",
-                {"kind": "history_selection", "allowed_values": [*history_ids, None]})
-        result["finding_id"] = history_ids[result["finding_id"]]
-    return result
-
-
-def unavailable_evidence_feedback(paths, field):
-    return {"field": field, "required_paths": sorted(paths),
-            "reason": "These paths are excluded or unsupported by the configured review scope; their contents "
-                      "cannot be supplied. Do not request them again. Use the permitted sources or request other "
-                      "necessary permitted paths. If this evidence is indispensable, return uncertain, explain "
-                      "what is unavailable, and leave the requested-source list empty."}
 
 
 def execution_credentials(db, repository_id, credentials, token):

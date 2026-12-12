@@ -4,6 +4,7 @@ import asyncio
 import json
 
 import pytest
+from mortis_engine.review import assessment_policy
 from mortis_engine.review.policy import REVIEW_SCOPE_POLICY
 
 from code_mortis.core import analysis
@@ -1171,8 +1172,8 @@ def test_review_scope_marker_adds_low_severity_issues_to_discovery_and_assessmen
     assert "Also report low-severity issues" not in prepared()[0].request.instructions
     assert "Also report low-severity issues" in prepared(options=scoped)[0].request.instructions
     contract = assessment.ASSESSMENT_CONTRACT
-    assert "maintainability issues are in scope" not in assessment.assessment_instructions(OPTIONS, contract)
-    assert "maintainability issues are in scope" in assessment.assessment_instructions(scoped, contract)
+    assert "maintainability issues are in scope" not in assessment_policy.instructions(OPTIONS, {}, version=contract)
+    assert "maintainability issues are in scope" in assessment_policy.instructions(scoped, {}, version=contract)
 
 
 def test_legacy_source_tool_policy_replays_unchanged_request_hashes(monkeypatch):

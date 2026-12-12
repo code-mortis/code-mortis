@@ -13,14 +13,17 @@ from types import SimpleNamespace
 import pytest
 from alembic import command
 from alembic.config import Config
+from mortis_engine.review import assessment as engine_assessment
 from mortis_engine.review import assessment_policy
+from mortis_engine.review import verification as engine_verification
+from mortis_engine.review.evidence import SELECTION_INSTRUCTIONS
 from mortis_engine.review.policy import REVIEW_SCOPE_POLICY
+from runtime_helpers import route_engine_requests
 from sqlalchemy import func, select
 from test_review_flow import COMMENT, new_run, perform_review, remote
 
 from code_mortis import jobs
 from code_mortis.api.routers import members as members_routes
-from code_mortis.core import source as git_source
 from code_mortis.core.db import now, transaction
 from code_mortis.core.errors import ReviewStopped
 from code_mortis.core.security import seal
@@ -43,6 +46,12 @@ from code_mortis.reviews import service as reviews
 from code_mortis.schemas.common import RepoSettings
 
 SOURCE = "\n" * 6 + "while True:\n    retry()\n    logger.error(api_key)"
+
+
+def instructions(options, version=assessment.ASSESSMENT_CONTRACT):
+    """The text of an assessment request: the Engine instructions, then the App reporting-scope sentence."""
+    return (assessment_policy.instructions(options, {}, version=version) + SELECTION_INSTRUCTIONS
+            + (assessment.SCOPE_INSTRUCTIONS if "review_sensitivity" in options else ""))
 
 
 def verdict(context, **changes):
@@ -82,7 +91,7 @@ def pipeline(seed, github_stub, monkeypatch):
             raise github.GitHubError(503, "Response lost")
         return item
 
-    def context(repo, env, fetch_env, run, snapshot, previous, stopped):
+    def context(repo, env, run, snapshot, previous, stopped):
         anchor = snapshot.get("existing_code", "").strip()
         def related(item):
             return (item["snapshot"]["path"] == snapshot["path"]
@@ -107,12 +116,8 @@ def pipeline(seed, github_stub, monkeypatch):
         state["allowances"].append(args[3])
         state["instructions"].append(kwargs["instructions"])
         state["rounds"].append(kwargs.get("round"))
-        raw = response(args[2])
-        try:
-            result = kwargs["validator"](raw, args[2])
-        except verification.ResultValidationError as exc:
-            raise verification.VerificationOutputError(str(exc), {"tokens": 25}, feedback=exc.feedback) from exc
-        return result, {"tokens": 25}
+        # The Engine validates the result and asks once more for a result that it rejects.
+        return response(args[2]), {"tokens": 25}
 
 
     def engine(*args, **kwargs):
@@ -129,8 +134,9 @@ def pipeline(seed, github_stub, monkeypatch):
     monkeypatch.setattr(github, "request", request)
     monkeypatch.setattr(github, "pages", lambda *a, **kwargs: copy.deepcopy(state["reviews"]))
     monkeypatch.setattr(mortis, "review", engine)
-    monkeypatch.setattr(assessment, "build_context", context)
-    monkeypatch.setattr(verification, "mortis_verify", assess)
+    monkeypatch.setattr(engine_assessment, "build_context", context)
+    route_engine_requests(monkeypatch, assess)
+    state["assess"] = assess
     return state
 
 
@@ -174,13 +180,10 @@ def test_assessment_uses_saved_sensitivity_on_retry(pipeline, client, kind, sens
     assert len(pipeline["instructions"]) == 2 + refuted
     assert pipeline["instructions"][0] == pipeline["instructions"][1]
     if refuted:
-        assert pipeline["instructions"][2] == pipeline["instructions"][0] + assessment_policy.refutation(
-            saved["settings"], {"verdict": "confirmed"})
-    if sensitivity is None:
-        assert pipeline["instructions"][0] == assessment.INSTRUCTIONS
-    else:
-        assert pipeline["instructions"][0] == assessment.assessment_instructions(
-            saved["settings"], assessment.ASSESSMENT_CONTRACT)
+        refute_text = assessment_policy.refutation(saved["settings"], {"verdict": "confirmed"})
+        assert pipeline["instructions"][2].replace(refute_text, "") == pipeline["instructions"][0]
+    assert pipeline["instructions"][0] == instructions(saved["settings"])
+    if sensitivity is not None:
         assert "return rejected and explain" in pipeline["instructions"][0]
     with transaction() as db:
         assert db.get(ReviewRun, identity).config == saved
@@ -200,9 +203,9 @@ def test_low_noise_confirmation_must_survive_refutation(pipeline, contract, refu
             run.config = {key: value for key, value in run.config.items() if key != "assessment_contract"}
     refute_text = assessment_policy.refutation({"review_sensitivity": "low_noise"}, {"verdict": "confirmed"})
     pipeline["respond"] = lambda context: verdict(
-        context, verdict=refutation if pipeline["instructions"][-1].endswith(refute_text) else "confirmed")
+        context, verdict=refutation if refute_text in pipeline["instructions"][-1] else "confirmed")
     perform_review(identity)
-    legacy = assessment.assessment_instructions({"review_sensitivity": "low_noise"}, assessment_policy.LEGACY_ASSESSMENT_POLICY)
+    legacy = instructions({"review_sensitivity": "low_noise"}, assessment_policy.LEGACY_ASSESSMENT_POLICY)
     with transaction() as db:
         candidate = db.scalar(select(ReviewCandidate).where(ReviewCandidate.run_id == identity))
         if contract is None:
@@ -211,7 +214,7 @@ def test_low_noise_confirmation_must_survive_refutation(pipeline, contract, refu
         else:
             assert pipeline["rounds"] == [0, "0:refute"]
             assert pipeline["instructions"][0] != legacy
-            assert pipeline["instructions"][1] == pipeline["instructions"][0] + refute_text
+            assert pipeline["instructions"][1].replace(refute_text, "") == pipeline["instructions"][0]
             assert candidate.result["verdict"] == refutation and candidate.usage["tokens"] == 50
 
 
@@ -1023,12 +1026,12 @@ def test_prior_candidates_are_not_finding_identities(pipeline):
     context = pipeline["context"]
     prior_id = context["prior_candidates"][0]["id"]
     assert context["history"] == []
-    schema = assessment.output_schema(context)
+    schema = engine_assessment.output_schema(context)
     assert schema["properties"]["finding_id"]["anyOf"] == [{"type": "null"}]
     assert schema["properties"]["relationship"]["enum"] == ["new", "uncertain"]
     for finding_id in (prior_id, "invented"):
         with pytest.raises(verification.ResultValidationError, match="unavailable finding"):
-            assessment.validate_result(verdict(context, verdict="rejected", relationship="duplicate",
+            engine_assessment.validate_result(verdict(context, verdict="rejected", relationship="duplicate",
                                                 finding_id=finding_id), context)
     with transaction() as db:
         assert db.scalar(select(func.count()).select_from(Finding)) == 0
@@ -1040,10 +1043,10 @@ def test_prior_candidates_are_not_finding_identities(pipeline):
 def test_response_schema_allows_only_established_history_ids():
     context = {"finding": COMMENT, "head_sha": "a" * 40, "history": [{"id": "finding"}],
                "prior_candidates": [{"id": "candidate"}], "sources": {"current": {COMMENT["path"]: SOURCE}}}
-    schema = assessment.output_schema(context)
+    schema = engine_assessment.output_schema(context)
     assert schema["properties"]["finding_id"]["anyOf"] == [{"type": "string", "enum": ["finding"]}, {"type": "null"}]
     assert "duplicate" in schema["properties"]["relationship"]["enum"]
-    assert assessment.validate_result(verdict(context), context)["finding_id"] == "finding"
+    assert engine_assessment.validate_result(verdict(context), context)["finding_id"] == "finding"
 
 
 @pytest.mark.parametrize("change", [
@@ -1059,10 +1062,10 @@ def test_assessment_citations_remain_verbatim_and_bound_to_source(change):
                 "quote": 'while True:\n    retry("pending")', **change}
     raw = verdict(context, evidence=[citation])
     if not change:
-        assert assessment.validate_result(raw, context)["evidence"] == [citation]
+        assert engine_assessment.validate_result(raw, context)["evidence"] == [citation]
     else:
         with pytest.raises(verification.ResultValidationError) as caught:
-            assessment.validate_result(raw, context)
+            engine_assessment.validate_result(raw, context)
         assert caught.value.feedback["field"] == "evidence[0]"
         assert caught.value.feedback["path"] == citation["path"]
 
@@ -1073,7 +1076,7 @@ def test_invalid_later_citation_is_identified_before_response_truncation():
     raw = verdict(context, explanation="x" * 10000)
     raw["evidence"].append({**raw["evidence"][0], "start_line": 9, "end_line": 9, "quote": "invented"})
     with pytest.raises(verification.ResultValidationError) as caught:
-        assessment.validate_result(raw, context)
+        engine_assessment.validate_result(raw, context)
     assert caught.value.feedback == {"field": "evidence[1]", "revision": "current", "path": COMMENT["path"],
                                      "start_line": 9, "end_line": 9,
                                      "reason": "quote is not verbatim text within the cited source lines"}
@@ -1110,10 +1113,8 @@ def test_one_correction_uses_same_evidence_and_accounts_for_both_attempts(pipeli
     assert len(contexts) == 2
     assert contexts[0]["sources"] == contexts[1]["sources"]
     assert contexts[0]["diff"] == contexts[1]["diff"]
-    assert "validation_feedback" not in contexts[0]
-    assert contexts[1]["validation_feedback"]["field"] == {
-        "identity": "finding_id", "citation": "evidence[1]", "citation_format": "evidence[0].start_line",
-    }[failure]
+    # The Engine repeats the request once and names the rejected field in it; the evidence does not change.
+    assert contexts[0] == contexts[1] and "validation_feedback" not in contexts[0]
     with transaction() as db:
         row = db.scalar(select(ReviewCandidate).where(ReviewCandidate.run_id == identity))
         assert row.status == ("failed" if repeat else "completed")
@@ -1130,19 +1131,19 @@ def test_one_correction_uses_same_evidence_and_accounts_for_both_attempts(pipeli
 
 @pytest.mark.parametrize("kind", ["api"])
 @pytest.mark.parametrize("sequence", ["expand_correct", "correct_expand_fail", "expand_expand_fail"])
-def test_correction_and_expansion_share_three_pass_limit(pipeline, monkeypatch, kind, sequence):
+def test_each_of_three_passes_gets_one_correction(pipeline, monkeypatch, kind, sequence):
     if kind != "api":
         with transaction() as db:
             connection = db.get(Connection, "connection")
             connection.kind, connection.owner_id, connection.auth_status = kind, 7, "connected"
     def expand(repo, env, run, context, paths, stopped):
         context["sources"]["current"][paths[0]] = "dependency = 1\n"
-    monkeypatch.setattr(assessment, "expand_context", expand)
+    monkeypatch.setattr(engine_assessment, "expand_context", expand)
     def respond(context):
         index = pipeline["calls"] - 1
         action = {"expand_correct": ["expand", "invalid", "valid"],
-                  "correct_expand_fail": ["invalid", "expand", "invalid"],
-                  "expand_expand_fail": ["expand", "expand", "invalid"]}[sequence][index]
+                  "correct_expand_fail": ["invalid", "expand", "invalid", "invalid"],
+                  "expand_expand_fail": ["expand", "expand", "invalid", "invalid"]}[sequence][index]
         raw = verdict(context, verdict="rejected" if action == "valid" else "uncertain", required_paths=[])
         if action == "expand":
             raw["required_paths"] = [f"helper{index}.py"]
@@ -1151,11 +1152,12 @@ def test_correction_and_expansion_share_three_pass_limit(pipeline, monkeypatch, 
         return raw
     pipeline["respond"] = respond
     identity = run_and_publish()
-    assert pipeline["calls"] == 3
+    # The Engine asks once more for a result that it rejects; a second rejected result ends the assessment.
+    assert pipeline["calls"] == (3 if sequence == "expand_correct" else 4)
     with transaction() as db:
         row = db.scalar(select(ReviewCandidate).where(ReviewCandidate.run_id == identity))
         assert row.status == ("completed" if sequence == "expand_correct" else "failed")
-        assert row.usage == {"tokens": 75}
+        assert row.usage == {"tokens": 25 * pipeline["calls"]}
         assert row.finding_id is None
     assert pipeline["reviews"] == []
 
@@ -1204,7 +1206,7 @@ def test_unknown_api_usage_cannot_trigger_correction(pipeline, monkeypatch, budg
         calls.append(args[3])
         raise verification.VerificationOutputError("Unknown usage", {"tokens": None},
                                                    feedback={"field": "finding_id", "reason": "invalid"})
-    monkeypatch.setattr(verification, "mortis_verify", api)
+    route_engine_requests(monkeypatch, api)
     identity = run_and_publish()
     assert len(calls) == 1
     with transaction() as db:
@@ -1245,7 +1247,7 @@ def test_interrupted_assessment_never_gets_a_fresh_allowance(pipeline, monkeypat
     del pipeline["failure"]
     def unknown_attempt(*args, **kwargs):
         raise verification.VerificationOutputError("The durable attempt has unknown usage; further inference is blocked.", {"tokens": None})
-    monkeypatch.setattr(verification, "mortis_verify", unknown_attempt)
+    route_engine_requests(monkeypatch, unknown_attempt)
     perform_review(identity)
     reviews.publish_run(identity)
     with transaction() as db:
@@ -1337,18 +1339,18 @@ def test_context_tracks_renames_and_preserves_literal_case(tmp_path, monkeypatch
     git("add", ".")
     git("commit", "--quiet", "-m", "rename")
     head = git("rev-parse", "HEAD")
-    monkeypatch.setattr(verification, "filter_context", lambda repo, env, sources, options, stopped, **kwargs: set(sources))
+    monkeypatch.setattr(engine_verification, "filter_context", lambda repo, env, sources, options, stopped, **kwargs: set(sources))
     run = SimpleNamespace(base_sha=original_sha, head_sha=head, config={"settings": RepoSettings().model_dump()})
     previous = {"findings": [{"id": "original", "sha": original_sha, "fingerprint": "legacy",
                               "snapshot": {**COMMENT, "path": "old.py"}}], "prior_candidates": []}
-    context = assessment.build_context(repo, {}, {}, run, {**COMMENT, "path": "new.py", "source_sha": head}, previous, lambda: False)
+    context = engine_assessment.build_context(repo, {}, run, {**COMMENT, "path": "new.py", "source_sha": head}, previous, lambda: False)
     assert context["history"][0]["id"] == "original"
     assert context["sources"] == {"current": {"new.py": source}}
     assert "CaseSensitive" in context["sources"]["current"]["new.py"]
     assert "unrelated.py" in context["changed_paths"]
     assert "unrelated change" not in verification.evidence_bundle(context)
     assert "caller.py" not in context["diff"]
-    assessment.expand_context(repo, {}, run, context, ["helper.py", "caller.py"], lambda: False)
+    engine_assessment.expand_context(repo, {}, run, context, ["helper.py", "caller.py"], lambda: False)
     assert context["sources"]["current"]["helper.py"] == (repo / "helper.py").read_text()
     assert context["sources"]["current"]["caller.py"] == (repo / "caller.py").read_text()
     assert "caller.py" in context["diff"]
@@ -1358,15 +1360,15 @@ def test_context_tracks_renames_and_preserves_literal_case(tmp_path, monkeypatch
         {"id": "different-literal", "sha": head, "fingerprint": "legacy2",
          "snapshot": {**COMMENT, "path": "another.py", "existing_code": COMMENT["existing_code"].upper()}},
     ]
-    context = assessment.build_context(repo, {}, {}, run, {**COMMENT, "path": "new.py", "source_sha": head}, previous, lambda: False)
+    context = engine_assessment.build_context(repo, {}, run, {**COMMENT, "path": "new.py", "source_sha": head}, previous, lambda: False)
     assert [item["id"] for item in context["history"]] == ["moved-block", "different-literal"]
     # The second finding is connected through the first finding's path, despite its distinct literal.
     assert assessment.related_history(repo, {}, {}, head, {**COMMENT, "path": "new.py"},
         {"findings": previous["findings"][1:], "prior_candidates": []}, lambda: False)[0] == []
     previous["prior_candidates"], previous["findings"] = previous["findings"], []
-    monkeypatch.setattr(verification, "filter_context", lambda repo, env, sources, options, stopped, **kwargs: set(sources) - {"another.py"})
+    monkeypatch.setattr(engine_verification, "filter_context", lambda repo, env, sources, options, stopped, **kwargs: set(sources) - {"another.py"})
     with pytest.raises(ValueError, match="history is excluded"):
-        assessment.build_context(repo, {}, {}, run, {**COMMENT, "path": "new.py", "source_sha": head}, previous, lambda: False)
+        engine_assessment.build_context(repo, {}, run, {**COMMENT, "path": "new.py", "source_sha": head}, previous, lambda: False)
 
 
 @pytest.mark.parametrize("kind", ["api"])
@@ -1379,7 +1381,7 @@ def test_assessment_requests_only_needed_context_and_accounts_for_every_pass(pip
     def expand(repo, env, run, context, paths, stopped):
         assert paths == ["helper.py"]
         context["sources"]["current"]["helper.py"] = "def retry(): return False\n"
-    monkeypatch.setattr(assessment, "expand_context", expand)
+    monkeypatch.setattr(engine_assessment, "expand_context", expand)
     def respond(context):
         calls.append(copy.deepcopy(context))
         if len(calls) == 1:
@@ -1388,8 +1390,8 @@ def test_assessment_requests_only_needed_context_and_accounts_for_every_pass(pip
         return verdict(context, required_paths=[])
     def api(*args, **kwargs):
         allowances.append(args[3])
-        return kwargs["validator"](respond(args[2]), args[2]), {"tokens": 25}
-    monkeypatch.setattr(verification, "mortis_verify", api)
+        return respond(args[2]), {"tokens": 25}
+    route_engine_requests(monkeypatch, api)
     run_and_publish()
     with transaction() as db:
         candidate = db.scalar(select(ReviewCandidate))
@@ -1414,23 +1416,24 @@ def test_missing_requested_source_can_be_corrected_without_losing_usage(pipeline
     missing, available = "frontend/tsconfig.app.json", "frontend/tsconfig.json"
     sources = {available: '{"compilerOptions":{"strict":true}}', "frontend/private.json": "excluded",
                "frontend/linked.json": "symlink", "elsewhere/unrelated.json": "unrelated"}
-    monkeypatch.setattr(verification, "filter_context", lambda _r, _e, paths, *a, **kwargs: set(paths) - {"frontend/private.json"})
-    def git(repo, env, *args, stopped):
+    monkeypatch.setattr(engine_verification, "filter_context", lambda _r, _e, paths, *a, **kwargs: set(paths) - {"frontend/private.json"})
+    blobs = {path: f"{index:040x}" for index, path in enumerate(sources)}
+    def git(repo, env, *args, stopped, **kwargs):
         assert not stopped()
         if args[0] == "ls-tree":
             paths = sources if "-r" in args else [args[-1]] if args[-1] in sources else []
-            return "\0".join(f"{'120000' if path.endswith('linked.json') else '100644'} blob {'a' * 40}\t{path}" for path in paths)
-        if args[0] == "show":
-            return sources[args[1].split(":", 1)[1]]
+            return "".join(f"{'120000' if path.endswith('linked.json') else '100644'} blob {blobs[path]}"
+                           + (f" {len(sources[path])}" if "-l" in args else "") + f"\t{path}\0" for path in paths)
+        if args[0] == "cat-file":
+            return next(sources[path] for path, blob in blobs.items() if blob == args[2])
         assert args[0] == "diff"
         return ""
-    monkeypatch.setattr(git_source, "git", git)
+    monkeypatch.setattr(engine_verification.git_source, "git", git)
     def respond(context):
         if pipeline["calls"] == 1:
             return verdict(context, verdict="uncertain", required_paths=[missing])
         if outcome == "corrected" and pipeline["calls"] == 3:
             assert context["sources"]["current"][available] == sources[available]
-            assert "validation_feedback" not in context
             return verdict(context, verdict="rejected", required_paths=[])
         feedback = context["validation_feedback"]
         assert feedback["field"] == "required_paths" and feedback["path"] == missing
@@ -1464,13 +1467,13 @@ def test_excluded_requested_evidence_is_feedback_not_an_execution_failure(pipeli
     excluded = "collections/code-mortis/api/repositories/pull-requests.yml"
     allowed = "collections/code-mortis/scripts/auth.js"
     reads = []
-    monkeypatch.setattr(verification, "filter_context", lambda _r, _e, paths, *a, **kwargs: set(paths) - {excluded})
+    monkeypatch.setattr(engine_verification, "filter_context", lambda _r, _e, paths, *a, **kwargs: set(paths) - {excluded})
     def read(repo, env, sha, path, stopped):
         assert path != excluded
         reads.append(path)
         return "guard = True\n"
-    monkeypatch.setattr(verification, "read_source", read)
-    monkeypatch.setattr(git_source, "git", lambda *a, **kw: "")
+    monkeypatch.setattr(engine_verification, "read_source", read)
+    monkeypatch.setattr(engine_verification.git_source, "git", lambda *a, **kw: "")
     def respond(context):
         step = pipeline["calls"]
         if step < request_pass:
@@ -1511,7 +1514,7 @@ def test_followup_failure_never_publishes_or_reuses_spent_allowance(pipeline, mo
         if failure == "scope_check":
             raise ValueError("The review engine could not check which evidence files are excluded")
         context["sources"]["current"][paths[0]] = "dependency = 1\n"
-    monkeypatch.setattr(assessment, "expand_context", expand)
+    monkeypatch.setattr(engine_assessment, "expand_context", expand)
     def api(*args, **kwargs):
         calls.append(args[3])
         if len(calls) > 1 and failure == "limit":
@@ -1519,7 +1522,7 @@ def test_followup_failure_never_publishes_or_reuses_spent_allowance(pipeline, mo
         if len(calls) > 1 and failure == "unknown_usage":
             raise ValueError("Provider failed; consumption is unknown")
         return verdict(args[2], verdict="uncertain", required_paths=[f"helper{len(calls)}.py"]), {"tokens": 25}
-    monkeypatch.setattr(verification, "mortis_verify", api)
+    route_engine_requests(monkeypatch, api)
     run_and_publish()
     assert not pipeline["reviews"]
     with transaction() as db:
@@ -1537,20 +1540,20 @@ def test_followup_failure_never_publishes_or_reuses_spent_allowance(pipeline, mo
 def test_evidence_requests_reject_unsafe_paths(path):
     context = {"finding": COMMENT, "history": [], "sources": {"current": {COMMENT["path"]: SOURCE}}}
     with pytest.raises(ValueError):
-        assessment.validate_response(verdict(context, verdict="uncertain", required_paths=[path]), context)
+        engine_assessment.validate_response(verdict(context, verdict="uncertain", required_paths=[path]), context)
 
 
 def test_requested_context_keeps_scope_and_reports_byte_limit(tmp_path, monkeypatch):
     run = SimpleNamespace(base_sha="a" * 40, head_sha="b" * 40, config={"settings": RepoSettings().model_dump()})
     context = {"sources": {"current": {}}, "diff": ""}
-    monkeypatch.setattr(verification, "filter_context", lambda *args, **kwargs: set())
-    monkeypatch.setattr(verification, "read_source", lambda *args, **kwargs: pytest.fail("Excluded source read"))
+    monkeypatch.setattr(engine_verification, "filter_context", lambda *args, **kwargs: set())
+    monkeypatch.setattr(engine_verification, "read_source", lambda *args, **kwargs: pytest.fail("Excluded source read"))
     with pytest.raises(ValueError, match="excluded.*secret.py"):
-        assessment.expand_context(tmp_path, {}, run, context, ["secret.py"], lambda: False)
-    assessment.check_context_size({"sources": {"current": {"main.py": "x" * 5000}}}, {"delegated_context_bytes": 4096})
-    assessment.check_context_size({"sources": {"current": {"main.py": "x" * 5000}}}, {"delegated_context_bytes": None})
+        engine_assessment.expand_context(tmp_path, {}, run, context, ["secret.py"], lambda: False)
+    engine_assessment.check_context_size({"sources": {"current": {"main.py": "x" * 5000}}})
+    engine_assessment.check_context_size({"sources": {"current": {"main.py": "x" * 5000}}})
     with pytest.raises(ValueError, match="limit is 1,500,000 bytes.*not truncated"):
-        assessment.check_context_size({"sources": {"current": {"main.py": "x" * 1500000}}}, {"delegated_context_bytes": None})
+        engine_assessment.check_context_size({"sources": {"current": {"main.py": "x" * 1500000}}})
 
 
 def test_exact_repeat_requires_previously_requested_evidence():
@@ -1559,9 +1562,9 @@ def test_exact_repeat_requires_previously_requested_evidence():
     previous = verdict(context, evidence=[{"revision": "current", "path": "helper.py", "start_line": 1,
                                          "end_line": 1, "quote": "while True: retry()"}])
     context["history"] = [{"id": "existing", "sha": context["head_sha"], "snapshot": COMMENT, "assessment": previous}]
-    assert assessment.exact_repeat(context) is None
+    assert engine_assessment.exact_repeat(context) is None
     context["sources"]["current"]["helper.py"] = "while True: retry()\n"
-    assert assessment.exact_repeat(context)["relationship"] == "duplicate"
+    assert engine_assessment.exact_repeat(context)["relationship"] == "duplicate"
 
 
 @pytest.mark.parametrize("current,previous", [(None, None), ("balanced", "balanced"),
@@ -1571,7 +1574,7 @@ def test_exact_repeat_requires_matching_review_sensitivity(current, previous):
                "sources": {"current": {COMMENT["path"]: SOURCE}}, "review_sensitivity": current}
     context["history"] = [{"id": "existing", "sha": context["head_sha"], "snapshot": COMMENT,
                            "assessment": verdict(context), "review_sensitivity": previous}]
-    assert (assessment.exact_repeat(context) is not None) == (current == previous)
+    assert (engine_assessment.exact_repeat(context) is not None) == (current == previous)
 
 
 def test_revocation_between_evidence_passes_stops_before_another_call(pipeline, monkeypatch):
@@ -1579,7 +1582,7 @@ def test_revocation_between_evidence_passes_stops_before_another_call(pipeline, 
     def expand(*args):
         with transaction() as db:
             db.get(Repository, 22).enabled = False
-    monkeypatch.setattr(assessment, "expand_context", expand)
+    monkeypatch.setattr(engine_assessment, "expand_context", expand)
     run_and_publish()
     assert pipeline["calls"] == 1 and not pipeline["reviews"]
     with transaction() as db:
@@ -1749,16 +1752,14 @@ def test_assessment_concurrency_uses_saved_limits_and_preserves_model(pipeline, 
             with lock:
                 active -= 1
 
-    original = verification.mortis_verify
+    original = pipeline["assess"]
     def api(*args, **kwargs):
         assert args[0]["model"] == "test-model" and args[0]["id"] == "connection"
-        assert kwargs["instructions"] == assessment.assessment_instructions(
-            {"review_sensitivity": args[2]["review_sensitivity"],
-             "_review_scope_policy": REVIEW_SCOPE_POLICY},
-            assessment.ASSESSMENT_CONTRACT)
+        assert kwargs["instructions"] == instructions(
+            {"review_sensitivity": args[2]["review_sensitivity"], "_review_scope_policy": REVIEW_SCOPE_POLICY})
         assert kwargs["stage"] == "assessment" and kwargs["claim"]
         return original(*args, **kwargs)
-    monkeypatch.setattr(verification, "mortis_verify", api)
+    route_engine_requests(monkeypatch, api)
     pipeline["respond"] = respond
     perform_review(identity)
     reviews.publish_run(identity)
@@ -1815,12 +1816,12 @@ def test_parallel_assessments_refill_free_slots_and_wait_for_saved_related_histo
     quoting = {slow[0]["content"]} if link == "in_flight" else {first["content"], related["content"]}
     started = []
     active = peak = 0
-    original_context = assessment.build_context
+    original_context = engine_assessment.build_context
 
-    def context_for(repo, env, fetch_env, run, snapshot, previous, stopped):
-        context = original_context(repo, env, fetch_env, run, snapshot, previous, stopped)
-        context["history"], context["prior_candidates"] = assessment.related_history(
-            repo, env, fetch_env, run.head_sha, snapshot, previous, stopped,
+    def context_for(repo, env, run, snapshot, previous, stopped):
+        context = original_context(repo, env, run, snapshot, previous, stopped)
+        context["history"], context["prior_candidates"] = engine_assessment.related_history(
+            repo, env, run.head_sha, snapshot, previous, stopped,
         )
         return context
 
@@ -1846,8 +1847,10 @@ def test_parallel_assessments_refill_free_slots_and_wait_for_saved_related_histo
                         ReviewCandidate.run_id == identity, ReviewCandidate.position == 0,
                     ))
                     assert predecessor.status == "completed"
-                    assert predecessor.finding_id in {item["id"] for item in context["history"]}
-                    response["finding_id"] = predecessor.finding_id
+                    # The request names each established finding by a reference, not by its ID.
+                    fingerprint = db.get(Finding, predecessor.finding_id).fingerprint
+                    response["finding_id"] = next(item["id"] for item in context["history"]
+                                                  if item["fingerprint"] == fingerprint)
             if content in quoting:
                 response["evidence"][0].update(start_line=9, end_line=9, quote=quote)
             return response
@@ -1855,7 +1858,7 @@ def test_parallel_assessments_refill_free_slots_and_wait_for_saved_related_histo
             with lock:
                 active -= 1
 
-    monkeypatch.setattr(assessment, "build_context", context_for)
+    monkeypatch.setattr(engine_assessment, "build_context", context_for)
     pipeline["respond"] = respond
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(perform_review, identity)
@@ -2000,8 +2003,8 @@ def test_parallel_batch_revalidates_history_and_execution(pipeline, monkeypatch,
                 changed.set()
             else:
                 assert changed.wait(timeout=10)
-        return kwargs["validator"](verdict(context, required_paths=[]), context), {"tokens": 25}
-    monkeypatch.setattr(verification, "mortis_verify", api)
+        return verdict(context, required_paths=[]), {"tokens": 25}
+    route_engine_requests(monkeypatch, api)
     perform_review(identity)
     with transaction() as db:
         rows = list(db.scalars(select(ReviewCandidate).order_by(ReviewCandidate.position)))
@@ -2042,7 +2045,7 @@ def test_parallel_cancellation_stops_active_calls_before_cleanup(pipeline, monke
         finally:
             with lock:
                 active -= 1
-    monkeypatch.setattr(verification, "mortis_verify", api)
+    route_engine_requests(monkeypatch, api)
     perform_review(identity)
     assert len(started) == 2 and active == 0
     with transaction() as db:
@@ -2071,7 +2074,7 @@ def test_parallel_worker_failure_joins_peers_and_never_replays_unknown_usage(pip
                 stopped.set()
                 raise ReviewStopped("Peer stopped")
             stopped.wait(0.01)
-    monkeypatch.setattr(verification, "mortis_verify", api)
+    route_engine_requests(monkeypatch, api)
     with pytest.raises(SystemExit, match="Worker terminated"):
         perform_review(identity)
     assert stopped.is_set(), "The peer was not stopped"
@@ -2080,7 +2083,7 @@ def test_parallel_worker_failure_joins_peers_and_never_replays_unknown_usage(pip
         assert all(row.status == "running" and row.usage == {"tokens": None} for row in rows)
     def unknown_attempt(*args, **kwargs):
         raise verification.VerificationOutputError("The durable attempt has unknown usage; further inference is blocked.", {"tokens": None})
-    monkeypatch.setattr(verification, "mortis_verify", unknown_attempt)
+    route_engine_requests(monkeypatch, unknown_attempt)
     perform_review(identity)
     with transaction() as db:
         rows = list(db.scalars(select(ReviewCandidate)))
@@ -2122,17 +2125,9 @@ def test_parallel_quality_checks_and_every_pass_usage_are_preserved(pipeline, mo
                     raw.update(verdict="uncertain", required_paths=[f"helper{attempt}.py" if failure == "three_passes" else "helper.py"])
             elif failure == "expand":
                 assert context["sources"]["current"]["helper.py"] == "dependency = 1\n"
-            else:
-                assert context["validation_feedback"]["field"].startswith(
-                    "finding_id" if failure == "identity" else "evidence",
-                )
-        try:
-            result = kwargs["validator"](raw, context)
-        except verification.ResultValidationError as exc:
-            raise verification.VerificationOutputError(str(exc), {"tokens": 25}, feedback=exc.feedback) from exc
-        return result, {"tokens": 25}
-    monkeypatch.setattr(assessment, "expand_context", expand)
-    monkeypatch.setattr(verification, "mortis_verify", api)
+        return raw, {"tokens": 25}
+    monkeypatch.setattr(engine_assessment, "expand_context", expand)
+    route_engine_requests(monkeypatch, api)
     identity = run_and_publish()
     with transaction() as db:
         rows = list(db.scalars(select(ReviewCandidate).order_by(ReviewCandidate.position)))
@@ -2157,12 +2152,12 @@ def test_parallel_response_progress_precedes_atomic_batch_acceptance(pipeline, m
         db.get(Repository, 22).settings = {"concurrency": 2, "token_budget": None}
     identity = new_run(assessed=True)
     started, release = Event(), Event()
-    build_context = assessment.build_context
+    build_context = engine_assessment.build_context
 
-    def context_for(repo_path, env, fetch_env, run, comment, previous, stopped):
+    def context_for(repo_path, env, run, comment, previous, stopped):
         if outcome == "failed" and comment["path"] == "file_0.py":
             raise ValueError("Candidate context was unavailable.")
-        return build_context(repo_path, env, fetch_env, run, comment, previous, stopped)
+        return build_context(repo_path, env, run, comment, previous, stopped)
 
     def api(*args, **kwargs):
         context = args[2]
@@ -2171,10 +2166,10 @@ def test_parallel_response_progress_precedes_atomic_batch_acceptance(pipeline, m
             assert release.wait(10)
         elif outcome == "skipped":
             raise ReviewStopped("Candidate could not continue.")
-        return kwargs["validator"](verdict(context, required_paths=[]), context), {"tokens": 25}
+        return verdict(context, required_paths=[]), {"tokens": 25}
 
-    monkeypatch.setattr(assessment, "build_context", context_for)
-    monkeypatch.setattr(verification, "mortis_verify", api)
+    monkeypatch.setattr(engine_assessment, "build_context", context_for)
+    route_engine_requests(monkeypatch, api)
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(perform_review, identity)
         try:
@@ -2223,7 +2218,7 @@ def test_parallel_response_progress_precedes_atomic_batch_acceptance(pipeline, m
 
 @pytest.mark.parametrize("kind", ["api"])
 @pytest.mark.parametrize("repeat", [False, True])
-def test_repeated_supplied_evidence_gets_one_correction_without_resetting_usage(pipeline, kind, repeat):
+def test_repeated_supplied_evidence_is_feedback_until_the_third_pass(pipeline, kind, repeat):
     if kind != "api":
         with transaction() as db:
             connection = db.get(Connection, "connection")
@@ -2237,9 +2232,10 @@ def test_repeated_supplied_evidence_gets_one_correction_without_resetting_usage(
     identity = run_and_publish()
     with transaction() as db:
         row = db.scalar(select(ReviewCandidate).where(ReviewCandidate.run_id == identity))
-        assert row.status == ("failed" if repeat else "completed")
-        assert row.usage == {"tokens": 50}
-    assert pipeline["calls"] == 2
+        # A third request for supplied evidence ends as uncertain; nothing is published for it.
+        assert row.status == "completed" and row.result["verdict"] == ("uncertain" if repeat else "confirmed")
+        assert row.usage == {"tokens": 25 * pipeline["calls"]}
+    assert pipeline["calls"] == (3 if repeat else 2)
     assert len(pipeline["reviews"]) == int(not repeat)
 
 
@@ -2261,13 +2257,13 @@ def test_assessment_validates_against_redacted_request_context(pipeline, monkeyp
         connection.secret = seal(json.dumps({"api_key": credential}))
         if kind != "api":
             connection.kind, connection.owner_id, connection.auth_status = kind, 7, "connected"
-    build = assessment.build_context
+    build = engine_assessment.build_context
     def context(*args):
         supplied = build(*args)
         path = supplied["finding"]["path"]
         supplied["sources"]["current"][path] = SOURCE.replace("while True:", f"while True: # {credential}")
         return supplied
-    monkeypatch.setattr(assessment, "build_context", context)
+    monkeypatch.setattr(engine_assessment, "build_context", context)
     calls = []
     def respond(supplied):
         quote = supplied["sources"]["current"][supplied["finding"]["path"]].splitlines()[6]

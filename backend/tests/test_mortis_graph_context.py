@@ -230,20 +230,9 @@ def test_unsupported_format_has_no_graph_source_requirement(neutral):
     assert metadata["reason"] == "no_related_source" and supporting is None
 
 
-def test_shared_discovery_keeps_source_on_the_existing_evidence_request_path(neutral):
-    from code_mortis.reviews import assessment, context
-
-    evidence = {
-        "finding": {"path": "a.py"}, "current_path": "a.py", "head_sha": neutral["head"],
-        "original_sha": neutral["first"], "sources": {"current": {"a.py": "from .one import value\n"}},
-        "history": [], "prior_candidates": [], "diff": "",
-    }
-    enriched = graph_context.discovery(
-        evidence, neutral["options"], neutral["source"], {}, neutral["settings"], {}, lambda: False,
-        {"kind": "api", "options": {}}, assessment.INSTRUCTIONS, assessment.output_schema(evidence),
-        base_sha=neutral["first"],
-    )
-    assert enriched["code_graph"]["reason"] == "used"
-    assert enriched["sources"] == evidence["sources"]
-    supplied, _, _ = context.selection_context(enriched, assessment.output_schema(enriched))
-    assert {item["path"] for item in supplied["citation_sources"].values()} == {"a.py"}
+def test_shared_discovery_offers_paths_through_the_engine_graph_option(neutral):
+    hints = graph_context.hints(neutral["options"], neutral["head"], neutral["source"], {}, neutral["settings"], {},
+                                lambda: False, base_sha=neutral["first"])
+    graph = hints.get("a.py", {})
+    assert hints.selection["reason"] == "used" and graph["commit_sha"] == neutral["head"]
+    assert [item["path"] for item in graph["sources"]] == [file["path"] for file in hints.selection["files"]]

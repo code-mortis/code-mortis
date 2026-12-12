@@ -12,7 +12,5 @@
   "reviews/engine.py:_completed_outcomes",
   "reviews/engine.py:check_access",
   "reviews/planning.py:_binary_paths",
-  "reviews/planning.py:_entry",
-  "reviews/verification.py:expand_context",
-  "reviews/verification.py:read_requested_source"
+  "reviews/planning.py:_entry"
 ]

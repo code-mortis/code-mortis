@@ -125,11 +125,7 @@ def connection_snapshot(connection: Connection, *, workflow=False) -> dict:
     return llm.workflow_connection(snapshot) if workflow else snapshot
 
 
-# Engine policies that the App planner and review loop cannot run yet. A new run saves them as off,
-# so an Engine upgrade cannot turn one on in a saved run. Remove an entry when the App adopts the policy.
-UNSUPPORTED_POLICIES = ("_affected_caller_policy", "_assessment_attribution", "_assessment_history_policy",
-                        "_assessment_task_key_policy", "_evidence_policy", "_source_line_policy",
-                        "_validation_recovery_policy")
+UNSUPPORTED_POLICIES = planning.UNSUPPORTED_POLICIES
 SECOND_PASS = {"default": None, "off": False, "all": True, "candidates": "candidates"}
 
 

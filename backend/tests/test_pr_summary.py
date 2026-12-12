@@ -3,11 +3,13 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from alembic import command
 from alembic.config import Config
-from runtime_helpers import file_limit_result
+from mortis_engine.review import summary as engine_summary
+from runtime_helpers import file_limit_result, route_summary_requests
 from sqlalchemy import event, select, text
 from test_review_flow import COMMENT, new_run, perform_review, remote
 
@@ -36,6 +38,8 @@ RESULT = {"narrative": "Retries now stop after cancellation.", "groups": [
     {"title": "Cancellation", "description": "Stop pending retries.", "paths": ["src/retry.py"]},
 ]}
 CONTEXT = {"paths": ["src/retry.py"], "sources": {}, "diff": "change", "limited_context": False}
+# Tests replace the request of the Engine summary workflow through this name.
+inference = SimpleNamespace(ask=None)
 
 
 def ready_run(status="completed"):
@@ -576,7 +580,7 @@ def test_summary_preserves_sanitized_transport_failure_and_zero_usage(seed, gene
     identity = ready_run()
     def fail(*a, **k):
         raise verification.VerificationOutputError("Provider rejected summary schema; provider-secret", {"tokens": 0})
-    monkeypatch.setattr(verification, "mortis_verify", fail)
+    monkeypatch.setattr(inference, "ask", fail)
     generate(identity)
     with transaction() as db:
         state = db.get(ReviewRun, identity).summary
@@ -605,7 +609,7 @@ def test_lifecycle_coverage_is_separate_from_summary(seed, status):
 @pytest.fixture
 def generation(monkeypatch, github_stub):
     calls = []
-    monkeypatch.setattr(pr_summary, "build_context", lambda *a, **kwargs: copy.deepcopy(CONTEXT))
+    monkeypatch.setattr(engine_summary, "build_context", lambda *a, **kwargs: copy.deepcopy(CONTEXT))
 
     def infer(*args, **kwargs):
         calls.append((args, kwargs))
@@ -614,7 +618,9 @@ def generation(monkeypatch, github_stub):
             assert run.summary["tokens"] is None and run.summary["inference_started_at"]
         return copy.deepcopy(RESULT), {"tokens": 321}
 
-    monkeypatch.setattr(verification, "mortis_verify", infer)
+    monkeypatch.setattr(inference, "ask", infer)
+
+    route_summary_requests(monkeypatch, lambda: inference.ask)
     return calls
 
 
@@ -655,7 +661,7 @@ def test_later_push_keeps_an_accurate_summary_verbatim(seed, generation, monkeyp
         response = {**copy.deepcopy(RESULT), "narrative": "Rewritten narrative.", "unchanged": unchanged}
         return kwargs["validator"](response, args[2]), {"tokens": 50}
 
-    monkeypatch.setattr(verification, "mortis_verify", infer)
+    monkeypatch.setattr(inference, "ask", infer)
     generate(identity)
     (context, options), = seen
     assert context["previous_summary"] == RESULT
@@ -719,7 +725,7 @@ def test_legacy_summary_settings_keep_default_limits(seed, generation, monkeypat
 def test_generation_failures_never_repeat_or_change_review_outcome(seed, generation, monkeypatch, failure):
     identity = ready_run()
     if failure == "context":
-        monkeypatch.setattr(pr_summary, "build_context", lambda *a, **kwargs: (_ for _ in ()).throw(pr_summary.SummaryUnavailable("No usable context fits.")))
+        monkeypatch.setattr(engine_summary, "build_context", lambda *a, **kwargs: (_ for _ in ()).throw(pr_summary.SummaryUnavailable("No usable context fits.")))
     elif failure in {"cancelled", "interrupted"}:
         with transaction() as db:
             run = db.get(ReviewRun, identity)
@@ -735,7 +741,7 @@ def test_generation_failures_never_repeat_or_change_review_outcome(seed, generat
                 raise ValueError("provider-secret raw diagnostic")
             return ({"narrative": "Changes", "groups": [{**RESULT["groups"][0], "paths": [".env"]}]}
                     if failure == "paths" else RESULT), {"tokens": None if failure == "unknown" else 60001 if failure == "overspent" else 20}
-        monkeypatch.setattr(verification, "mortis_verify", infer)
+        monkeypatch.setattr(inference, "ask", infer)
     generate(identity)
     generate(identity)
     with transaction() as db:
@@ -746,27 +752,6 @@ def test_generation_failures_never_repeat_or_change_review_outcome(seed, generat
             reviews.complete_saved_review(db, run)
             assert run.status == "completed" and run.publication == "pending"
     assert len(generation) <= 1
-
-
-def test_context_is_bounded_and_paths_are_literal(seed, monkeypatch):
-    identity = ready_run()
-    calls = []
-
-    def git(repo, env, *args, **kwargs):
-        calls.append(args)
-        return "" if "--name-status" in args else "b" * 40 if args[0] == "merge-base" else "x" * 80000
-
-    monkeypatch.setattr(git_source, "git", git)
-    with transaction() as db:
-        run = db.get(ReviewRun, identity)
-        run.config = {**run.config, "settings": {key: value for key, value in run.config["settings"].items()
-                                               if key not in {"summary_token_budget", "summary_timeout_seconds"}}}
-        context = pr_summary.build_context(None, {}, run, lambda: False)
-        assert context["limited_context"] and len(context["diff"].encode()) <= 12000
-        assert calls[-1][-2:] == ("--", ":(literal)src/retry.py")
-        run.config = {**run.config, "settings": {**run.config["settings"], "summary_token_budget": 1000}}
-        with pytest.raises(pr_summary.SummaryUnavailable, match="inventory exceeds"):
-            pr_summary.build_context(None, {}, run, lambda: False)
 
 
 @pytest.mark.parametrize("summary_status", ["pending", "running", "failed", "skipped", "completed"])
@@ -947,13 +932,13 @@ def test_review_pipeline_summarizes_after_verification_and_on_file_limit(seed, g
     phases = []
     monkeypatch.setattr(assessment, "perform", lambda *a, **kwargs: phases.append("assessment"))
     monkeypatch.setattr(verification, "perform", lambda *a, **kwargs: phases.append("verification"))
-    original = verification.mortis_verify
+    original = inference.ask
 
     def infer(*args, **kwargs):
         phases.append("summary")
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(verification, "mortis_verify", infer)
+    monkeypatch.setattr(inference, "ask", infer)
     for skipped in (False, True):
         identity = new_run(assessed=True, overview=True)
         report = file_limit_result(["src/retry.py", "src/test.py"], 1)[1] if skipped else {
@@ -1050,38 +1035,6 @@ def test_ignore_during_summary_reads_prevents_publication(seed, overview_api, mo
 
 
 @pytest.mark.parametrize("kind", ["api", "chatgpt", "claude_code"])
-@pytest.mark.parametrize("failure", ["corrected", "repeat", "context_limit", "unknown"])
-def test_summary_correction_preserves_allowance_and_never_retries_limits(seed, generation, monkeypatch, kind, failure):
-    identity = ready_run()
-    with transaction() as db:
-        connection = db.get(Connection, "connection")
-        if kind != "api":
-            connection.kind, connection.owner_id, connection.auth_status = kind, 7, "connected"
-        run = db.get(ReviewRun, identity)
-        run.config = {**run.config, "connection": {**run.config["connection"], "kind": kind, "owner_id": connection.owner_id}}
-    calls = []
-    def outcome(allowance):
-        calls.append(allowance)
-        if len(calls) == 1 or failure != "corrected":
-            raise verification.VerificationOutputError("Invalid summary", {"tokens": None if failure == "unknown" else 7},
-                feedback={"kind": "context_limit" if failure == "context_limit" else "schema"})
-        return copy.deepcopy(RESULT), {"tokens": 11}
-    def api(*args, **kwargs):
-        return outcome(args[3])
-    monkeypatch.setattr(verification, "mortis_verify", api)
-    if kind != "api":
-        with pytest.raises(ValueError, match="retired"):
-            generate(identity)
-        return
-    generate(identity)
-    with transaction() as db:
-        run = db.get(ReviewRun, identity)
-        assert run.summary["status"] == ("completed" if failure == "corrected" else "failed")
-        assert run.summary["tokens"] == (None if failure == "unknown" else 18 if failure == "corrected" else 14 if failure == "repeat" else 7)
-    assert calls == ([60000, 59993] if failure in {"corrected", "repeat"} else [60000])
-
-
-@pytest.mark.parametrize("kind", ["api", "chatgpt", "claude_code"])
 def test_summary_fractional_remaining_time_keeps_a_positive_timeout(seed, generation, monkeypatch, kind):
     identity = ready_run()
     with transaction() as db:
@@ -1098,7 +1051,7 @@ def test_summary_fractional_remaining_time_keeps_a_positive_timeout(seed, genera
         timeouts.append(timeout)
         assert type(timeout) is int and timeout > 0
         return copy.deepcopy(RESULT), {"tokens": 7}
-    monkeypatch.setattr(verification, "mortis_verify", lambda *args, **kwargs: response(args[4]))
+    monkeypatch.setattr(inference, "ask", lambda *args, **kwargs: response(args[4]))
     if kind != "api":
         with pytest.raises(ValueError, match="retired"):
             generate(identity)
@@ -1162,7 +1115,7 @@ def test_summary_retry_rechecks_fresh_claim_before_final_result_save(
     monkeypatch.setattr(pr_summary.git_source, "review_snapshot", lambda *a, **k: nullcontext((tmp_path, {}, {}, "b" * 40)))
     monkeypatch.setattr(git_source, "git", lambda *a, **k: "M\0src/retry.py\0" if "--name-status" in a else "src/retry.py\0" if "diff" in a else "b" * 40)
     monkeypatch.setattr(verification, "filter_context", lambda *a, **k: {"src/retry.py"})
-    real_transaction, infer = pr_summary.transaction, verification.mortis_verify
+    real_transaction, infer = pr_summary.transaction, inference.ask
     state = {"inferred": False, "expired": False}
 
     def response(*args, **kwargs):
@@ -1188,7 +1141,7 @@ def test_summary_retry_rechecks_fresh_claim_before_final_result_save(
 
             yield Session()
 
-    monkeypatch.setattr(verification, "mortis_verify", response)
+    monkeypatch.setattr(inference, "ask", response)
     monkeypatch.setattr(pr_summary, "transaction", expire_before_save)
     jobs.execute_job(attempt_id)
     assert state["expired"] and len(generation) == 1

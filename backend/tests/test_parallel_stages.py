@@ -9,8 +9,10 @@ from types import SimpleNamespace
 import pytest
 from alembic import command
 from alembic.config import Config
+from mortis_engine.review import assessment as engine_assessment
+from mortis_engine.review import summary as engine_summary
 from pydantic import ValidationError
-from runtime_helpers import file_limit_result
+from runtime_helpers import file_limit_result, route_engine_requests, route_summary_requests
 from sqlalchemy import select
 from test_assessment import SOURCE, verdict
 from test_assessment import pipeline as assessment_scenario  # noqa: F401
@@ -77,8 +79,18 @@ def enable_parallel(identity):
         run.stages = {stage: {"status": "pending", "tokens": 0} for stage in pipeline.STAGES}
 
 
+inference = SimpleNamespace(ask=None)
+
+
+def route_requests(monkeypatch, infer):
+    """One fake answers the summary request and the verification and assessment requests."""
+    route_engine_requests(monkeypatch, infer)
+    monkeypatch.setattr(inference, "ask", infer)
+
+
 def stub_summary_context(monkeypatch):
-    monkeypatch.setattr(pr_summary, "build_context", lambda *a, **kw: copy.deepcopy(CONTEXT))
+    monkeypatch.setattr(engine_summary, "build_context", lambda *a, **kw: copy.deepcopy(CONTEXT))
+    route_summary_requests(monkeypatch, lambda: inference.ask)
     monkeypatch.setattr(git_source, "git", lambda *a, **k: "src/retry.py\0" if "--name-only" in a else "b" * 40)
     monkeypatch.setattr(verification, "filter_context", lambda _repo, _env, paths, *a, **kw: paths)
 
@@ -224,7 +236,7 @@ def test_three_workers_overlap_and_join_without_early_resolution(verification_sc
         return (copy.deepcopy(RESULT), {"tokens": 321}) if summary else (copy.deepcopy(FIXED), {"tokens": 50})
 
     monkeypatch.setattr(mortis, "review", engine)
-    monkeypatch.setattr(verification, "mortis_verify", infer)
+    route_requests(monkeypatch, infer)
     execute = jobs.execute_job.run
     with ThreadPoolExecutor(max_workers=3) as pool:
         main = pool.submit(perform_review, identity)
@@ -289,13 +301,13 @@ def test_assessment_waits_for_concurrent_verification_history(verification_scena
         kwargs["after_review"](result, Path("/tmp/repo"), {}, {})
         return result
 
-    def context(_repo, _env, _fetch, run, snapshot, previous, _stopped):
+    def context(_repo, _env, run, snapshot, previous, _stopped):
         return {"finding": snapshot, "head_sha": run.head_sha, "original_sha": run.head_sha,
                 "sources": {"current": {snapshot["path"]: SOURCE}}, "diff": "",
                 "history": previous["findings"], "prior_candidates": previous["prior_candidates"]}
 
     def infer(*args, **kwargs):
-        if kwargs.get("validator") == assessment.validate_response:
+        if kwargs["stage"] == "assessment":
             calls.append("assessment")
             if parallel_assessment:
                 assessment_barrier.wait(timeout=10)
@@ -304,7 +316,7 @@ def test_assessment_waits_for_concurrent_verification_history(verification_scena
             assert any(reason.startswith("Commit " + supplied["head_sha"])
                        for item in supplied["history"] for reason in item["reasons"])
             # Both candidates remain observations of the existing finding, never new comments.
-            return kwargs["validator"](verdict(supplied, required_paths=[]), supplied), {"tokens": 25}
+            return verdict(supplied, required_paths=[]), {"tokens": 25}
         calls.append("verification")
         started.set()
         assert release.wait(10)
@@ -314,8 +326,8 @@ def test_assessment_waits_for_concurrent_verification_history(verification_scena
 
     monkeypatch.setattr(mortis, "review", engine)
     monkeypatch.setattr(assessment.git_source, "git", lambda *a, **k: "")
-    monkeypatch.setattr(assessment, "build_context", context)
-    monkeypatch.setattr(verification, "mortis_verify", infer)
+    monkeypatch.setattr(engine_assessment, "build_context", context)
+    route_requests(monkeypatch, infer)
     # Analysis finishes first; candidates must remain queued until the other worker stops writing history.
     perform_review(identity)
     with transaction() as db:
@@ -670,7 +682,7 @@ def test_summary_uses_one_call_for_optional_diagram(seed, github_stub, monkeypat
         calls.append((args, kwargs))
         return {**RESULT, "diagram": graph}, {"tokens": 27}
 
-    monkeypatch.setattr(verification, "mortis_verify", infer)
+    route_requests(monkeypatch, infer)
     with transaction() as db:
         run = db.get(ReviewRun, identity)
         connection = db.get(Connection, "connection")
@@ -717,7 +729,7 @@ def test_file_limit_prevents_verification_but_still_generates_summary(verificati
         return copy.deepcopy(RESULT), {"tokens": 15}
 
     monkeypatch.setattr(mortis, "review", engine)
-    monkeypatch.setattr(verification, "mortis_verify", summary_only)
+    route_requests(monkeypatch, summary_only)
     perform_review(identity)
     with transaction() as db:
         assert not db.scalar(select(Job.id).where(Job.kind == "verify_fixes"))
@@ -808,7 +820,7 @@ def test_verification_keeps_unknown_usage_separate_from_its_reservation(verifica
     def unknown(*args, **kwargs):
         raise ValueError("Usage unavailable")
 
-    monkeypatch.setattr(verification, "mortis_verify", unknown)
+    route_requests(monkeypatch, unknown)
     jobs.execute_job(job_id)
     with transaction() as db:
         row = db.scalar(select(FindingVerification).where(FindingVerification.run_id == identity))

@@ -1,19 +1,24 @@
 """Assess proposed comments before they acquire a finding identity or publication claim."""
 
+import asyncio
 import json
+import time
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import nullcontext
 from datetime import datetime
 from itertools import groupby
 from threading import Event
+from types import SimpleNamespace
 
-from mortis_engine.review import assessment_policy, source_lines
+from mortis_engine.review import assessment as engine_assessment
+from mortis_engine.review import assessment_policy, source_lines, workflows
 from sqlalchemy import case, func, select
 
 from code_mortis.core import source as git_source
 from code_mortis.core.analysis import require_execution_engine, rolling_budget_enabled
 from code_mortis.core.db import now, transaction, uid
+from code_mortis.core.engine_session import DurableSession
 from code_mortis.core.errors import ReviewStopped, RunnerBlocked
 from code_mortis.core.review_results import fingerprint, report_tokens
 from code_mortis.core.security import clean_text, digest
@@ -33,7 +38,6 @@ from code_mortis.models import (
     ReviewRun,
     User,
 )
-from code_mortis.reviews import context as review_context
 from code_mortis.reviews import verification
 from code_mortis.schemas.common import AssessmentProgress, AssessmentSummary
 
@@ -42,7 +46,6 @@ ASSESSMENT_OUTCOMES = {"completed", "failed", "skipped"}
 # Runs saved before the Engine assessment contract keep the evidence bar they started with.
 UNMARKED_ASSESSMENT_CONTRACT = assessment_policy.LEGACY_ASSESSMENT_POLICY
 ASSESSMENT_CONTRACT = assessment_policy.ASSESSMENT_POLICY
-INSTRUCTIONS = assessment_policy.base_instructions()
 SCOPE_INSTRUCTIONS = (
     " Confirm only candidates within this reporting scope. For a defect outside the selected "
     "scope, return rejected and explain that the reporting policy excludes it. "
@@ -54,18 +57,11 @@ def contract(run):
     return assessment_policy.check(run.config.get("assessment_contract", UNMARKED_ASSESSMENT_CONTRACT))
 
 
-def assessment_instructions(options, version):
-    # Missing sensitivity identifies a legacy run whose instructions must remain unchanged.
-    if "review_sensitivity" not in options:
-        return assessment_policy.base_instructions(version)
-    return assessment_policy.instructions(options, {}, version=version) + SCOPE_INSTRUCTIONS
+class ScopedSession(DurableSession):
+    """Adds the App reporting-scope sentence to each assessment request of the Engine."""
 
-
-output_schema = assessment_policy.output_schema
-# The App numbers source lines as its saved runs did, until it adopts the Engine line policy.
-validate_response = source_lines.use(None)(assessment_policy.validate_response)
-validate_result = source_lines.use(None)(assessment_policy.validate_result)
-exact_repeat = source_lines.use(None)(assessment_policy.exact_repeat)
+    async def ask(self, stage, key, *, instructions, **request):
+        return await super().ask(stage, key, instructions=instructions + SCOPE_INSTRUCTIONS, **request)
 
 
 class HistoryChanged(ReviewStopped):
@@ -202,6 +198,8 @@ def history(db, run, *, lock=False):
 
 
 def related_history(repo, env, fetch_env, head, snapshot, previous, stopped, renamed=None, *, connected_keys=None):
+    # shortcut: copy of the Engine `assessment.related_history`, kept for the parallel scheduler, which needs
+    # `connected_keys`. Delete it when the Engine function returns those keys.
     if renamed is None:
         renamed = {}
 
@@ -256,93 +254,6 @@ def related_history(repo, env, fetch_env, head, snapshot, previous, stopped, ren
     related.sort(key=lambda item: item["fingerprint"] != fingerprint(snapshot))
     prior_candidates = [item for kind, item, group in entries if kind == "candidate" and connected & group]
     return related, prior_candidates
-
-
-def build_context(repo, env, fetch_env, run, snapshot, previous, stopped):
-    scope = {"base_sha": run.base_sha, "head_sha": run.head_sha}
-    head = run.head_sha
-    source_sha = snapshot.get("source_sha") or head
-    context = verification.build_context(
-        repo, env, fetch_env, snapshot, source_sha, head, run.config["settings"], stopped, focused=True, base_sha=run.base_sha,
-    )
-    if source_sha == head:
-        context["sources"].pop("original", None)
-    # Keep a changed-path index for discovery, but load only the finding's actual evidence.
-    paths = git_source.git(repo, env, "diff", "--name-only", "--diff-filter=ACMRT", "-z",
-                    f"{run.base_sha}...{head}", stopped=stopped).rstrip("\0").split("\0")
-    selected = verification.filter_context(repo, env, dict.fromkeys(filter(None, paths), "# context\n"),
-                                           run.config["settings"], stopped, **scope)
-    merge_base = git_source.git(repo, env, "merge-base", run.base_sha, head, stopped=stopped).strip()
-    selected &= git_source.review_paths(repo, env, merge_base, head, selected,
-                                    run.config["settings"], stopped, git=git_source.git)
-    context["changed_paths"] = sorted(selected)
-    context["excluded_paths"] = sorted(set(context.get("excluded_paths", [])) | (set(filter(None, paths)) - selected))
-    focused = {snapshot["path"], context["current_path"]} - {None}
-    if not focused <= git_source.review_paths(repo, env, merge_base, head, focused, run.config["settings"], stopped, git=git_source.git):
-        raise ValueError("The finding rename is excluded by repository policy.")
-    if focused:
-        context["diff"] = git_source.git(repo, env, "diff", "--no-ext-diff", "--no-textconv", "--unified=5",
-                                  f"{run.base_sha}...{head}", "--",
-                                  *(f":(literal){path}" for path in sorted(focused)), stopped=stopped)
-    related, prior_candidates = related_history(repo, env, fetch_env, head, snapshot, previous, stopped)
-    if related or prior_candidates:
-        history_paths = {item["snapshot"]["path"] for item in [*related, *prior_candidates]}
-        allowed = verification.filter_context(repo, env, dict.fromkeys(history_paths, "# history\n"),
-                                              run.config["settings"], stopped, **scope)
-        if not history_paths.issubset(allowed):
-            raise ValueError("Relevant finding history is excluded by the current review scope.")
-    from code_mortis.reviews import planning
-
-    rules = planning.load_rules(repo, env, run.base_sha, run.config["settings"], stopped)
-    context.update({
-        "history": related,
-        "prior_candidates": prior_candidates,
-        "background": run.config["settings"].get("background", ""),
-        "rules": rules,
-        "language": run.config["settings"]["language"],
-    })
-    check_context_size(context, run.config["settings"])
-    return context
-
-
-def check_context_size(context, options):
-    size = len(json.dumps({key: value for key, value in context.items() if key != "code_graph"}).encode())
-    limit = 1_500_000
-    if size > limit:
-        raise ValueError(f"Assessment evidence requires {size:,} bytes; context limit is {limit:,} bytes. "
-                         "Necessary evidence was not truncated.")
-
-
-def expand_context(repo, env, run, context, paths, stopped):
-    scope = {"base_sha": run.base_sha, "head_sha": run.head_sha}
-    for path in paths:
-        git_source.repository_path(path)
-    repeated = set(paths) & context["sources"].get("current", {}).keys()
-    requested = set(paths) - context["sources"].get("current", {}).keys()
-    if not requested:
-        raise verification.ResultValidationError("The AI requested source files it had already received.",
-            review_context.evidence_feedback(paths, "required_paths"))
-    allowed = verification.filter_context(repo, env, dict.fromkeys(requested, "# context\n"),
-                                          run.config["settings"], stopped, **scope)
-    allowed -= set(context.get("excluded_paths", []))
-    excluded = requested - allowed
-    if excluded:
-        context["excluded_paths"] = sorted(set(context.get("excluded_paths", [])) | excluded)
-    if len(allowed | context["sources"].get("current", {}).keys()) > 100:
-        raise ValueError("Assessment exceeds its 100-source-file evidence limit.")
-    for path in sorted(allowed):
-        source = verification.read_requested_source(repo, env, run.head_sha, path, run.config["settings"], stopped,
-                                                    revision="current", field="required_paths", **scope)
-        context["sources"].setdefault("current", {})[path] = source
-        context["diff"] += git_source.git(repo, env, "diff", "--no-ext-diff", "--no-textconv", "--unified=5",
-                                   f"{run.base_sha}...{run.head_sha}", "--", f":(literal){path}", stopped=stopped)
-    check_context_size(context, run.config["settings"])
-    if excluded:
-        raise verification.ResultValidationError("Necessary assessment evidence is excluded or unsupported by the review scope: "
-            + ", ".join(sorted(excluded)), review_context.unavailable_evidence_feedback(excluded, "required_paths"))
-    if repeated:
-        raise verification.ResultValidationError("Some requested files are already supplied.",
-            review_context.evidence_feedback(repeated, "required_paths"))
 
 
 def accept(db, run, row, result):
@@ -413,7 +324,7 @@ def independent_batch(rows, keys, concurrency=None, *, admitted=()):
 
 def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *, stage=None):
     require_shared(connection)
-    from code_mortis.reviews import pipeline
+    from code_mortis.reviews import pipeline, planning
     from code_mortis.reviews.service import (
         authorize_connection,
         execution_identity,
@@ -440,7 +351,8 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
         finite_rolling = (options["token_budget"] is not None
                           and run.config.get("pipeline_version") == 2 and rolling_budget_enabled(db, claim, run.config))
         version = contract(run)
-        instructions = assessment_instructions(options, version)
+        # Missing sensitivity identifies a legacy run whose instructions must remain unchanged.
+        session_type = ScopedSession if "review_sensitivity" in options else DurableSession
         started_at = datetime.fromisoformat(retry["started_at"]) if retry else run.started_at
         deadline = started_at.timestamp() + options["timeout_seconds"] if options["timeout_seconds"] is not None else None
     concurrency = options.get("concurrency", 1)
@@ -450,6 +362,13 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
 
     def stopped():
         return stop_workers.is_set() or review_stopped(run_id, claim, stage=stage) or (deadline is not None and now().timestamp() >= deadline)
+
+    def engine_run(run, budget, graph=None):
+        """The run as Engine workflows read it. Policies that the run did not save stay off."""
+        return SimpleNamespace(base_sha=run.base_sha, head_sha=run.head_sha, config={
+            "connection": connection, "settings": planning.engine_options(
+                options, assessment_token_budget=budget, _assessment_policy=version,
+                **({"_graph": graph} if graph is not None else {}))})
 
     def history_matches(history_key):
         with transaction() as db:
@@ -488,146 +407,94 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
 
         identity, snapshot = row.id, dict(row.snapshot)
         attempt_id = "assess-" + identity + (f"-retry-{len(row.attempts)}" if row.attempts else "")
-        usage = {"tokens": 0}
-        consumed = 0
-        failure_reason = None
+        marker, requests, session, failure_reason = None, 0, None, None
 
         def authorize_history():
             if not history_matches(history_key):
                 raise HistoryChanged()
 
-        try:
+        def check():
             if stopped():
                 raise ReviewStopped("The assessment stopped because the review was cancelled, replaced by a newer run, or reached its time limit. Check the review outcome.")
+            return False
+
+        def admit(key, supplied):
+            """Fence, authorize and reserve before each request of this candidate."""
+            nonlocal marker, requests
+            if session.tokens is None:
+                raise verification.VerificationOutputError(
+                    "Assessment token consumption is unknown; further inference is blocked.", {"tokens": None})
+            check()
+            allowance = None if budget is None else budget - session.tokens
+            remaining = max(0, int(deadline - now().timestamp())) if deadline is not None else None
+            with transaction() as db:
+                current = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
+                row = db.get(ReviewCandidate, identity)
+                if not owns(current):
+                    raise verification.Fenced()
+                if current.cancel_requested:
+                    raise ReviewStopped("The run was cancelled during assessment.")
+                if supplied.get("validation_feedback") and history(db, current, lock=True)[1] != history_key:
+                    raise HistoryChanged()
+                repo = db.get(Repository, db.get(PullRequest, current.pr_id).repository_id)
+                selected = db.get(Connection, current.connection_id)
+                if (not repo.active or not repo.enabled or not db.get(Installation, repo.installation_id).active
+                    or not selected or any(connection[key] != getattr(selected, key)
+                                           for key in ("kind", "owner_id", "provider", "protocol", "base_url"))):
+                    raise ValueError("The selected connection or repository changed during assessment.")
+                actor_id, trigger = execution_identity(current)
+                actor = db.get(User, actor_id) if actor_id else None
+                if actor_id:
+                    if not actor or not actor.enabled or not db.get(Membership, actor.id):
+                        raise ValueError("The requesting user no longer has access.")
+                    github.authorize_repo(db, actor, repo.full_name, write=True)
+                authorize_connection(db, selected, repo, trigger, actor)
+                if selected.kind != "api" and selected.auth_status != "connected":
+                    raise RunnerBlocked("authentication")
+                if (remaining is not None and remaining < 10) or (allowance is not None and allowance <= 0):
+                    reason = verification.limit_error(options, allowance, remaining, usage_known)
+                    raise ValueError(reason + " Assessment stopped.")
+                marker = ({"tokens": None} if finite_rolling else {"tokens": None, "reserved_tokens": budget}
+                          if run.config.get("pipeline_version") == 2 else {"tokens": budget})
+                row.status, row.usage = "running", marker
+                row.context = {**{name: value for name, value in supplied.items()
+                                  if name not in {"task_contract", "citation_sources"}},
+                               **({"code_graph": graph.selection} if graph is not None and graph.selection else {}),
+                               **({"assessment_only": True} if assessment_only(run) else {})}
+                # Queued and running both count as pending; only usage and the UI revision change.
+                record_summary(db, current, advance_revision=True, totals_unchanged=True)
+            requests += 1
+
+        try:
+            check()
             if isinstance(context, Exception):
                 raise context
-            if context is None:
-                context = build_context(repo_path, env, fetch_env, run, snapshot, previous, stopped)
-            context = {**context, "review_sensitivity": options.get("review_sensitivity"),
-                       **({"assessment_only": True} if assessment_only(run) else {})}
-            result = exact_repeat(review_context.sanitize(context, credentials, stopped))
-            unit = "tokens"
-            consumed = 0
-            feedback, corrected = None, False
-            attempt, refute = 0, None
-            while attempt < 3:
-                if stopped():
-                    raise ReviewStopped("The assessment stopped because the review was cancelled, replaced by a newer run, or reached its time limit. Check the review outcome.")
-                allowance = None if budget is None else budget - consumed
-                remaining = max(0, int(deadline - now().timestamp())) if deadline is not None else None
-                context = graph_context.discovery(
-                    context, run.config.get("code_graph"), repo_path, env, options, credentials, stopped,
-                    connection, instructions, output_schema(context), base_sha=run.base_sha,
-                )
-                request_context = review_context.sanitize(
-                    {**context, "task_contract": review_context.TASK_CONTRACT, **({"validation_feedback": feedback} if feedback else {})}, credentials, stopped, usage={"tokens": consumed})
-                check_context_size(request_context, options)
-                with transaction() as db:
-                    current = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
-                    row = db.get(ReviewCandidate, identity)
-                    if not owns(current):
-                        return
-                    if current.cancel_requested:
-                        raise ReviewStopped("The run was cancelled during assessment.")
-                    if feedback and history(db, current, lock=True)[1] != history_key:
-                        raise HistoryChanged()
-                    repo = db.get(Repository, db.get(PullRequest, current.pr_id).repository_id)
-                    selected = db.get(Connection, current.connection_id)
-                    if (not repo.active or not repo.enabled or not db.get(Installation, repo.installation_id).active
-                        or not selected or any(connection[key] != getattr(selected, key)
-                                               for key in ("kind", "owner_id", "provider", "protocol", "base_url"))):
-                        raise ValueError("The selected connection or repository changed during assessment.")
-                    actor_id, trigger = execution_identity(current)
-                    actor = db.get(User, actor_id) if actor_id else None
-                    if actor_id:
-                        if not actor or not actor.enabled or not db.get(Membership, actor.id):
-                            raise ValueError("The requesting user no longer has access.")
-                        github.authorize_repo(db, actor, repo.full_name, write=True)
-                    authorize_connection(db, selected, repo, trigger, actor)
-                    if selected.kind != "api" and selected.auth_status != "connected":
-                        raise RunnerBlocked("authentication")
-                    if result is None:
-                        if (remaining is not None and remaining < 10) or (allowance is not None and allowance <= 0):
-                            reason = verification.limit_error(options, allowance, remaining, usage_known)
-                            raise ValueError(reason + " Assessment stopped.")
-                        usage = ({"tokens": None} if finite_rolling else {"tokens": None, "reserved_tokens": budget}
-                                 if run.config.get("pipeline_version") == 2 else {"tokens": budget})
-                    row.status, row.context, row.usage = "running", request_context, usage
-                    # Queued and running both count as pending; only usage and the UI revision change.
-                    record_summary(db, current, advance_revision=True, totals_unchanged=True)
-                if result is None:
-                    try:
-                        result, spent = verification.mortis_verify(
-                            connection, credentials, request_context, allowance, remaining, stopped,
-                            run_id=run_id, claim=claim, stage="assessment", task_key=attempt_id,
-                            round=f"{attempt}:refute" if refute else attempt,
-                            instructions=instructions + refute if refute else instructions, schema=output_schema(context),
-                            validator=validate_response, effort=options["effort"], authorize=authorize_history,
-                            **({"budget_demand": budget_demand} if budget_demand is not None else {}),
-                        )
-                        amount = spent.get(unit)
-                        if type(amount) is int and amount >= 0:
-                            consumed += amount
-                        else:
-                            raise verification.VerificationOutputError(
-                                "Assessment token consumption is unknown; further inference is blocked.", {"tokens": None})
-                    except RunnerBlocked as exc:
-                        spent = exc.usage["tokens"]
-                        usage = {"tokens": consumed + spent if type(spent) is int and spent >= 0 else None}
-                        raise
-                    except (verification.VerificationOutputError, verification.ResultValidationError) as exc:
-                        known = True
-                        if isinstance(exc, verification.VerificationOutputError):
-                            spent = exc.usage["tokens"]
-                            known = type(spent) is int and spent >= 0
-                            if known:
-                                consumed += spent
-                            exc.usage = {"tokens": consumed if known else None}
-                        usage = {unit: consumed} if known else {"tokens": None}
-                        if review_context.correctable(exc.feedback) and known and not corrected and attempt < 2:
-                            if stopped():
-                                raise ReviewStopped("The assessment stopped before its invalid response could be corrected.") from exc
-                            feedback, corrected = exc.feedback, True
-                            attempt += 1
-                            continue
-                        raise
-                    usage, feedback = {unit: consumed}, None
-                    if refute is None and (refute := assessment_policy.refutation(options, result, version=version)):
-                        # Low noise keeps a confirmation only when an independent refutation attempt also confirms it.
-                        result = None
-                        continue
-                    refute = None
-                requested = result.pop("required_paths", [])
-                if not requested:
-                    break
-                if attempt == 2:
-                    result = {**result, "verdict": "uncertain", "relationship": "uncertain", "finding_id": None,
-                              "suggestion_supported": False,
-                              "explanation": "Assessment still needs additional evidence after three passes: "
-                              + ", ".join(requested)}
-                    break
-                try:
-                    expand_context(repo_path, env, run, context, requested, stopped)
-                    feedback = None
-                except verification.ResultValidationError as exc:
-                    if exc.feedback.get("kind") == "evidence" and corrected:
-                        raise
-                    feedback = exc.feedback
-                    corrected |= exc.feedback.get("kind") == "evidence"
-                result = None
-                attempt += 1
-            result = review_context.sanitize(validate_result(result, request_context), credentials, stopped, usage=usage)
+            graph = graph_context.hints(run.config.get("code_graph"), run.head_sha, repo_path, env, options, credentials,
+                                        stopped, base_sha=run.base_sha)
+            session = session_type(
+                connection, credentials, claim=claim, stopped=stopped, run_id=run_id, authorize=authorize_history,
+                before=admit, deadline=None if deadline is None else time.monotonic() + deadline - now().timestamp(),
+                **({"budget_demand": budget_demand} if budget_demand is not None else {}))
+            # Mortis Engine builds the evidence, asks, validates and loads requested source, for up to three rounds.
+            with source_lines.use(options.get("_source_line_policy")):
+                result = asyncio.run(workflows.assess_candidate(
+                    repo_path, env, engine_run(run, budget, graph), snapshot, previous, session, task_key=attempt_id,
+                    stopped=check))
+            if session.tokens is None:
+                raise verification.VerificationOutputError(
+                    "Assessment token consumption is unknown; further inference is blocked.", {"tokens": None})
             status, error = "completed", None
+        except verification.Fenced:
+            return None
         except Exception as exc:
             result, status = None, "skipped" if isinstance(exc, ReviewStopped) else "failed"
             failure_reason = "history_changed" if isinstance(exc, HistoryChanged) else None
             if isinstance(exc, verification.VerificationOutputError):
-                usage = exc.usage
                 status = exc.status
-            elif isinstance(exc, ReviewStopped) and hasattr(exc, "usage"):
-                amount = exc.usage.get("tokens")
-                usage = {"tokens": consumed + amount if type(amount) is int and amount >= 0 else None}
             error = str(exc) if isinstance(exc, (ValueError, TimeoutError, ReviewStopped)) else "The AI could not confirm or reject this proposed finding. No comment was published for it. Start a new review to try again."
+        # A request that failed without a usage report keeps its reservation.
+        usage = ({"tokens": 0} if session is None else marker if session.interrupted and marker
+                 else {"tokens": session.tokens})
         return identity, result, status, error, usage, failure_reason
 
     def save(outcomes, history_key):
@@ -684,6 +551,13 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
                 if prepared is None:
                     return
                 run, rows, previous, history_key, budget, usage_known = prepared
+                # Engine workflows read the pinned snapshot; fetch the earlier commits of the history that it lacks.
+                for sha in ({row.snapshot.get("source_sha") for row in rows} | {item["sha"] for item in previous["findings"]}
+                            | {item["snapshot"].get("source_sha") for item in previous["prior_candidates"]}) - {None, run.head_sha}:
+                    try:
+                        verification.fetch_commit(repo_path, env, fetch_env, sha, stopped)
+                    except (ValueError, ReviewStopped):
+                        pass  # Stored paths and citation anchors remain usable without the commit.
                 contexts = {}
                 batch = rows[:1]
                 if parallel:
@@ -696,7 +570,7 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
                             keys[row.id].add(("anchor", anchor))
                         try:
                             if snapshot.get("source_sha", run.head_sha) != run.head_sha:
-                                contexts[row.id] = build_context(repo_path, env, fetch_env, run, snapshot, previous, stopped)
+                                contexts[row.id] = engine_assessment.build_context(repo_path, env, engine_run(run, budget), snapshot, previous, stopped)
                                 current_path = contexts[row.id].get("current_path")
                                 if current_path:
                                     keys[row.id].add(("path", current_path))
@@ -718,7 +592,7 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
                                 row = ready[0]
                                 if row.id not in contexts:
                                     try:
-                                        contexts[row.id] = build_context(repo_path, env, fetch_env, run, row.snapshot, previous, stopped)
+                                        contexts[row.id] = engine_assessment.build_context(repo_path, env, engine_run(run, budget), row.snapshot, previous, stopped)
                                     except Exception as exc:
                                         contexts[row.id] = exc
                                 if any(future.done() for future in futures):

@@ -73,7 +73,12 @@ def chat_finding_scope(config, task_key, context):
 def execute(connection, credentials, context, *, instructions, schema, validator, claim, stage, task_key,
             run_id=None, scan_id=None, repository_id=None, revisions=None, stopped=lambda: False,
             authorize=None, effort="medium", token_budget=None, timeout=None, budget_demand=None, scan_phase=None,
-            on_text: Callable[[str], None] | None = None):
+            on_text: Callable[[str], None] | None = None, prepared=None):
+    """Run one structured request as a durable task and return its validated result and usage.
+
+    `prepared` is `(request, accept)` from a Mortis Engine session: the Engine built the request and
+    `accept(response)` validates it. The saved task result is then what `accept` returns.
+    """
     from code_mortis.reviews import context as review_context
     from code_mortis.reviews.service import authorize_connection, execution_identity, target_matches
 
@@ -89,12 +94,18 @@ def execute(connection, credentials, context, *, instructions, schema, validator
     if timeout is not None and (type(timeout) not in {int, float} or not 0 < timeout < float("inf")):
         raise ValueError("The structured workflow timeout must be a positive finite number of seconds")
     dispatch_deadline = time.monotonic() + timeout if timeout is not None else None
-    supplied = review_context.sanitize(context, credentials, stopped)
-    content = evidence_bundle(supplied) if "sources" in supplied and "diff" in supplied else json.dumps(supplied, ensure_ascii=False)
-    request = Request(instructions=review_context.sanitize(instructions, credentials, stopped),
-        messages=[Message(role="user", content=content)],
-        output_schema=schema_for_transport(schema), max_output_tokens=analysis.output_token_limit(None), effort=effort,
-        session_id=analysis.fingerprint([job_id, stage, task_key]))
+    if prepared:
+        request, accept = prepared
+        request = request.model_copy(update={"session_id": analysis.fingerprint([job_id, stage, task_key])})
+        # The Engine sanitized the request; its content identifies the task input.
+        supplied = {"request": llm.input_fingerprint(request)}
+    else:
+        supplied = review_context.sanitize(context, credentials, stopped)
+        content = evidence_bundle(supplied) if "sources" in supplied and "diff" in supplied else json.dumps(supplied, ensure_ascii=False)
+        request = Request(instructions=review_context.sanitize(instructions, credentials, stopped),
+            messages=[Message(role="user", content=content)],
+            output_schema=schema_for_transport(schema), max_output_tokens=analysis.output_token_limit(None), effort=effort,
+            session_id=analysis.fingerprint([job_id, stage, task_key]))
     key = f"workflow:{stage}:" + analysis.fingerprint(task_key)
 
     def owner(db):
@@ -275,6 +286,8 @@ def execute(connection, credentials, context, *, instructions, schema, validator
             return task.status, task.result, amount, budget, unknown, running, next(iter(scoped), None)
 
     def validate(response):
+        if prepared:
+            return accept(response)
         try:
             result = validator(response.output, supplied)
             if not isinstance(result, dict):
@@ -340,6 +353,8 @@ def execute(connection, credentials, context, *, instructions, schema, validator
         if isinstance(exc, InferenceOutputError):
             raise
         raise InferenceOutputError(str(exc), {"tokens": state()[2]}) from exc
+    if prepared:
+        return result, usage
     if result["kind"] != "validated":
         raise InferenceOutputError(result["message"], usage, feedback=result.get("feedback"))
     return result["result"], usage

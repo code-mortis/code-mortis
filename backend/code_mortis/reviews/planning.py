@@ -18,6 +18,21 @@ LEGACY_VERSION = "mortis-pr-plan/v1"
 VERSION = "mortis-pr-plan/v2"
 TRUSTED_RULE_PATH = ".opencodereview/rule.json"
 MAX_TRUSTED_RULE_BYTES = 512 * 1024
+# Engine policies that the App planner and review loop cannot run yet. A new run saves them as off,
+# so an Engine upgrade cannot turn one on in a saved run. Remove an entry when the App adopts the policy.
+UNSUPPORTED_POLICIES = ("_affected_caller_policy", "_assessment_attribution", "_assessment_history_policy",
+                        "_assessment_task_key_policy", "_evidence_policy", "_source_line_policy",
+                        "_validation_recovery_policy")
+
+
+def engine_options(options, **extra):
+    """Saved run settings as Engine workflows read them.
+
+    The Engine turns some policies on when a run has no marker. An App run without the marker predates
+    the policy, so the policy stays off for it.
+    """
+    return {**dict.fromkeys((*UNSUPPORTED_POLICIES, "_test_target_policy")), **options,
+            "_trusted_rule_path": TRUSTED_RULE_PATH, **extra}
 DEFAULT_UNIT_BYTES = 49152
 # Engine 0.1.16 review-tests/v1: new runs pin this marker in their settings and review test files.
 # Runs without it keep the default test omissions below.

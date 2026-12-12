@@ -47,7 +47,7 @@ def workflow(source_case, monkeypatch):  # noqa: F811
                    "summary_timeout_seconds": 180, "summary_diagram_enabled": True,
                    "ai_fix_prompts_enabled": True}
         run.config = {**run.config, "assessment_policy": assessment.POLICY_VERSION,
-                      "task_contract": review_context.TASK_CONTRACT, "settings": options}
+                      "task_contract": "review-task/v2", "settings": options}
         run.connection_id = "connection"
         db.get(LoginSession, digest("session")).authenticated_at = now()
         run.summary = {"status": "pending", "tokens": 0}

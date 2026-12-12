@@ -7,12 +7,13 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from mortis_engine.review import summary as engine_summary
+from mortis_engine.review import verification as engine_verification
 
 from code_mortis.code_graph import store
 from code_mortis.core import file_policy, process, source
 from code_mortis.core.config import settings
 from code_mortis.core.errors import ReviewStopped, RunnerBlocked
-from code_mortis.reviews import summary as pr_summary
 from code_mortis.reviews import verification
 from code_mortis.security_scans import engine as security
 
@@ -114,20 +115,20 @@ def test_renames_cannot_restore_evidence_and_optional_diff_is_not_leaked(tmp_pat
     allowed = source.review_paths(repo, env, original, head, {"app.py", "renamed.py"}, {}, lambda: False)
     assert allowed == {"app.py"}
     # Even a permissive preview cannot restore the excluded rename into model evidence.
-    monkeypatch.setattr(verification, "filter_context", lambda repo, env, sources, options, stopped: set(sources))
+    monkeypatch.setattr(engine_verification, "filter_context", lambda repo, env, sources, *a, **k: set(sources))
     finding = {"path": "app.py", "source_sha": original, "existing_code": "value = 1"}
-    evidence = verification.build_context(repo, env, env, finding, original, head, {}, lambda: False)
+    evidence = engine_verification.build_context(repo, env, finding, original, head, {}, lambda: False)
     assert "renamed.py" not in evidence["diff"]
     assert "sensitive_credentials.py" not in evidence["diff"]
     assert "renamed.py" in evidence["excluded_paths"]
     with pytest.raises(verification.ResultValidationError, match="excluded"):
-        verification.expand_context(repo, env, evidence, [{"revision": "current", "path": "renamed.py"}], {}, lambda: False)
+        engine_verification.expand_context(repo, env, evidence, [{"revision": "current", "path": "renamed.py"}], {}, lambda: False)
     run = SimpleNamespace(base_sha=original, head_sha=head,
         config={"settings": {"language": "English"}, "connection": {}},
         report={"manifest": {"coverage": {"selected": [{"path": path} for path in ("app.py", "renamed.py")]}}})
-    summary = pr_summary.build_context(repo, env, run, lambda: False)
+    summary = engine_summary.build_context(repo, env, run, lambda: False)
     assert summary["paths"] == ["app.py"] and "renamed.py" not in summary["diff"]
     with pytest.raises(ValueError, match="excluded"):
         verification.read_source(repo, env, original, "sensitive_credentials.py", lambda: False)
     with pytest.raises(ValueError, match="excluded"):
-        verification.build_context(repo, env, env, {"path": "sensitive_credentials.py"}, original, head, {}, lambda: False)
+        engine_verification.build_context(repo, env, {"path": "sensitive_credentials.py"}, original, head, {}, lambda: False)
