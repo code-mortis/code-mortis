@@ -5,6 +5,7 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 from starlette.concurrency import run_in_threadpool
 
 from code_mortis.core.access import client_ip, effective_repository_ids
@@ -41,7 +42,8 @@ def current_user(request: Request, db: DB) -> User:
     membership = db.get(Membership, user.id) if user else None
     if not user or not user.enabled or not membership:
         raise HTTPException(403, "Your GitHub account does not have access to Code Mortis. Ask the administrator to add you as a member.")
-    user.role = membership.role
+    # Not a write: a dirty users row would block github.user_token's separate locking transaction.
+    set_committed_value(user, "role", membership.role)
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         if not hmac.compare_digest(request.headers.get("x-csrf-token", ""), session.csrf):
             raise HTTPException(403, "Your session changed. Refresh the page and retry.")

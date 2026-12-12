@@ -409,6 +409,33 @@ def test_authorize_rejects_inactive_and_wrong_scope(fresh_session):
         assert set(user.api_token_repository_ids) == {22}
 
 
+def test_stale_saved_role_does_not_lock_the_user_before_the_github_token(fresh_session, monkeypatch):
+    from sqlalchemy import text
+
+    from code_mortis.integrations import github
+
+    user_id = fresh_session["user"].id
+    with transaction() as db:
+        db.get(User, user_id).role = "member"  # Saved before the membership became admin.
+        db.add(PersonalApiToken(id="repo", user_id=user_id, name="r", token_hash=digest("r"), prefix="cm_pat_r",
+                                scopes=["reviews:read"], repository_ids=[22], created_at=now(),
+                                expires_at=now() + timedelta(days=1)))
+    original = github.user_token
+
+    def user_token(db, user):
+        # github.user_token locks the user in its own transaction; a lock held by the caller blocks it forever.
+        with transaction() as other:
+            other.execute(text("SET LOCAL lock_timeout = '1s'"))
+            other.scalar(select(User.id).where(User.id == user.id).with_for_update())
+        return original(db, user)
+
+    monkeypatch.setattr(github, "user_token", user_token)
+    monkeypatch.setattr(github, "permission_request", lambda *args, **kwargs: {"permissions": {"pull": True}})
+    with transaction() as db:
+        user, _ = service.authorize(db, "repo", scope="reviews:read", repository_id=22)
+        assert user.role == "admin"
+
+
 def test_session_identity_rejects_bearer(pat_client):
     from code_mortis.api.dependencies import current_user
 
