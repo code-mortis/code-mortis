@@ -36,6 +36,6 @@ export const analyticsNumber = (value: number | null | undefined) => value == nu
 export const analyticsCompactNumber = (value: number | null | undefined) => value == null || Math.abs(value) < 1000 ? analyticsNumber(value) : value.toLocaleString("en", { notation: "compact", maximumFractionDigits: 1 }).replace("K", "k");
 export const analyticsPercent = (part: number, total: number) => total ? `${Math.round(part / total * 100)}%` : "No findings";
 export const analyticsLabel = (value: string) => ({
-  new: "New findings", repeated: "Repeated observations", rejected: "Not supported", withheld: "Withheld",
+  new: "New findings", merged: "Merged duplicates", repeated: "Repeated observations", rejected: "Not supported", withheld: "Withheld",
   pending: "Awaiting assessment", review: "Review", assessment: "Assessment", verification: "Fix verification", summary: "Summary",
 }[value] ?? value.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase()));

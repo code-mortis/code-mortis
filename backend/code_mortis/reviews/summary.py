@@ -53,6 +53,7 @@ from code_mortis.models import (
 )
 from code_mortis.reviews import context as review_context
 from code_mortis.reviews import planning, verification
+from code_mortis.reviews.assessment import merge_warning
 from code_mortis.schemas.common import RepoSettings, ReviewComment
 
 FOOTER = "<sub>Reviewed by [Code Mortis](https://codemortis.dev), a self-hosted pull request reviewer.</sub>"
@@ -578,6 +579,8 @@ def render(db, pr, run):
     if assessment:
         details.append(f"Assessment: {assessment['new_findings']} new validated finding(s), {assessment['withheld_candidates']} withheld candidate(s)."
                        + (" Assessment is incomplete." if assessment.get("incomplete") else ""))
+        if warning := merge_warning(run):
+            details.append(warning)
     parts.append("<details>\n<summary>Coverage and status</summary>\n\n" + "\n\n".join(details) + "\n\n</details>")
     prompt = fix_section(snapshots) if run.summary.get("settings", run.config["settings"]).get("ai_fix_prompts_enabled", False) else ""
     if prompt:

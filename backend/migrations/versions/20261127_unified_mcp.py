@@ -39,9 +39,13 @@ def upgrade():
         UPDATE mcp_authorizations SET expires_at = LEAST(expires_at, now())
         WHERE domain != 'unified'
     """)
+    # `revoke_work` reads this table through the current models, which 20261223_candidate_duplicate_of extends.
+    op.execute("ALTER TABLE review_candidates ADD COLUMN IF NOT EXISTS duplicate_of VARCHAR(36)")
     retire_grants(is_legacy=True)
 
 
 def downgrade():
+    # A longer downgrade dropped the column before this step.
+    op.execute("ALTER TABLE review_candidates ADD COLUMN IF NOT EXISTS duplicate_of VARCHAR(36)")
     retire_grants(is_legacy=False)
     op.drop_column("mcp_grants", "repository_ids_by_group")

@@ -201,12 +201,13 @@ def answer_engine_requests(monkeypatch, stub):
     monkeypatch.setattr(workflow_inference, "execute", execute)
 
 
-def route_engine_requests(monkeypatch, fake):
+def route_engine_requests(monkeypatch, fake, merge=None):
     """Answer each request of an Engine verification or assessment workflow with `fake`.
 
     `fake` has the earlier signature of `verification.mortis_verify` and returns the complete result with
     quoted evidence, and its usage. The Engine still builds the context, validates the result and repairs
     it; only the durable request is replaced. The fixture repository has no Git objects to fetch.
+    `merge(context)` answers the duplicate merge with `(result, usage)`; the default finds no duplicates.
     """
     from mortis_engine.review.context import source_id
     from mortis_engine.schemas import Response
@@ -225,6 +226,9 @@ def route_engine_requests(monkeypatch, fake):
                 run_id=None, authorize=None, budget_demand=None, **_):
         request, accept = prepared
         key = task_key.removesuffix(":repair")
+        if key.startswith("dedupe:"):
+            value, usage = merge(contexts[key]) if merge else ({"groups": []}, {"tokens": 0})
+            return accept(Response(output=value)), usage
         refute = key.endswith(":refute")
         owner, _, round = key.removesuffix(":refute").rpartition(":")
         value, usage = fake(

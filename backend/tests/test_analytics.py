@@ -242,10 +242,11 @@ def test_usage_records_for_large_run_scope():
     template = {
         "pr_id": "pr", "status": "completed", "started_at": AT, "pipeline": 2,
         "model": "model-a", "effort": "high", "tokens": 0, "summary_status": None, "summary_retry": None,
+        "finding_merge": None,
     }
     # Simulate all-time results without needing to persist thousands of irrelevant runs.
     runs = [dict(template, id=f"historical-{index}") for index in range(32_767)]
-    runs.append(dict(template, id="run", tokens=100))
+    runs.append(dict(template, id="run", tokens=100, finding_merge={"tokens": 7, "errors": []}))
     with transaction() as db:
         run(db)
         run(db, "outside")
@@ -257,7 +258,7 @@ def test_usage_records_for_large_run_scope():
         db.flush()
         totals = usage_totals(usage_records(db, runs))
 
-    assert (totals.total_runs, totals.known_reports, totals.tokens) == (32_768, 32_770, 123)
+    assert (totals.total_runs, totals.known_reports, totals.tokens) == (32_768, 32_771, 130)
 
 
 def test_partial_usage_excludes_incomplete_samples_and_reservations(client, github_stub):
@@ -351,14 +352,15 @@ def test_review_coverage_assessments_and_duration(client):
         run(db)
         run(db, "legacy", config={}, report={}, finished_at=AT + timedelta(seconds=120))
         for index, (status, result, linked, new) in enumerate([
-            ("completed", {}, True, True), ("completed", {}, True, False),
+            ("completed", {}, True, True), ("completed", {}, True, False), ("completed", {}, True, False),
             ("completed", {"verdict": "rejected"}, False, False),
             ("failed", None, False, False), ("queued", None, False, False),
         ]):
             if index == 0:
                 finding(db)
             db.add(ReviewCandidate(run_id="run", position=index, snapshot={}, status=status, result=result,
-                                   finding_id="finding" if linked else None, is_new=new))
+                                   finding_id="finding" if linked else None, is_new=new,
+                                   duplicate_of="finding" if index == 1 else None))
     result = get(client, "reviews")
     assert result["median_duration_seconds"] == 90
     assert result["duration_samples"] == 2
@@ -367,7 +369,7 @@ def test_review_coverage_assessments_and_duration(client):
     }
     assert result["coverage_missing_runs"] == 1
     assert result["assessment_missing_runs"] == 1
-    assert [row["count"] for row in result["assessments"]] == [1] * 5
+    assert [row["count"] for row in result["assessments"]] == [1] * 6
 
 
 @pytest.mark.parametrize(("durations", "expected"), [([], None), ([0], 0), ([60, 120, 360], 180)])

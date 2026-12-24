@@ -65,6 +65,9 @@ class DurableSession(Session):
         self.context = context  # The input of the requests that this call sends, also of a repair.
         return await super().ask(stage, key, context=context, **request)
 
+    def execute(self, *args, **options):
+        return workflow_inference.execute(*args, **options)
+
     async def send(self, stage, key, request, *, client, timeout_at, token_budget, stopped, accept):
         if time.monotonic() >= timeout_at:
             # The check of `Session._attempt`, which this method replaces: no request after the deadline.
@@ -78,7 +81,7 @@ class DurableSession(Session):
         timeout = max(1, timeout_at - time.monotonic()) if timeout_at != float("inf") else None
         try:
             value, usage = await asyncio.to_thread(
-                workflow_inference.execute, self.durable_connection, self.credentials, None, instructions=None, schema=None,
+                self.execute, self.durable_connection, self.credentials, None, instructions=None, schema=None,
                 validator=None, prepared=(request, accept), claim=self.claim, task_key=key, stopped=self.stopped,
                 token_budget=self.allowance(token_budget), timeout=timeout, **self.task(stage, key))
         except Exception as exc:

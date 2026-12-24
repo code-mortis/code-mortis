@@ -109,10 +109,12 @@ def assessment_done(db, run, error=None):
     if error:
         assessment.withhold_pending(db, run, error)
     rows = list(db.scalars(select(ReviewCandidate).where(ReviewCandidate.run_id == run.id)))
-    amounts = [item.usage.get("tokens", 0 if not item.usage else None) for item in rows]
-    amounts += [attempt["usage"].get("tokens", 0 if not attempt["usage"] else None) for item in rows for attempt in item.attempts]
-    outcome = "skipped" if status not in {"completed", "partial"} else "partial" if any(row.status != "completed" for row in rows) else "completed"
-    update(run, "assessment", outcome, tokens=usage(amounts), error=None if outcome == "completed" else error,
+    merge_warning = assessment.merge_warning(run)
+    if merge_warning and not error:
+        error = merge_warning + " " + run.progress["finding_merge"]["errors"][0]
+    outcome = ("skipped" if status not in {"completed", "partial"} else "partial" if merge_warning
+               or any(row.status != "completed" for row in rows) else "completed")
+    update(run, "assessment", outcome, tokens=usage(assessment.recorded_tokens(db, run)), error=None if outcome == "completed" else error,
            waiting_for=None)
 
 

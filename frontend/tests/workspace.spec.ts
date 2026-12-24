@@ -452,7 +452,7 @@ function fixtureRevision(value: unknown) {
 }
 
 function candidateOutcome(candidate: Schema["CandidateOut"]) {
-  return candidate.finding_id ? candidate.is_new ? "new" : "repeated" : candidate.result?.verdict === "rejected" ? "rejected" : ["queued", "running", "found"].includes(candidate.status) ? "pending" : "withheld";
+  return candidate.duplicate_of ? "merged" : candidate.finding_id ? candidate.is_new ? "new" : "repeated" : candidate.result?.verdict === "rejected" ? "rejected" : ["queued", "running", "found"].includes(candidate.status) ? "pending" : "withheld";
 }
 
 function candidatePage(candidates: Schema["CandidateOut"][], params: URLSearchParams): Schema["CandidatePage"] {
@@ -2095,7 +2095,7 @@ test("review stage card keeps a fixed layout through every stage and terminal st
     publication_error: null, check_enabled: false, config: { ...run.config, pipeline_version: 2 },
     summary: { status: "pending", tokens: 0, limited_context: false }, stages: {} };
   await mock(page, { run: state, assessment: { candidates: 7, pending: 4, incomplete: 0,
-    new_findings: 2, repeated_observations: 1, rejected_candidates: 0, withheld_candidates: 0, failed: 0, skipped: 0, published_comments: 0 } });
+    new_findings: 2, merged_duplicates: 0, repeated_observations: 1, rejected_candidates: 0, withheld_candidates: 0, failed: 0, skipped: 0, published_comments: 0 } });
   let height = 0;
   const steps: [string, string | null, string, string][] = [
     ["queued", null, "Waiting to start", "—"],
@@ -2156,7 +2156,7 @@ test("assessment progress counts candidates while polling instead of completed r
   const state: Partial<Run> = { status: "running", report: null, progress: { selected: 45, completed: 45 },
     stages: { ocr: { status: "completed", tokens: 100 }, assessment: { status: "running", tokens: 0 },
       verification: { status: "completed", tokens: 20 }, summary: { status: "completed", tokens: 10 } } };
-  const assessment: Schema["AssessmentSummary"] = { candidates: 7, pending: 7, incomplete: 0, new_findings: 0, repeated_observations: 0,
+  const assessment: Schema["AssessmentSummary"] = { candidates: 7, pending: 7, incomplete: 0, new_findings: 0, merged_duplicates: 0, repeated_observations: 0,
     rejected_candidates: 0, withheld_candidates: 0, failed: 0, skipped: 0, published_comments: 0 };
   const options = { run: state, assessment: assessment as Schema["AssessmentSummary"] | null };
   await mock(page, options);
@@ -2340,7 +2340,7 @@ test("parallel stage details preserve an open popover while the run refreshes", 
 
 for (const withStages of [true, false]) {
   test(`assessment stays Running until processing finishes (${withStages ? "stages" : "legacy"})`, async ({ page }, info) => {
-    const assessment = { candidates: 3, new_findings: 0, repeated_observations: 0, rejected_candidates: 0,
+    const assessment = { candidates: 3, new_findings: 0, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 0,
       withheld_candidates: 1, pending: 2, incomplete: 1, failed: 0, skipped: 0, published_comments: 0 };
     const currentRun: Partial<Run> = { status: "running", publication: "pending", publication_error: null,
       stages: withStages ? {
@@ -3296,7 +3296,7 @@ test("run tabs and independent finding and assessment filters survive shared URL
   const candidates: Schema["CandidateOut"][] = [{ id: "failed", snapshot: { path: "src/client.ts", content: "Timeout proposal.", severity: "low", category: "security" },
     status: "failed", result: null, finding_id: null, is_new: false, error: "Assessment timed out", assessment_only: false, retryable: false }];
   await mock(page, { candidates,
-    assessment: { candidates: 1, new_findings: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 1, pending: 0, incomplete: 1, failed: 0, skipped: 0, published_comments: 0 },
+    assessment: { candidates: 1, new_findings: 0, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 1, pending: 0, incomplete: 1, failed: 0, skipped: 0, published_comments: 0 },
     occurrences: [{ finding_id: "finding", inline_line: 46, snapshot: { ...finding, severity: "high", category: "bug" } }],
   });
   const requests: URLSearchParams[] = [];
@@ -3404,7 +3404,7 @@ test("a running review lists found candidates and verified fixes with their GitH
     candidates: [{ id: "found:task:0", snapshot: { path: "src/found.ts", start_line: 3, end_line: 3, content: "Found while the review runs.", severity: "high", category: "bug" },
       status: "found", result: null, finding_id: null, is_new: false, error: null, assessment_only: false, retryable: false }],
     assessment: { candidates: 1, pending: 0, incomplete: 0, withheld_candidates: 0, rejected_candidates: 0,
-      new_findings: 0, repeated_observations: 0, failed: 0, skipped: 0, published_comments: 0 },
+      new_findings: 0, merged_duplicates: 0, repeated_observations: 0, failed: 0, skipped: 0, published_comments: 0 },
     resolved: [fixed("done", "Resolved on GitHub."), fixed("waiting", "Waiting for GitHub."), fixed("awaiting", "Waiting for the review."), fixed("skipped", "Seen again.")],
     resolvedStates: { done: { resolution_state: "resolved" }, waiting: { resolution_state: "resolving" }, awaiting: { resolution_state: "awaiting_review" },
       skipped: { resolution_state: "not_resolved", resolution_error: "Assessment observed it again." } },
@@ -3709,7 +3709,7 @@ test("run finding result filters combine with other filters and survive navigati
     { finding_id: "legacy", snapshot: finding, inline_line: 46, is_new: null, current_status: "open" },
     { finding_id: "unknown", snapshot: finding, inline_line: 46, is_new: false, current_status: null },
   ];
-  await mock(page, { occurrences, assessment: { candidates: 0, new_findings: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 0, pending: 0, incomplete: 0, failed: 0, skipped: 0, published_comments: 0 } });
+  await mock(page, { occurrences, assessment: { candidates: 0, new_findings: 0, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 0, pending: 0, incomplete: 0, failed: 0, skipped: 0, published_comments: 0 } });
   await page.goto("/runs/run?assessment_outcome=withheld&outcome=invalid");
   const list = page.getByRole("region", { name: "Findings at this run", exact: true });
   await expect(list.getByRole("button")).toHaveCount(6);
@@ -4062,7 +4062,7 @@ test("review run polls file progress without moving the stage layout", async ({ 
 });
 
 test("review run retains live progress and recovery actions while evidence is pending", async ({ page }, info) => {
-  const requests = await mock(page, { run: { status: "running", publication: "pending", publication_error: null, report: null, finished_at: null, check_enabled: false, progress: { selected: 8, completed: 3 } }, occurrences: [], assessment: { candidates: 0, new_findings: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 0, pending: 0, incomplete: 0, failed: 0, skipped: 0, published_comments: 0 } });
+  const requests = await mock(page, { run: { status: "running", publication: "pending", publication_error: null, report: null, finished_at: null, check_enabled: false, progress: { selected: 8, completed: 3 } }, occurrences: [], assessment: { candidates: 0, new_findings: 0, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 0, pending: 0, incomplete: 0, failed: 0, skipped: 0, published_comments: 0 } });
   await page.goto("/runs/run");
   await expect(page.getByRole("tab", { name: "Findings 0", exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: "Review outcome" })).toHaveCount(0);
@@ -5884,7 +5884,7 @@ test("candidate assessment separates withheld claims from repeated findings", as
   const requests = await mock(page, {
     run: { status: "completed", publication: "no_new_comments", publication_error: null,
       check_status: "completed", check_conclusion: "neutral", check_pending: false, check_error: null },
-    assessment: { candidates: 2, new_findings: 0, repeated_observations: 1, rejected_candidates: 0, withheld_candidates: 1,
+    assessment: { candidates: 2, new_findings: 0, merged_duplicates: 0, repeated_observations: 1, rejected_candidates: 0, withheld_candidates: 1,
       pending: 0, incomplete: 1, failed: 0, skipped: 0, published_comments: 0 },
     candidates: [
       { id: "repeat", snapshot: { ...finding, content: "Same defect with different wording." },
@@ -5904,8 +5904,8 @@ test("candidate assessment separates withheld claims from repeated findings", as
   await expect(page.getByText("No additional GitHub comments were needed.", { exact: true })).toHaveCount(0);
   await page.getByRole("tab", { name: /Assessment/ }).click();
   const totals = page.getByRole("region", { name: "Candidate assessment", exact: true }).locator("dl");
-  await expect(totals.locator("dt")).toHaveText(["validated findings", "repeated", "not supported", "withheld", "comments published"]);
-  await expect(totals.locator("dd")).toHaveText(["0", "1", "0", "1", "0"]);
+  await expect(totals.locator("dt")).toHaveText(["validated findings", "merged duplicates", "repeated", "not supported", "withheld", "comments published"]);
+  await expect(totals.locator("dd")).toHaveText(["0", "0", "1", "0", "1", "0"]);
   await expect(page.getByRole("region", { name: "Review stage updates" }).getByText("Partial", { exact: true })).toBeVisible();
   const publication = page.getByRole("region", { name: "GitHub publication", exact: true });
   await page.getByRole("region", { name: "Review stage updates" }).getByRole("status").focus();
@@ -5965,15 +5965,15 @@ test("assessment summary separates not supported and withheld to match the cards
     finding_id: index < 3 ? `finding-${index}` : null, is_new: index < 3, error: null, assessment_only: false, retryable: index === 9,
   }));
   const writes = await mock(page, { candidates, assessment: {
-    candidates: 10, new_findings: 3, repeated_observations: 0, rejected_candidates: 5,
+    candidates: 10, new_findings: 3, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 5,
     withheld_candidates: 2, pending: 0, incomplete: 2, failed: 0, skipped: 0, published_comments: 3,
   } });
   await page.goto("/runs/run?tab=assessment");
   const assessment = page.getByRole("region", { name: "Candidate assessment", exact: true });
   await expect(assessment.locator("dl dt")).toHaveText([
-    "validated findings", "repeated", "not supported", "withheld", "comments published",
+    "validated findings", "merged duplicates", "repeated", "not supported", "withheld", "comments published",
   ]);
-  await expect(assessment.locator("dl dd")).toHaveText(["3", "0", "5", "2", "3"]);
+  await expect(assessment.locator("dl dd")).toHaveText(["3", "0", "0", "5", "2", "3"]);
   await expect(assessment.getByRole("button", { name: /New validated finding/ })).toHaveCount(3);
   await expect(assessment.getByRole("button", { name: /Not supported/ })).toHaveCount(5);
   await expect(assessment.getByRole("button", { name: /Withheld/ })).toHaveCount(2);
@@ -5991,6 +5991,7 @@ test("assessment result tooltips preserve card activation and keyboard access", 
   };
   const outcomes = [
     { label: "New validated finding", description: "Confirmed by evidence and saved as a new finding.", finding_id: "finding", is_new: true },
+    { label: "Merged duplicate", description: "Reports the same problem as another finding of this review.", finding_id: "finding", duplicate_of: "finding" },
     { label: "Repeated observation", description: "Matches an existing finding from review history.", finding_id: "finding" },
     { label: "Not supported", description: "The evidence did not support this proposed issue.", result },
     { label: "Withheld", description: "Not accepted as a finding because assessment was uncertain or incomplete." },
@@ -6001,7 +6002,7 @@ test("assessment result tooltips preserve card activation and keyboard access", 
   const writes = await mock(page, { candidates: outcomes.map((outcome, index) => ({
     id: `result-${index}`, snapshot: { path: `src/result-${index}.ts`, content: `Proposal ${index}` },
     status: "completed", result: null, finding_id: null, is_new: false, error: null, assessment_only: false, retryable: false, ...outcome,
-  })), assessment: { candidates: 7, new_findings: 1, repeated_observations: 1, rejected_candidates: 1, withheld_candidates: 1,
+  })), assessment: { candidates: 8, new_findings: 1, merged_duplicates: 1, repeated_observations: 1, rejected_candidates: 1, withheld_candidates: 1,
     pending: 3, incomplete: 0, failed: 0, skipped: 0, published_comments: 0 } });
   await page.goto("/runs/run?tab=assessment");
   for (const [index, { label, description, status }] of outcomes.entries()) {
@@ -6050,7 +6051,7 @@ test(`${merged ? "merged PR " : ""}${failure} assessment retry preserves its pre
   const writes = await mock(page, { candidates: [candidate],
     overview: { state: merged ? "merged" : "open" },
     run: { engine: "mortis", status: "completed", publication: "no_new_comments", publication_error: null },
-    assessment: { candidates: 1, new_findings: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 1,
+    assessment: { candidates: 1, new_findings: 0, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 1,
       pending: 0, incomplete: 1, failed: 0, skipped: 0, published_comments: 0 },
   });
   let release!: () => void;
@@ -6110,7 +6111,7 @@ test("assessment explains when it is waiting for verification history", async ({
       ocr: { status: "completed", tokens: 100 }, assessment: { status: "waiting", tokens: 0, waiting_for: "verification" },
       verification: { status: "running", tokens: 0 }, summary: { status: "completed", tokens: 25 },
     } }, assessment: { candidates: 1, pending: 1, incomplete: 0, withheld_candidates: 0, rejected_candidates: 0,
-      new_findings: 0, repeated_observations: 0, failed: 0, skipped: 0, published_comments: 0 },
+      new_findings: 0, merged_duplicates: 0, repeated_observations: 0, failed: 0, skipped: 0, published_comments: 0 },
   });
   await page.goto("/runs/run?tab=assessment&candidate=waiting");
   const sheet = page.getByRole("dialog", { name: "Assessment details" });
@@ -6128,7 +6129,7 @@ test("assessment retry shows server errors without discarding the failed attempt
   await mock(page, { candidates: [{ id: "failed", snapshot: { content: "Failed proposal." },
     status: "failed", result: null, finding_id: null, is_new: false, error: "Assessment timed out", assessment_only: false, retryable: true }],
     run: { engine: "mortis", status: "completed", publication: "no_new_comments", publication_error: null },
-    assessment: { candidates: 1, new_findings: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 1,
+    assessment: { candidates: 1, new_findings: 0, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 1,
       pending: 0, incomplete: 1, failed: 0, skipped: 0, published_comments: 0 },
   });
   await page.route("**/api/v1/runs/run/candidates/failed/retry", (route) => route.fulfill({
@@ -6148,7 +6149,7 @@ test("read-only users cannot retry technical assessment failures", async ({ page
   await mock(page, { canWrite: false, candidates: [{ id: "failed", snapshot: { content: "Failed proposal." },
     status: "failed", result: null, finding_id: null, is_new: false, error: "Assessment timed out", assessment_only: false, retryable: true }],
     run: { engine: "mortis", status: "completed", publication: "no_new_comments", publication_error: null },
-    assessment: { candidates: 1, new_findings: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 1,
+    assessment: { candidates: 1, new_findings: 0, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 1,
       pending: 0, incomplete: 1, failed: 0, skipped: 0, published_comments: 0 },
   });
   await page.goto("/runs/run");
@@ -6164,7 +6165,7 @@ test("original proposal Markdown filters unsafe link protocols before rendering 
   ];
   const safe = [["https", "https://example.com"], ["http", "http://example.com"], ["email", "mailto:review@example.com"],
     ["relative", "/repositories/22"], ["fragment", "#evidence"]];
-  await mock(page, { assessment: { candidates: 1, new_findings: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 1,
+  await mock(page, { assessment: { candidates: 1, new_findings: 0, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 1,
     pending: 0, incomplete: 1, failed: 0, skipped: 0, published_comments: 0 }, candidates: [{ id: "proposal", snapshot: { content: "Proposed links.\n\n"
     + [...unsafe, ...safe].map(([name, href]) => `[${name}](${href})`).join("\n\n")
     + '\n\n<img src=x onerror="alert(1)">\n\n<script>alert(1)</script>',
@@ -6189,7 +6190,7 @@ test("assessment search keeps its debounce deadline when polling updates the lis
   const candidates: Schema["CandidateOut"][] = [{ id: "pending", snapshot: finding,
     status: "running", result: null, finding_id: null, is_new: false, error: null, assessment_only: false, retryable: false }];
   await mock(page, { candidates, run: { status: "running", finished_at: null },
-    assessment: { candidates: 1, new_findings: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 0,
+    assessment: { candidates: 1, new_findings: 0, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 0,
       pending: 1, incomplete: 0, failed: 0, skipped: 0, published_comments: 0 } });
   let releasePoll!: () => void;
   const poll = new Promise<void>((resolve) => { releasePoll = resolve; });
@@ -6228,7 +6229,7 @@ test("candidate assessment exposes errors and complete highlighted evidence", as
   const source = "while True:\n    retry()";
   await mock(page, {
     run: { ...run, status: "completed", publication: "published", publication_error: null },
-    assessment: { candidates: 2, new_findings: 1, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 1,
+    assessment: { candidates: 2, new_findings: 1, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 1,
       pending: 0, incomplete: 1, failed: 0, skipped: 0, published_comments: 0 },
     candidates: [
       { id: "failed", snapshot: { path: "backend/client.py", start_line: 12, content: "Connection failure." },
@@ -6328,7 +6329,7 @@ for (const failure of assessmentErrors) {
   test(`assessment sheet explains ${failure.name} and preserves copyable diagnostics`, async ({ page }, info) => {
     await mock(page, {
       run: { ...run, status: "completed", publication: "no_new_comments", publication_error: null },
-      assessment: { candidates: 1, new_findings: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 1,
+      assessment: { candidates: 1, new_findings: 0, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 1,
         pending: 0, incomplete: 1, failed: 0, skipped: 0, published_comments: 0 },
       candidates: [{ id: "failed", snapshot: { path: "frontend/src/settings.tsx", start_line: 525, content: "Proposed finding." },
         status: "failed", result: null, finding_id: null, is_new: false, error: failure.error, assessment_only: false, retryable: true }],
@@ -6398,7 +6399,7 @@ test("assessment sheet preserves polling, full evidence, and focus on narrow scr
   const currentRun: Partial<Run> = { status: "running", publication: "pending", publication_error: null };
   const requests = await mock(page, {
     run: currentRun, canWrite: false, candidates: [candidate],
-    assessment: { candidates: 1, new_findings: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 0, pending: 1, incomplete: 0, failed: 0, skipped: 0, published_comments: 0 },
+    assessment: { candidates: 1, new_findings: 0, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 0, pending: 1, incomplete: 0, failed: 0, skipped: 0, published_comments: 0 },
   });
   let listReads = 0;
   let detailReads = 0;
@@ -6464,7 +6465,7 @@ for (const status of [401, 403, 404]) {
       finding_id: "finding", is_new: true, error: null,
     };
     await mock(page, { candidates: [candidate], assessment: {
-      candidates: 1, new_findings: 1, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 0,
+      candidates: 1, new_findings: 1, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 0,
       pending: 1, incomplete: 0, failed: 0, skipped: 0, published_comments: 0,
     } });
     let denied = false;
@@ -6504,7 +6505,7 @@ test("assessments paginate on the backend and reset pages when filters change", 
     status: "completed", result: null, finding_id: index === 22 ? "finding" : null, is_new: index === 22, error: null, assessment_only: false, retryable: false,
   }));
   const writes = await mock(page, { candidates,
-    assessment: { candidates: 23, new_findings: 1, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 22, pending: 0, incomplete: 0, failed: 0, skipped: 0, published_comments: 1 },
+    assessment: { candidates: 23, new_findings: 1, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 22, pending: 0, incomplete: 0, failed: 0, skipped: 0, published_comments: 1 },
   });
   const requests: URLSearchParams[] = [];
   page.on("request", (request) => {
@@ -6583,7 +6584,7 @@ test("assessment pages preserve loaded cards on failure and hide them on access 
     id: `candidate-${index}`, snapshot: { path: `src/file-${index}.ts`, content: `Saved proposal ${index}` },
     status: "completed", result: null, finding_id: null, is_new: false, error: null, assessment_only: false, retryable: false,
   }));
-  await mock(page, { candidates, assessment: { candidates: 21, new_findings: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 21, pending: 0, incomplete: 0, failed: 0, skipped: 0, published_comments: 0 } });
+  await mock(page, { candidates, assessment: { candidates: 21, new_findings: 0, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 21, pending: 0, incomplete: 0, failed: 0, skipped: 0, published_comments: 0 } });
   let failure = 502;
   await page.route("**/api/v1/runs/run/candidates?**", (route) => failure
     ? route.fulfill({ status: failure, json: { detail: failure === 403 ? "Repository access revoked" : "Assessments temporarily unavailable" } })
@@ -6614,7 +6615,7 @@ for (const status of ["running", "completed"]) {
   test(`empty candidate assessment explains ${status} review`, async ({ page }) => {
     await mock(page, {
       run: { ...run, status, publication: status === "running" ? "pending" : "no_new_comments", publication_error: null },
-      assessment: { candidates: 0, new_findings: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 0,
+      assessment: { candidates: 0, new_findings: 0, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 0,
         pending: 0, incomplete: 0, failed: 0, skipped: 0, published_comments: 0 },
       candidates: [],
     });
@@ -7284,7 +7285,7 @@ test("run shows failed fix verification beside assessment with a keyboard toolti
     status: "completed", publication: "published", publication_error: null,
     check_pending: false, check_error: null, check_status: "completed", check_conclusion: "neutral",
     progress: { verification: { failed: 3, sync_failed: 8, resolved: 2 } },
-  }, assessment: { candidates: 10, new_findings: 0, repeated_observations: 1, rejected_candidates: 0, withheld_candidates: 9,
+  }, assessment: { candidates: 10, new_findings: 0, merged_duplicates: 0, repeated_observations: 1, rejected_candidates: 0, withheld_candidates: 9,
     pending: 0, incomplete: 9, failed: 0, skipped: 0, published_comments: 0 } });
   await page.goto("/runs/run");
   const warnings = page.getByRole("region", { name: "Review stage updates", exact: true });
@@ -7315,7 +7316,7 @@ for (const [name, verification] of [
 ] as const) {
   test(`run hides fix verification badge with ${name}`, async ({ page }) => {
     await mock(page, { run: { progress: { verification } }, assessment: {
-      candidates: 5, new_findings: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 5,
+      candidates: 5, new_findings: 0, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 5,
       pending: 0, incomplete: 5, failed: 0, skipped: 0, published_comments: 0,
     } });
     await page.goto("/runs/run");
@@ -9294,7 +9295,7 @@ function auditCandidate(index=0): Schema["CandidateOut"] {
   return { id:`audit-${index}`,snapshot:{path:`src/audit-${index}.ts`,content:`Audit proposal ${index}`,severity:"high",category:"bug"},status:"running",result:null,finding_id:null,is_new:false,error:null,assessment_only: false, retryable:false };
 }
 function auditSummary(count=1): Schema["AssessmentSummary"] {
-  return {candidates:count,new_findings:0,repeated_observations:0,rejected_candidates:0,withheld_candidates:0,pending:count,incomplete:0,failed: 0, skipped: 0, published_comments:0};
+  return {candidates:count,new_findings:0,merged_duplicates:0,repeated_observations:0,rejected_candidates:0,withheld_candidates:0,pending:count,incomplete:0,failed: 0, skipped: 0, published_comments:0};
 }
 function finish(candidate: Schema["CandidateOut"]) {
   candidate.status="completed";
@@ -10617,7 +10618,7 @@ test("historical OCR candidates keep failed evidence without offering another as
   const writes = await mock(page, { candidates: [{ id: "failed", snapshot: { content: "Historical failed proposal." },
     status: "failed", result: null, finding_id: null, is_new: false, error: "Saved OCR failure", assessment_only: false, retryable: true }],
     run: { engine: "ocr", status: "completed", publication: "no_new_comments", publication_error: null },
-    assessment: { candidates: 1, new_findings: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 1,
+    assessment: { candidates: 1, new_findings: 0, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 1,
       pending: 0, incomplete: 1, failed: 1, skipped: 0, published_comments: 0 },
   });
   await page.goto("/runs/run?tab=assessment");

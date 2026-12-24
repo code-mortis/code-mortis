@@ -363,7 +363,7 @@ def test_candidate_pages_show_validated_analysis_comments_before_save(seed, gith
     assert [item["id"] for item in page["items"]] == ["found:task-a:1", "found:task-a:0", "found:task-b:0"]
     assert {item["status"] for item in page["items"]} == {"found"}
     assert page["total"] == page["registered_total"] == 3
-    assert page["outcome_counts"] == {"new": 0, "repeated": 0, "rejected": 0, "withheld": 0, "pending": 3}
+    assert page["outcome_counts"] == {"new": 0, "merged": 0, "repeated": 0, "rejected": 0, "withheld": 0, "pending": 3}
     assert page["severity_counts"] == {"critical": 1, "high": 1, "medium": 0, "low": 1}
     assert page["category_counts"] == {"bug": 3}
     ordered = client.get(path, params={"ordering": "position"}).json()["items"]
@@ -451,7 +451,7 @@ def test_candidate_pages_filter_full_run_and_preserve_evidence(seed, github_stub
     path = "/api/v1/runs/run/candidates"
     first = client.get(path).json()
     assert first["total"] == first["registered_total"] == 25 and first["page_size"] == 10
-    assert first["outcome_counts"] == {"new": 1, "repeated": 1, "rejected": 1, "withheld": 21, "pending": 1}
+    assert first["outcome_counts"] == {"new": 1, "merged": 0, "repeated": 1, "rejected": 1, "withheld": 21, "pending": 1}
     assert first["severity_counts"] == {"critical": 0, "high": 13, "medium": 0, "low": 12}
     assert first["category_counts"] == {"bug": 23, "custom_rule": 1, "performance": 1}
     ids = []

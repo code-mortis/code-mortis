@@ -126,14 +126,14 @@ def connection_snapshot(connection: Connection, *, workflow=False) -> dict:
 
 
 UNSUPPORTED_POLICIES = planning.UNSUPPORTED_POLICIES
-SECOND_PASS = {"default": None, "off": False, "all": True, "candidates": "candidates"}
+SECOND_PASS = {"default": None, "off": False, "all": True, "candidates": "candidates", "parallel": "parallel"}
 
 
 def new_run_policies(options, *, compares):
     """Mortis Engine decides the policies of a new run. The App saves them with the run."""
     policies = run_policy.new_run(review_sensitivity=options["review_sensitivity"],
                                   second_pass=SECOND_PASS[options["second_pass"]], compares=compares)
-    second_pass = {False: "off", True: "all", "candidates": "candidates"}[policies["second_pass"]]
+    second_pass = {False: "off", True: "all"}.get(policies["second_pass"], policies["second_pass"])
     return {**policies, **dict.fromkeys(UNSUPPORTED_POLICIES), "second_pass": second_pass}
 
 
@@ -917,7 +917,7 @@ def assessed_publication_plan(db, run, *, append=False):
             return
         body = (
             f"Code Mortis review: **{run.status}**. {counts.new_findings} new validated finding(s), "
-            f"{counts.repeated_observations} repeated observation(s), "
+            f"{counts.merged_duplicates} merged duplicate(s), {counts.repeated_observations} repeated observation(s), "
             f"{counts.rejected_candidates} not supported candidate(s), "
             f"{counts.withheld_candidates} withheld candidate(s).\n\n"
             f"This batch contains {len(comments)} inline comment(s) and {len(unanchored)} summary finding(s).\n\n"
@@ -925,6 +925,8 @@ def assessed_publication_plan(db, run, *, append=False):
         )
         if run.status == "partial" or counts.incomplete:
             body += "\n\nCoverage or assessment is incomplete. This is not a clean review of the entire PR."
+        if merge_warning := assessment.merge_warning(run):
+            body += "\n\n" + merge_warning
         if pr_summary.ready_to_sync(run):
             body = ""
         if unanchored:

@@ -838,7 +838,7 @@ function AssessmentPanel({ candidate, headSha, runId, canRetry, waitingForVerifi
   const { snapshot, result } = candidate;
   const path = String(snapshot.path ?? "Path not recorded");
   const slash = path.lastIndexOf("/");
-  const heading = candidate.finding_id ? candidate.is_new ? "Why it was validated" : "Why it is repeated" : candidate.assessment_only && result?.verdict === "confirmed" ? "Why it was confirmed at the original commit" : result?.verdict === "rejected" ? "Why it was not supported" : "Why it was withheld";
+  const heading = candidate.finding_id ? candidate.is_new || candidate.duplicate_of ? "Why it was validated" : "Why it is repeated" : candidate.assessment_only && result?.verdict === "confirmed" ? "Why it was confirmed at the original commit" : result?.verdict === "rejected" ? "Why it was not supported" : "Why it was withheld";
   return <div className="flex min-h-0 flex-1 flex-col">
     <div className="shrink-0 space-y-3 px-6 pb-5">
       <div className="flex min-w-0 items-center gap-2.5">
@@ -1178,6 +1178,7 @@ function RunWorkspace({ detail, user, error, tick }: { detail: Schema["RunDetail
           {assessment ? <>
             <dl className="mt-3 flex flex-wrap gap-x-6 gap-y-2">{[
               ["validated findings", assessment.new_findings],
+              ["merged duplicates", assessment.merged_duplicates],
               ["repeated", assessment.repeated_observations],
               ["not supported", assessment.rejected_candidates],
               ["withheld", assessment.withheld_candidates],

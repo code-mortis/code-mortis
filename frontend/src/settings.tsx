@@ -137,11 +137,12 @@ export const reviewSensitivities = [
 export const secondPassOptions = [
   { value: "default", label: "Engine default" },
   { value: "off", label: "Off" },
+  { value: "parallel", label: "All files, at the same time" },
   { value: "candidates", label: "Files with first-pass findings" },
   { value: "all", label: "All reviewed files" },
 ] as const;
 export type SecondPass = (typeof secondPassOptions)[number]["value"];
-export const secondPassHint = "Runs a second discovery pass that looks for issues the first pass missed. It uses the same token budget, uses more tokens, and turns off incremental reviews. Engine default runs it on files with first-pass findings, but never in an automatic review while incremental reviews are on, even when no earlier review exists.";
+export const secondPassHint = "Runs a second discovery pass that looks for issues the first pass missed. It uses the same token budget, uses more tokens, and turns off incremental reviews. Engine default reads all files twice at the same time, but never in an automatic review while incremental reviews are on, even when no earlier review exists.";
 
 export function ExecutionLimitField({ id, label, hint, min, max, value, fallback, unsetLabel = "Unlimited", onChange, onInvalidDraft }: {
   id: string;

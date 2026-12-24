@@ -278,7 +278,7 @@ class OrganizationReviewDefaults(StrictModel):
     effort: Literal["low", "medium", "high"] = "medium"
     review_sensitivity: Literal["low_noise", "balanced", "broad"] = "balanced"
     # New repositories follow the Engine default. RepoSettings keeps "off" for repositories saved without a value.
-    second_pass: Literal["default", "off", "all", "candidates"] = "default"
+    second_pass: Literal["default", "off", "all", "candidates", "parallel"] = "default"
     language: str = Field(default="English", min_length=1, max_length=100)
 
     @field_validator("model")
@@ -410,7 +410,7 @@ class RepoSettings(RunLimits):
     review_sensitivity: Literal["low_noise", "balanced", "broad"] = "balanced"
     # Optional second discovery pass: every analyzed unit, or only units whose first pass nominated a candidate.
     # "default" lets Mortis Engine decide when the run starts.
-    second_pass: Literal["default", "off", "all", "candidates"] = "off"
+    second_pass: Literal["default", "off", "all", "candidates", "parallel"] = "off"
     language: str = Field(default="English", min_length=1, max_length=100)
     exclusions: str = Field(default="", max_length=4000)
     background: str = Field(default="", max_length=20000)
@@ -784,6 +784,7 @@ class CandidateOut(ORMModel):
     result: AssessmentResult | None
     finding_id: str | None
     is_new: bool
+    duplicate_of: str | None = None
     error: str | None
     failure_reason: str | None = None
     attempts: list[CandidateAttemptOut] = Field(default_factory=list)
@@ -816,6 +817,7 @@ class AssessmentProgress(StrictModel):
 class AssessmentSummary(StrictModel):
     candidates: int = 0
     new_findings: int = 0
+    merged_duplicates: int = 0
     repeated_observations: int = 0
     rejected_candidates: int = 0
     withheld_candidates: int = 0
@@ -853,13 +855,13 @@ class RunPage(BaseModel):
     page_size: int = LIST_PAGE_SIZE
 
 
-CandidateOutcome = Literal["new", "repeated", "rejected", "withheld", "pending"]
+CandidateOutcome = Literal["new", "merged", "repeated", "rejected", "withheld", "pending"]
 
 
 class CandidateFilters(StrictModel):
     ordering: CandidateOrdering = "-severity"
     q: str = Field(default="", max_length=256)
-    outcome: list[CandidateOutcome] = Field(default_factory=list, max_length=5)
+    outcome: list[CandidateOutcome] = Field(default_factory=list, max_length=6)
     severity: list[Literal["critical", "high", "medium", "low"]] = Field(default_factory=list, max_length=4)
     category: list[Annotated[str, Field(min_length=1, max_length=50)]] = Field(default_factory=list, max_length=100)
     page: int = Field(default=1, ge=1, le=1000000)

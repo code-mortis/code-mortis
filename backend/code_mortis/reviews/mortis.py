@@ -39,7 +39,7 @@ from code_mortis.schemas.analysis import PlanSpec
 
 # The source tools of a new run. The Engine default adds symbol search; the App adopts it with evaluation evidence.
 SOURCE_TOOL_POLICY = "bounded-reads/v2"
-SECOND_PASS = {"off": False, "all": True, "candidates": "candidates"}
+SECOND_PASS = {"off": False, "all": True, "candidates": "candidates", "parallel": "parallel"}
 
 
 class HostFailure(ReviewStopped):
@@ -54,7 +54,9 @@ class ReviewSession(DurableSession):
         self.plan_id, self.prepared, self.second_pass = plan_id, prepared, second_pass
         self.outcomes = {1: {}, 2: {}}  # Discovery pass -> unit key -> the validated outcome.
         self.discovery_pass = 1
-        self.open = {batch.key: {unit.key for unit in batch.units} for batch in prepared}  # Batches of this pass.
+        # (discovery pass, unit keys) of each batch that can run now. Parallel looks run at the same time.
+        self.open = [(look, {unit.key for unit in batch.units}) for look in ((1, 2) if second_pass == "parallel" else (1,))
+                     for batch in prepared if look == 1 or not batch.error]
 
     def record(self, key, outcome, discovery_pass):
         """`on_outcome` of the Engine loop. A completed unit also saves its comments for the candidate list."""
@@ -71,11 +73,18 @@ class ReviewSession(DurableSession):
     def task(self, stage, key):
         if ":discovery:2" in key and self.discovery_pass == 1:
             self.discovery_pass = 2
-            self.open = {batch.key: {unit.key for unit in batch.units} for batch in native.second_pass_batches(
-                self.prepared, self.outcomes[1], self.second_pass)}
-        done = self.outcomes[self.discovery_pass]
+            self.open = [(2, {unit.key for unit in batch.units}) for batch in native.second_pass_batches(
+                self.prepared, self.outcomes[1], self.second_pass)]
         # Batches that still share the analysis budget, also those that did not start.
-        return {**super().task(stage, key), "budget_demand": max(1, sum(bool(units - done.keys()) for units in self.open.values()))}
+        return {**super().task(stage, key), "budget_demand": max(1, sum(
+            bool(units - self.outcomes[look].keys()) for look, units in self.open))}
+
+    def status(self, key):
+        """The state of a unit. With parallel looks it ends with the last look, and either look covers it."""
+        values = [self.outcomes[look].get(key) for look in {1, *(look for look, units in self.open if key in units
+                                                                 and self.discovery_pass == 1)}]
+        return ("running" if None in values else
+                "completed" if any(value["status"] == "completed" for value in values) else "failed")
 
     def usage(self, stage=None):
         with transaction() as db:
@@ -301,22 +310,21 @@ def review(full_name, number, base_sha, head_sha, connection, credentials, optio
         def report(_value):
             """The App progress of the analysis. The Engine reports when a batch starts or ends."""
             nonlocal last
-            first, items = session.outcomes[1], {}
+            items = {}
             for item in selection.selected:
-                values = [first.get(unit.key) for unit in item.units]
+                values = {session.status(unit.key) for unit in item.units}
                 items[item.path] = {"status": "reused" if item.path in reused
-                    else "failed" if item.error or any(value and value["status"] == "failed" for value in values)
-                    else "completed" if values and all(value and value["status"] == "completed" for value in values)
-                    else "running"}
+                    else "failed" if item.error or "failed" in values
+                    else "completed" if values == {"completed"} else "running"}
             value = {"phase": "analysis", "selected": len(selection.selected),
                 **({"discovery_pass": 2, "second_pass_units": {
-                    "selected": sum(len(units) for units in session.open.values()),
+                    "selected": sum(len(units) for _, units in session.open),
                     "completed": sum(value["status"] == "completed" for value in session.outcomes[2].values())}}
                    if session.discovery_pass == 2 else {}),
                 "completed": sum(value["status"] == "completed" for value in items.values()),
                 **({"reused": len(reused)} if reused else {}),
                 "failed": sum(value["status"] == "failed" for value in items.values()), "items": items,
-                "completed_units": sum(value["status"] == "completed" for value in first.values()),
+                "completed_units": sum(session.status(unit.key) == "completed" for batch in prepared for unit in batch.units),
                 "selected_units": sum(len(batch.units) for batch in prepared)}
             if value != last:
                 last = value

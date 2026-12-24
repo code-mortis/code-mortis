@@ -24,6 +24,8 @@ from test_review_flow import COMMENT, new_run, perform_review, remote
 
 from code_mortis import jobs
 from code_mortis.api.routers import members as members_routes
+from code_mortis.core import workflow_inference
+from code_mortis.core.analysis import ImmutableTaskError
 from code_mortis.core.db import now, transaction
 from code_mortis.core.errors import ReviewStopped
 from code_mortis.core.security import seal
@@ -135,7 +137,8 @@ def pipeline(seed, github_stub, monkeypatch):
     monkeypatch.setattr(github, "pages", lambda *a, **kwargs: copy.deepcopy(state["reviews"]))
     monkeypatch.setattr(mortis, "review", engine)
     monkeypatch.setattr(engine_assessment, "build_context", context)
-    route_engine_requests(monkeypatch, assess)
+    route_engine_requests(monkeypatch, assess, lambda context: state["merge"](context) if "merge" in state else (
+        {"groups": []}, {"tokens": 0}))
     state["assess"] = assess
     return state
 
@@ -847,7 +850,7 @@ def test_summary_separates_rejected_and_withheld_candidates(seed, github_stub, c
     response = client.get(f"/api/v1/runs/{identity}")
     assert response.status_code == 200
     assert response.json()["assessment"] == {
-        "candidates": 10, "new_findings": 3, "repeated_observations": 0,
+        "candidates": 10, "new_findings": 3, "merged_duplicates": 0, "repeated_observations": 0,
         "rejected_candidates": 5, "withheld_candidates": 2, "pending": 0,
         "incomplete": 2, "failed": 1, "skipped": 0, "published_comments": 0,
         "progress": {"completed": 9, "failed": 1, "skipped": 0},
@@ -1297,7 +1300,9 @@ def test_concurrent_assessments_serialize_canonical_assignment(pipeline):
         list(pool.map(perform_review, [first, second]))
     with transaction() as db:
         assert db.scalar(select(func.count()).select_from(Finding)) == 1
-        assert sorted(db.scalars(select(ReviewCandidate.status))) == ["completed", "skipped"]
+        # The review that saved last assessed again with the finding of the other one.
+        assert list(db.scalars(select(ReviewCandidate.status))) == ["completed", "completed"]
+        assert sorted(db.scalars(select(ReviewCandidate.is_new))) == [False, True]
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(reviews.publish_run, [first, second]))
     assert len(pipeline["reviews"]) == 1
@@ -1772,186 +1777,191 @@ def test_assessment_concurrency_uses_saved_limits_and_preserves_model(pipeline, 
         assert all(row.status == "completed" and row.usage == {"tokens": 25} for row in rows)
 
 
-def test_independent_batches_merge_transitive_conflicts():
-    rows = [SimpleNamespace(id=str(index), position=index) for index in range(4)]
-    keys = {"0": {("path", "a")}, "1": {("finding", "shared")},
-            "2": {("path", "a"), ("finding", "shared")}, "3": {("anchor", "independent")}}
-    assert [row.id for row in assessment.independent_batch(rows, keys, 4)] == ["0", "3"]
-    assert [row.id for row in assessment.independent_batch(rows[1:], keys, 4)] == ["1", "3"]
-
-
-@pytest.mark.parametrize("link", ["direct", "historical", "in_flight"])
-@pytest.mark.parametrize("budget", [None, 200_000])
-def test_parallel_assessments_refill_free_slots_and_wait_for_saved_related_history(pipeline, monkeypatch, link, budget):
-    first, *slow, citation_related, fifth = independent_comments(6)
-    related = {**first, "content": "Reworded finding"}
-    quote = "logger.error(api_key)"
-    if link != "historical":
-        citation_related = {**citation_related, "existing_code": quote}
-    pipeline["comments"] = [first, related, *slow, citation_related, fifth]
+def merge_run(pipeline, comments, *, budget=None, legacy=False):
+    pipeline["comments"] = comments
     with transaction() as db:
         db.get(Repository, 22).settings = {"concurrency": 4, "assessment_token_budget": budget}
-    historical_id = new_run(assessed=True) if link == "historical" else None
     identity = new_run(assessed=True, parallel=True)
     with transaction() as db:
-        review_pipeline.update(db.get(ReviewRun, identity), "verification", "skipped", tokens=0)
-        if historical_id:
-            previous = db.get(ReviewRun, historical_id)
-            snapshot = {**citation_related, "source_sha": previous.head_sha}
-            finding = Finding(id="history-bridge", pr_id=previous.pr_id, fingerprint="history-bridge",
-                              path=snapshot["path"], content=snapshot["content"], severity="high", category="bug",
-                              start_line=7, end_line=7, last_seen_run_id=historical_id)
-            db.add(finding)
-            db.flush()
-            db.add(Occurrence(run_id=historical_id, finding_id=finding.id, snapshot=snapshot))
-            db.add(ReviewCandidate(run_id=historical_id, position=0, snapshot=snapshot, finding_id=finding.id,
-                                   status="completed", result={"verdict": "confirmed", "evidence": [
-                                       {"revision": "current", "path": "bridge.py", "quote": quote},
-                                   ]}))
-            previous.status = "completed"
-    barrier, lock, refilled, release = Barrier(4), Lock(), Event(), Event()
-    slow_contents = {item["content"] for item in slow}
-    replacement = citation_related if link == "in_flight" else fifth
-    waiting_contents = {related["content"]} if link == "in_flight" else {related["content"], citation_related["content"]}
-    quoting = {slow[0]["content"]} if link == "in_flight" else {first["content"], related["content"]}
-    started = []
-    active = peak = 0
-    original_context = engine_assessment.build_context
+        run = db.get(ReviewRun, identity)
+        review_pipeline.update(run, "verification", "skipped", tokens=0)
+        if legacy:
+            run.config = {**run.config, "settings": {key: value for key, value in run.config["settings"].items()
+                                                    if key not in {"_assessment_order_policy", "_finding_merge_policy"}}}
+    perform_review(identity)
+    return identity
 
-    def context_for(repo, env, run, snapshot, previous, stopped):
-        context = original_context(repo, env, run, snapshot, previous, stopped)
-        context["history"], context["prior_candidates"] = engine_assessment.related_history(
-            repo, env, run.head_sha, snapshot, previous, stopped,
-        )
-        return context
+
+def candidate_rows(db, identity):
+    return list(db.scalars(select(ReviewCandidate).where(ReviewCandidate.run_id == identity).order_by(ReviewCandidate.position)))
+
+
+@pytest.mark.parametrize("budget", [None, 200_000])
+def test_related_candidates_run_together_and_duplicates_merge_into_the_most_severe(pipeline, client, budget):
+    other = {**COMMENT, "path": "other.py", "content": "Separate defect"}
+    comments = [{**COMMENT, "severity": "medium"}, {**COMMENT, "content": "Reworded finding", "severity": "high"},
+                {**COMMENT, "content": "Distinct defect", "severity": "low"}, other]
+    barrier, merges = Barrier(4), []
 
     def respond(context):
-        nonlocal active, peak
-        content = context["finding"]["content"]
-        with lock:
-            started.append(content)
-            active += 1
-            peak = max(peak, active)
-        try:
-            if content == first["content"] or content in slow_contents:
-                barrier.wait(timeout=10)
-            if content in slow_contents:
-                assert release.wait(10)
-            if content == replacement["content"]:
-                refilled.set()
-                assert release.wait(10)
-            response = verdict(context)
-            if content in waiting_contents:
-                with transaction() as db:
-                    predecessor = db.scalar(select(ReviewCandidate).where(
-                        ReviewCandidate.run_id == identity, ReviewCandidate.position == 0,
-                    ))
-                    assert predecessor.status == "completed"
-                    # The request names each established finding by a reference, not by its ID.
-                    fingerprint = db.get(Finding, predecessor.finding_id).fingerprint
-                    response["finding_id"] = next(item["id"] for item in context["history"]
-                                                  if item["fingerprint"] == fingerprint)
-            if content in quoting:
-                response["evidence"][0].update(start_line=9, end_line=9, quote=quote)
-            return response
-        finally:
-            with lock:
-                active -= 1
+        barrier.wait(timeout=10)  # All four run at once, also the three on the same lines.
+        assert not context["history"] and not context["prior_candidates"]
+        return verdict(context, relationship="new", finding_id=None)
 
-    monkeypatch.setattr(engine_assessment, "build_context", context_for)
-    pipeline["respond"] = respond
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        future = executor.submit(perform_review, identity)
-        try:
-            assert refilled.wait(10)
-            with lock:
-                assert set(started) == slow_contents | {first["content"], replacement["content"]}
-                assert active == 4
-            with transaction() as db:
-                assert db.scalar(select(func.count()).select_from(Finding)) == int(bool(historical_id))
-                assert assessment.summary(db, db.get(ReviewRun, identity)).progress.completed == 1
-        finally:
-            release.set()
-        future.result(timeout=10)
-    assert peak == 4 and len(started) == len(pipeline["comments"])
+    def merge(context):
+        merges.append([item["content"] for item in context["findings"]])
+        return {"groups": [{"ids": ["F1", "F2"]}]}, {"tokens": 7}
+
+    pipeline.update(respond=respond, merge=merge)
+    identity = merge_run(pipeline, comments, budget=budget)
+    assert merges == [[item["content"] for item in comments[:3]]]
     with transaction() as db:
-        rows = list(db.scalars(select(ReviewCandidate).where(ReviewCandidate.run_id == identity)
-                              .order_by(ReviewCandidate.position)))
-        assert all(row.usage == {"tokens": 25} for row in rows)
-        assert rows[0].finding_id == rows[1].finding_id
-        if link == "in_flight":
-            assert [row.status for row in rows] == ["completed"] * 5 + ["skipped", "completed"]
-            assert rows[5].failure_reason == "history_changed" and rows[5].finding_id is None
-        else:
-            assert all(row.status == "completed" for row in rows)
-            assert rows[0].finding_id == rows[5].finding_id
+        run, rows = db.get(ReviewRun, identity), candidate_rows(db, identity)
+        assert [(row.is_new, bool(row.duplicate_of)) for row in rows] == [(False, True), (True, False), (True, False), (True, False)]
+        assert rows[0].duplicate_of == rows[0].finding_id == rows[1].finding_id
+        assert db.scalar(select(func.count()).select_from(Finding)) == 3
+        assert db.get(Finding, rows[1].finding_id).content == "Reworded finding"
+        assert db.scalar(select(func.count()).select_from(Occurrence)) == 3
+        assert run.stages["assessment"]["status"] == "completed" and run.stages["assessment"]["tokens"] == 4 * 25 + 7
+        counts = assessment.summary(db, run)
+        assert (counts.new_findings, counts.merged_duplicates, counts.repeated_observations) == (3, 1, 0)
+        assert assessment.remaining_budget(db, run) == (None if budget is None else budget - 107, True)
+    page = client.get(f"/api/v1/runs/{identity}/candidates?outcome=merged").json()
+    assert page["total"] == page["outcome_counts"]["merged"] == 1
+    assert page["items"][0]["duplicate_of"] == page["items"][0]["finding_id"]
 
 
-@pytest.mark.parametrize("distinct", [False, True])
-def test_parallel_assessments_keep_related_candidates_ordered(pipeline, distinct):
-    first, other = independent_comments(2)
-    pipeline["comments"] = [first, {**first, "content": "Reworded finding"}, other]
+@pytest.mark.parametrize("failure, tokens", [("invalid", 50 + 2 * 7), ("unknown", None), ("known", 50 + 7)])
+def test_a_failed_duplicate_merge_keeps_every_finding_and_the_stage_is_partial(pipeline, failure, tokens):
+    def merge(context):
+        if failure == "invalid":
+            return {"groups": [{"ids": ["F1", "F9"]}]}, {"tokens": 7}
+        raise verification.VerificationOutputError("The merge request failed.", {"tokens": 7 if failure == "known" else None})
+
+    pipeline.update(merge=merge, decision={"relationship": "new", "finding_id": None})
+    identity = merge_run(pipeline, [COMMENT, {**COMMENT, "content": "Reworded finding"}])
     with transaction() as db:
-        db.get(Repository, 22).settings = {"concurrency": 2, "token_budget": None}
-    barrier = Barrier(2)
+        run, rows = db.get(ReviewRun, identity), candidate_rows(db, identity)
+        assert all(row.status == "completed" and row.is_new and row.duplicate_of is None for row in rows)
+        assert db.scalar(select(func.count()).select_from(Finding)) == 2
+        stage = run.stages["assessment"]
+        assert stage["status"] == "partial" and "could not be merged" in stage["error"] and stage["tokens"] == tokens
+        # GitHub gets the real reason: every proposed finding was assessed, and none can be retried.
+        warning = assessment.merge_warning(run)
+        run.status, run.publication = "completed", "published"
+        payload = checks.check_payload(run, 2)
+        assert (payload["conclusion"], payload["output"]["title"]) == ("neutral", "Review complete")
+        assert warning in payload["output"]["summary"] and "retry eligible" not in payload["output"]["summary"]
+        assert warning in reviews.assessed_publication_plan(db, run)[0]["body"]
+
+
+def test_exact_repeats_and_earlier_findings_need_no_merge_request(pipeline):
+    pipeline.update(merge=lambda context: pytest.fail("no request"), decision={"relationship": "new", "finding_id": None})
+    first = merge_run(pipeline, [COMMENT, dict(COMMENT)])
+    with transaction() as db:
+        rows = candidate_rows(db, first)
+        assert rows[0].is_new and rows[1].duplicate_of == rows[0].finding_id
+        assert db.scalar(select(func.count()).select_from(Finding)) == 1
+        db.get(ReviewRun, first).status = "completed"
+    del pipeline["decision"]  # Both candidates now repeat the saved finding.
+    second = merge_run(pipeline, [{**COMMENT, "content": "Reworded"}, {**COMMENT, "content": "Reworded again"}])
+    with transaction() as db:
+        rows = candidate_rows(db, second)
+        assert all(row.finding_id and not row.is_new and row.duplicate_of is None for row in rows)
+        assert db.scalar(select(func.count()).select_from(Finding)) == 1
+        assert assessment.summary(db, db.get(ReviewRun, second)).repeated_observations == 2
+
+
+def test_later_history_shows_the_assessment_of_the_kept_candidate(pipeline):
+    pipeline.update(
+        merge=lambda context: ({"groups": [{"ids": ["F1", "F2"]}]}, {"tokens": 7}),
+        respond=lambda context: verdict(context, relationship="new", finding_id=None,
+                                        explanation="Explains " + context["finding"]["content"]))
+    identity = merge_run(pipeline, [{**COMMENT, "content": "kept", "severity": "high"},
+                                    {**COMMENT, "content": "merged", "severity": "low"}])
+    with transaction() as db:
+        item, = assessment.history(db, db.get(ReviewRun, identity))[0]["findings"]
+        assert item["snapshot"]["content"] == "kept" and item["assessment"]["explanation"] == "Explains kept"
+
+
+def test_merge_usage_includes_requests_that_only_the_durable_attempts_hold(pipeline, monkeypatch):
+    # For example a merge request that was cancelled in flight: the session never sees its usage.
+    monkeypatch.setattr(assessment, "attempts_usage", lambda db, *conditions, pending: 50 + 900)
+    pipeline.update(merge=lambda context: ({"groups": []}, {"tokens": 7}), decision={"relationship": "new", "finding_id": None})
+    identity = merge_run(pipeline, [COMMENT, {**COMMENT, "content": "Reworded finding"}])
+    with transaction() as db:
+        run = db.get(ReviewRun, identity)
+        assert run.progress["finding_merge"]["tokens"] == 900 and run.stages["assessment"]["tokens"] == 950
+
+
+def test_a_stop_during_the_merge_accepts_no_result(pipeline):
+    def merge(context):
+        raise ReviewStopped("The grant expired.")
+
+    pipeline.update(merge=merge, decision={"relationship": "new", "finding_id": None})
+    identity = merge_run(pipeline, [COMMENT, {**COMMENT, "content": "Reworded finding"}])
+    with transaction() as db:
+        rows = candidate_rows(db, identity)
+        assert all((row.status, row.error, row.result) == ("skipped", "The grant expired.", None) for row in rows)
+        assert db.scalar(select(func.count()).select_from(Finding)) == 0
+        assert assessment.merge_warning(db.get(ReviewRun, identity)) is None  # Nothing was saved without the merge.
+
+
+@pytest.mark.parametrize("failures, saved", [(1, True), (9, False)])
+def test_a_github_outage_while_saving_is_not_a_revocation(pipeline, monkeypatch, failures, saved):
+    waits, authorize = [], github.authorize_repo
+    monkeypatch.setattr(assessment.time, "sleep", waits.append)
+
+    def merge(context):  # The save follows the merge.
+        left = [failures]
+
+        def outage(*args, **kwargs):
+            left[0] -= 1
+            if left[0] >= 0:
+                raise github.GitHubError(502, "Bad gateway")
+            return authorize(*args, **kwargs)
+
+        monkeypatch.setattr(github, "authorize_repo", outage)
+        return {"groups": []}, {"tokens": 7}
+
+    pipeline.update(merge=merge, decision={"relationship": "new", "finding_id": None})
+    identity = merge_run(pipeline, [COMMENT, {**COMMENT, "content": "Reworded finding"}])
+    with transaction() as db:
+        assert {row.status for row in candidate_rows(db, identity)} == {"completed" if saved else "skipped"}
+        assert db.scalar(select(func.count()).select_from(Finding)) == (2 if saved else 0)
+    assert waits == ([5] if saved else [5, 30])
+
+
+def test_a_request_with_a_changed_input_becomes_a_new_task(monkeypatch):
     calls = []
-    lock = Lock()
-    def respond(context):
-        snapshot = context["finding"]
-        with lock:
-            calls.append(snapshot["content"])
-        if snapshot["content"] != "Reworded finding":
-            barrier.wait(timeout=10)
-        else:
-            assert len(context["history"]) == 1
-        changes = {"required_paths": []}
-        if distinct and snapshot["content"] == "Reworded finding":
-            changes.update(relationship="new", finding_id=None, cause="Credential logging",
-                           consequence="Credentials exposed", history_explanation="A separate defect in the same code")
-        return verdict(context, **changes)
-    pipeline["respond"] = respond
-    identity = run_and_publish()
-    assert calls.index("Reworded finding") > calls.index(first["content"])
-    with transaction() as db:
-        rows = list(db.scalars(select(ReviewCandidate).where(ReviewCandidate.run_id == identity)
-                              .order_by(ReviewCandidate.position)))
-        assert all(row.status == "completed" for row in rows)
-        assert (rows[0].finding_id != rows[1].finding_id) == distinct
-        assert db.scalar(select(func.count()).select_from(Finding)) == (3 if distinct else 2)
-        assert db.scalar(select(func.count()).select_from(Occurrence)) == (3 if distinct else 2)
+
+    def execute(*args, task_key, prepared, **options):
+        calls.append(task_key)
+        if task_key == "assess-1:0":
+            raise ImmutableTaskError("changed")
+        return "answer", {"tokens": 1}
+
+    monkeypatch.setattr(workflow_inference, "execute", execute)
+    monkeypatch.setattr(assessment.llm, "input_fingerprint", lambda request: "f" + request)
+    session = assessment.AssessmentSession({}, {}, claim="job:1", stopped=lambda: False)
+    assert session.execute(task_key="assess-1:0", prepared=("new", None)) == ("answer", {"tokens": 1})
+    assert calls == ["assess-1:0", "assess-1:0:fnew"]
 
 
-@pytest.mark.parametrize("decision", ["exact", "rejected", "contradictory"])
-def test_parallel_batches_retain_rejected_history_and_exact_repeat_checks(pipeline, decision):
-    first, other = independent_comments(2)
-    later = dict(first) if decision == "exact" else {**first, "content": "Reworded finding"}
-    pipeline["comments"] = [first, later, other]
-    with transaction() as db:
-        db.get(Repository, 22).settings = {"concurrency": 2, "token_budget": None}
-    barrier = Barrier(2)
+def test_a_run_saved_before_the_upgrade_assesses_one_candidate_at_a_time(pipeline):
+    seen = []
+
     def respond(context):
-        if context["finding"]["content"] != "Reworded finding":
-            barrier.wait(timeout=10)
-            return verdict(context, verdict="rejected" if decision == "rejected" else "confirmed")
-        if decision == "rejected":
-            assert not context["history"] and len(context["prior_candidates"]) == 1
-            return verdict(context, verdict="rejected", history_explanation="Same rejected proposal")
-        assert len(context["history"]) == 1
-        return verdict(context, relationship="new", finding_id=None, contradicts_prior=True)
-    pipeline["respond"] = respond
-    identity = run_and_publish()
+        seen.append(len(context["history"]))
+        return verdict(context)
+
+    pipeline.update(respond=respond, merge=lambda context: pytest.fail("no request"))
+    identity = merge_run(pipeline, [COMMENT, {**COMMENT, "content": "Reworded finding"}], legacy=True)
+    assert seen == [0, 1]
     with transaction() as db:
-        rows = list(db.scalars(select(ReviewCandidate).where(ReviewCandidate.run_id == identity)
-                              .order_by(ReviewCandidate.position)))
-        assert all(row.status == "completed" for row in rows)
-        assert rows[1].result["verdict"] == {"exact": "confirmed", "rejected": "rejected",
-                                             "contradictory": "uncertain"}[decision]
-        if decision == "exact":
-            assert rows[1].finding_id == rows[0].finding_id and rows[1].usage == {"tokens": 0}
-        else:
-            assert rows[1].finding_id is None
-        assert db.scalar(select(func.count()).select_from(Finding)) == (0 if decision == "rejected" else 2)
-    assert pipeline["calls"] == (2 if decision == "exact" else 3)
+        rows = candidate_rows(db, identity)
+        assert rows[0].finding_id == rows[1].finding_id and rows[1].duplicate_of is None
+        assert assessment.summary(db, db.get(ReviewRun, identity)).repeated_observations == 1
 
 
 @pytest.mark.parametrize("change", ["history", "head", "base", "closed", "permission", "connection", "disabled", "cancel", "claim", "deadline"])
@@ -1974,7 +1984,9 @@ def test_parallel_batch_revalidates_history_and_execution(pipeline, monkeypatch,
                 with transaction() as db:
                     run = db.get(ReviewRun, identity)
                     pr = db.get(PullRequest, run.pr_id)
-                    if change == "history":
+                    if changed.is_set():
+                        pass  # The second round assesses with the new history.
+                    elif change == "history":
                         finding = Finding(id="external", pr_id=run.pr_id, fingerprint="external",
                                           path="other.py", content="External finding", severity="high",
                                           category="bug", start_line=7, end_line=7, last_seen_run_id=identity)
@@ -2011,13 +2023,16 @@ def test_parallel_batch_revalidates_history_and_execution(pipeline, monkeypatch,
         if change == "claim":
             assert all(row.status == "running" and row.usage == {"tokens": None} for row in rows[:2])
             assert rows[2].status == "queued"
+        elif change == "deadline":
+            # The candidates that finished keep their result; only the one that could not start is withheld.
+            assert [row.status for row in rows] == ["completed", "completed", "skipped"]
+        elif change == "history":
+            assert all(row.status == "completed" and row.is_new for row in rows)
         else:
-            assert all(row.status == "skipped" and row.finding_id is None for row in rows[:2])
-            assert all(row.usage == {"tokens": 25} for row in rows[:2])
-        assert db.scalar(select(func.count()).select_from(Finding)) == (2 if change == "history" else 0)
-        if change == "history":
-            assert rows[2].status == "completed"
-    assert len(calls) == (3 if change == "history" else 2)
+            assert all(row.status == "skipped" and row.usage == {"tokens": 25} for row in rows[:2])
+            assert rows[2].status in {"skipped", "failed"} and all(row.finding_id is None for row in rows)
+        assert db.scalar(select(func.count()).select_from(Finding)) == {"history": 4, "deadline": 2}.get(change, 0)
+    assert len(calls) == (6 if change == "history" else 2)
     assert pipeline["reviews"] == []
 
 
@@ -2052,7 +2067,7 @@ def test_parallel_cancellation_stops_active_calls_before_cleanup(pipeline, monke
         rows = list(db.scalars(select(ReviewCandidate).order_by(ReviewCandidate.position)))
         assert all(row.status == "skipped" and row.finding_id is None for row in rows)
         assert all(row.usage == {"tokens": None} for row in rows[:2])
-        assert all(not row.usage for row in rows[2:])
+        assert all(row.usage == {"tokens": 0} for row in rows[2:])
         assert db.scalar(select(func.count()).select_from(Finding)) == 0
     assert not pipeline["reviews"]
 

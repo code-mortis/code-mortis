@@ -1088,11 +1088,12 @@ def test_rotated_oauth_credentials_survive_later_request_failure(seed, monkeypat
 
 
 @pytest.mark.parametrize("setting, incremental, trigger, expected", [
-    ("default", False, "automatic", "candidates"),
-    ("default", True, "manual", "candidates"),  # A manual review reuses no earlier coverage.
+    ("default", False, "automatic", "parallel"),
+    ("default", True, "manual", "parallel"),  # A manual review reuses no earlier coverage.
     ("default", True, "automatic", "off"),  # A comparison review needs the first pass only.
     ("candidates", True, "automatic", "candidates"),
     ("all", False, "manual", "all"),
+    ("parallel", True, "automatic", "parallel"),
     ("off", False, "manual", "off"),
 ])
 def test_a_new_run_saves_the_second_pass_that_the_engine_resolves(seed, setting, incremental, trigger, expected):
@@ -1107,5 +1108,10 @@ def test_a_new_run_saves_the_second_pass_that_the_engine_resolves(seed, setting,
         assert all(saved[marker] is None for marker in reviews.UNSUPPORTED_POLICIES)
         engine_policies = run_policy.new_run()
         assert set(engine_policies) - {"second_pass"} <= set(saved)
+        # A new Engine policy fails here until the App runs it or lists it as unsupported.
+        assert set(engine_policies) - set(reviews.UNSUPPORTED_POLICIES) == {
+            "second_pass", "context_package", "_context_package_policy", "_assessment_order_policy",
+            "_finding_merge_policy", "_test_target_policy", "_discovery_result_policy", "_review_scope_policy",
+            "_final_repair_policy", "_prompt_version", "_assessment_policy", "_verification_language_policy"}
         assert all(saved[marker] == value for marker, value in engine_policies.items()
                    if marker != "second_pass" and marker not in reviews.UNSUPPORTED_POLICIES)
