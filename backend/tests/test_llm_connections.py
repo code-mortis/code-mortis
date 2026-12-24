@@ -278,6 +278,27 @@ def test_job_uses_workflow_transport(seed, monkeypatch):
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize(("options", "seconds"), [({}, 240), ({"timeout_sec": 900}, 1020)])
+def test_a_dead_connection_test_frees_its_chat_slot_soon(seed, monkeypatch, options, seconds):
+    from code_mortis import jobs
+    from code_mortis.core.db import now, transaction
+    from code_mortis.models import Connection, Job
+
+    leases = []
+
+    def probe(*args, **kwargs):
+        with transaction() as db:
+            leases.append((db.get(Job, identity).lease_until - now()).total_seconds())
+        return "Connected."
+
+    monkeypatch.setattr(llm, "test_connection", probe)
+    with transaction() as db:
+        db.get(Connection, "connection").options = options
+    identity = queued_job()
+    jobs.execute_job(identity)
+    assert len(leases) == 1 and seconds - 30 < leases[0] <= seconds
+
+
 @pytest.mark.parametrize("failure", [False, True])
 @pytest.mark.parametrize("change", ["model", "secret"])
 def test_job_old_probe_cannot_overwrite_edited_connection(seed, monkeypatch, failure, change):

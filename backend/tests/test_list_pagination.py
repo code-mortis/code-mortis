@@ -443,7 +443,8 @@ def test_candidate_pages_filter_full_run_and_preserve_evidence(seed, github_stub
                           "category": "performance" if index == 24 else "custom_rule" if index == 23 else "bug", "severity": "high" if index % 2 == 0 else "low"},
                 status="running" if index == 3 else "failed" if index == 4 else "completed",
                 result=None if index in {3, 4} else {**decision, "verdict": "confirmed" if index < 2 else "rejected" if index == 2 else "uncertain"},
-                finding_id="finding" if index < 2 else None, is_new=index == 0,
+                finding_id="finding" if index in {0, 1, 5} else None, is_new=index == 0,
+                duplicate_of="finding" if index == 5 else None,
                 error="Exact failure" if index == 4 else None,
             ))
         other_run = run(db, pull(db, "other"), "completed", "other-run")
@@ -451,7 +452,7 @@ def test_candidate_pages_filter_full_run_and_preserve_evidence(seed, github_stub
     path = "/api/v1/runs/run/candidates"
     first = client.get(path).json()
     assert first["total"] == first["registered_total"] == 25 and first["page_size"] == 10
-    assert first["outcome_counts"] == {"new": 1, "merged": 0, "repeated": 1, "rejected": 1, "withheld": 21, "pending": 1}
+    assert first["outcome_counts"] == {"new": 1, "merged": 1, "repeated": 1, "rejected": 1, "withheld": 20, "pending": 1}
     assert first["severity_counts"] == {"critical": 0, "high": 13, "medium": 0, "low": 12}
     assert first["category_counts"] == {"bug": 23, "custom_rule": 1, "performance": 1}
     ids = []

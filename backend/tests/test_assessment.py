@@ -1,5 +1,6 @@
 """Candidate gating, canonical identity, and publication recovery across review engines."""
 
+import asyncio
 import copy
 import json
 import subprocess
@@ -2040,8 +2041,8 @@ def test_a_github_outage_while_saving_is_not_a_revocation(pipeline, monkeypatch,
 def test_a_request_with_a_changed_input_becomes_a_new_task(monkeypatch):
     calls = []
 
-    def execute(*args, task_key, prepared, **options):
-        assert prepared == ("new", None) and options == {"claim": "job:1", "stopped": stopped}
+    def execute(*args, task_key, prepared, claim, stopped, **options):
+        assert (prepared, claim, stopped) == (("new", None), "job:1", check)
         calls.append(task_key)
         if task_key == "assess-1:0":
             raise ImmutableTaskError("changed")
@@ -2049,11 +2050,12 @@ def test_a_request_with_a_changed_input_becomes_a_new_task(monkeypatch):
 
     monkeypatch.setattr(workflow_inference, "execute", execute)
     monkeypatch.setattr(assessment.llm, "input_fingerprint", lambda request: "f" + request)
-    def stopped():
+    def check():
         return False
 
-    session = assessment.AssessmentSession({}, {}, claim="job:1", stopped=stopped)
-    assert session.execute(task_key="assess-1:0", prepared=("new", None), claim="job:1", stopped=stopped) == ("answer", {"tokens": 1})
+    session = assessment.AssessmentSession({}, {}, claim="job:1", stopped=check)
+    assert asyncio.run(session.send("assessment", "assess-1:0", "new", client=None, timeout_at=float("inf"),
+                                    token_budget=None, stopped=check, accept=None)) == "answer"
     assert calls == ["assess-1:0", "assess-1:0:fnew"]
 
 

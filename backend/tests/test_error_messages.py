@@ -111,9 +111,11 @@ def test_a_passed_stop_check_is_reused_but_a_stop_is_not(monkeypatch):
     monkeypatch.setattr(errors.time, "monotonic", lambda: clock[0])
     stopped = errors.spaced(lambda: (calls.append(clock[0]), answers[0])[1])
     assert not any(stopped() for _ in range(1000)) and calls == [0.0]
-    answers[0] = True
     clock[0] = 1.0
-    assert stopped() and stopped() and calls == [0.0, 1.0, 1.0]
+    assert not any(stopped() for _ in range(1000)) and calls == [0.0, 1.0]
+    answers[0] = True
+    clock[0] = 2.0
+    assert stopped() and stopped() and calls == [0.0, 1.0, 2.0, 2.0]
 
     def cancelled():
         raise errors.ReviewStopped("Cancelled")

@@ -215,7 +215,8 @@ async def execute_task(task_id, job_id, job_attempt, request: Request, credentia
 
     None means admission/dependencies/budget require scheduler attention. The caller
     must reschedule or cancel its queued ticket. validate_result must enforce the
-    workload's evidence and redaction rules before anything is persisted.
+    workload's evidence and redaction rules before anything is persisted. on_wait gets
+    the seconds until the next attempt after a rate limit, and 0 when that wait ends.
     """
     if timeout is not None and (type(timeout) not in {int, float} or not 0 < timeout < float("inf")):
         raise InferenceError("cancelled", "The inference deadline expired before admission.", consumption_unknown=False)

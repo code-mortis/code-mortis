@@ -6120,6 +6120,7 @@ test("a linked assessment shows that it is loading", async ({ page }) => {
   await page.route(/\/api\/v1\/runs\/run\/(candidates|findings)\/held/, () => {});
   await page.goto("/runs/run?tab=details&candidate=held&finding=held");
   await expect(page.getByRole("dialog", { name: "Finding details" }).getByRole("status")).toHaveText(["Loading finding…"]);
+  await expect(page.getByRole("dialog", { name: "Assessment details" })).toHaveCount(0);
 });
 
 test("assessment explains when it is waiting for verification history", async ({ page }, info) => {

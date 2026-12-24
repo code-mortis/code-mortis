@@ -81,8 +81,10 @@ class ReviewSession(DurableSession):
 
     def status(self, key):
         """The state of a unit. With parallel looks it ends with the last look, and either look covers it."""
-        values = [self.outcomes[look].get(key) for look in {1, *(look for look, units in self.open if key in units
-                                                                 and self.discovery_pass == 1)}]
+        looks = {1}
+        if self.discovery_pass == 1:
+            looks.update(look for look, units in self.open if key in units)
+        values = [self.outcomes[look].get(key) for look in looks]
         return ("running" if None in values else
                 "completed" if any(value["status"] == "completed" for value in values) else "failed")
 

@@ -1598,7 +1598,7 @@ def test_security_stage_status_only_reflects_its_own_results(
 
 @pytest.mark.parametrize(("change", "status"), [
     ("model", "completed"), ("api_key", "cancelled"), ("base_url", "cancelled"), ("options", "cancelled")])
-def test_a_new_default_model_does_not_stop_a_running_scan(seed, github_stub, monkeypatch, tmp_path, change, status):
+def test_only_a_new_default_model_keeps_a_running_scan(seed, github_stub, monkeypatch, tmp_path, change, status):
     root, (head,) = scan_repository(tmp_path, {"app.py": "safe\n"})
     use_scan_repository(monkeypatch, root, head)
 
@@ -1606,11 +1606,12 @@ def test_a_new_default_model_does_not_stop_a_running_scan(seed, github_stub, mon
         edit_connection(monkeypatch, change)
         return {"findings": [], "required_paths": []}
 
-    answer_scan(monkeypatch, answer)
+    requests = answer_scan(monkeypatch, answer)
     with transaction() as db:
         identity = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
             connection_id="connection", request_key=uid())).id
     perform_security(identity, "test:1")
+    assert requests  # The connection changed while the scan was running.
     with transaction() as db:
         scan = db.get(SecurityScan, identity)
         assert scan.status == status, scan.error

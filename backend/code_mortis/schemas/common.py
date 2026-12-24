@@ -408,8 +408,8 @@ class RepoSettings(RunLimits):
     model: str = Field(default="", max_length=150)
     effort: Literal["low", "medium", "high"] = "medium"
     review_sensitivity: Literal["low_noise", "balanced", "broad"] = "balanced"
-    # Optional second discovery pass: every analyzed unit, or only units whose first pass nominated a candidate.
-    # "parallel" reads every unit twice at the same time.
+    # Optional second discovery pass. "all": every analyzed unit, after the first pass. "candidates": only units whose
+    # first pass nominated a candidate. "parallel": every analyzed unit, at the same time as the first pass.
     # "default" lets Mortis Engine decide when the run starts.
     second_pass: Literal["default", "off", "all", "candidates", "parallel"] = "off"
     language: str = Field(default="English", min_length=1, max_length=100)
