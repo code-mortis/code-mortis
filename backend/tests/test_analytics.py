@@ -369,7 +369,8 @@ def test_review_coverage_assessments_and_duration(client):
     }
     assert result["coverage_missing_runs"] == 1
     assert result["assessment_missing_runs"] == 1
-    assert [row["count"] for row in result["assessments"]] == [1] * 6
+    assert {row["key"]: row["count"] for row in result["assessments"]} == dict.fromkeys(
+        ("new", "merged", "repeated", "rejected", "withheld", "pending"), 1)
 
 
 @pytest.mark.parametrize(("durations", "expected"), [([], None), ([0], 0), ([60, 120, 360], 180)])

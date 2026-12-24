@@ -232,6 +232,7 @@ def test_a_new_run_reads_twice_merges_the_duplicate_and_publishes_one_comment(wo
         run = db.get(ReviewRun, "mortis-run")
         kept, merged = db.scalars(select(ReviewCandidate).order_by(ReviewCandidate.position))
         assert kept.is_new and merged.duplicate_of == kept.finding_id
+        assert {row.snapshot["content"] for row in (kept, merged)} == {"The limit returns zero.", "No item is permitted."}
         assert db.scalar(select(func.count()).select_from(Finding)) == 1
         assert run.publication == "published" and sum(len(item["comments"]) for item in workflow["reviews"]) == 1
         # Every request is counted once: four looks, two assessments, the merge and the summary.

@@ -343,29 +343,40 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
                     raise HistoryChanged()
         return authorize
 
+    def requester(db, run):
+        """The user (None for an automatic run) and trigger of this work; ValueError when the user lost access here."""
+        actor_id, trigger = execution_identity(run)
+        actor = db.get(User, actor_id) if actor_id else None
+        if actor_id and (not actor or not actor.enabled or not db.get(Membership, actor.id)):
+            raise ValueError("The requesting user no longer has access.")
+        return actor, trigger
+
     def admit_request(db, allowance, usage_known):
         """Fence and authorize one model request; the caller holds the transaction."""
-        remaining = max(0, int(deadline - now().timestamp())) if deadline is not None else None
-        current = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
-        if not owns(current):
-            raise verification.Fenced()
-        if current.cancel_requested:
-            raise ReviewStopped("The run was cancelled during assessment.")
+        def fence(run):
+            if not owns(run):
+                raise verification.Fenced()
+            if run.cancel_requested:
+                raise ReviewStopped("The run was cancelled during assessment.")
+            return run
+
+        current = fence(db.get(ReviewRun, run_id))
         repo = db.get(Repository, db.get(PullRequest, current.pr_id).repository_id)
         selected = db.get(Connection, current.connection_id)
         if (not repo.active or not repo.enabled or not db.get(Installation, repo.installation_id).active
             or not selected or any(connection[key] != getattr(selected, key)
                                    for key in ("kind", "owner_id", "provider", "protocol", "base_url"))):
             raise ValueError("The selected connection or repository changed during assessment.")
-        actor_id, trigger = execution_identity(current)
-        actor = db.get(User, actor_id) if actor_id else None
-        if actor_id:
-            if not actor or not actor.enabled or not db.get(Membership, actor.id):
-                raise ValueError("The requesting user no longer has access.")
+        actor, trigger = requester(db, current)
+        if actor:
             github.authorize_repo(db, actor, repo.full_name, write=True)
         authorize_connection(db, selected, repo, trigger, actor)
         if selected.kind != "api" and selected.auth_status != "connected":
             raise RunnerBlocked("authentication")
+        # GitHub answered before this lock: a slow answer does not block the other workers of the run.
+        current = fence(db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update()
+                                  .execution_options(populate_existing=True)))
+        remaining = max(0, int(deadline - now().timestamp())) if deadline is not None else None
         if (remaining is not None and remaining < 10) or (allowance is not None and allowance <= 0):
             raise ValueError(verification.limit_error(options, allowance, remaining, usage_known) + " Assessment stopped.")
         return current
@@ -500,17 +511,41 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
     def save(outcomes, history_key, merged=None, *, final=True):
         """Accept the outcomes. False when another worker owns the run; None, without a change, when the history
         changed and this round is not the final one."""
-        for delay in (5, 30, None):
+        denied = False
+        for delay in (5, 30, None) if any(result for _, result, *_ in outcomes) else ():
             try:
-                return save_once(outcomes, history_key, merged, final=final)
+                denied = access_denied()
+                break
             except github.GitHubError as exc:
-                # An outage does not mean that access was revoked. Wait without the locks, then withhold as before.
+                # An outage does not mean that access was revoked. Wait, then withhold the results.
                 if delay is None:
-                    return save_once(outcomes, history_key, merged, final=final, denied=True)
-                logger.warning("GitHub returned %s while an assessment was saved; retrying", exc.status)
-                time.sleep(delay)
+                    denied = True
+                else:
+                    logger.warning("GitHub returned %s while an assessment was saved; retrying", exc.status)
+                    time.sleep(delay)
+        return save_once(outcomes, history_key, merged, final=final, denied=denied)
 
-    def save_once(outcomes, history_key, merged, *, final, denied=False):
+    def access_denied():
+        """True when the results must be withheld. GitHub answers before the save takes its locks, so a slow answer
+        blocks no other work on the pull request. Raises only when GitHub is not available."""
+        with transaction() as db:
+            run = db.get(ReviewRun, run_id)
+            selected = db.get(Connection, run.connection_id)
+            if not owns(run) or run.cancel_requested or not selected:
+                return False  # The save accepts no result.
+            repo = db.get(Repository, db.get(PullRequest, run.pr_id).repository_id)
+            try:
+                actor, trigger = requester(db, run)
+                if actor:
+                    github.authorize_repo(db, actor, repo.full_name, write=True)
+                authorize_connection(db, selected, repo, trigger, actor)
+            except (ValueError, github.GitHubError) as exc:
+                if isinstance(exc, github.GitHubError) and exc.status in github.TRANSIENT_SERVER_ERRORS:
+                    raise
+                return True
+            return False
+
+    def save_once(outcomes, history_key, merged, *, final, denied):
         secrets = (credentials.get("api_key", ""), *credentials.get("extra_headers", {}).values())
         with transaction() as db:
             run = db.get(ReviewRun, run_id)
@@ -518,6 +553,10 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
             run = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update().execution_options(populate_existing=True))
             if not owns(run):
                 return False
+            try:
+                requester(db, run)  # The user can lose access while this save waits for its locks.
+            except ValueError:
+                denied = True
             pr = db.get(PullRequest, run.pr_id)
             repo = db.get(Repository, pr.repository_id)
             current_connection = db.get(Connection, run.connection_id)
@@ -533,19 +572,6 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
             history_changed = not stale and history(db, run, lock=True)[1] != history_key
             if history_changed and not final:
                 return None
-            if not denied and not stale and not history_changed and any(result for _, result, *_ in outcomes):
-                try:
-                    actor_id, trigger = execution_identity(run)
-                    actor = db.get(User, actor_id) if actor_id else None
-                    if actor_id and (not actor or not actor.enabled or not db.get(Membership, actor.id)):
-                        raise ValueError("The requesting user no longer has access.")
-                    if actor:
-                        github.authorize_repo(db, actor, repo.full_name, write=True)
-                    authorize_connection(db, current_connection, repo, trigger, actor)
-                except (ValueError, github.GitHubError) as exc:
-                    if isinstance(exc, github.GitHubError) and exc.status in github.TRANSIENT_SERVER_ERRORS:
-                        raise
-                    denied = True
             accepted = []
             for identity, result, status, error, usage, failure_reason in outcomes:
                 row = db.get(ReviewCandidate, identity)

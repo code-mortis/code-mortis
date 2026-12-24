@@ -19,7 +19,8 @@ from mortis_engine.review import verification as engine_verification
 from mortis_engine.review.evidence import SELECTION_INSTRUCTIONS
 from mortis_engine.review.policy import REVIEW_SCOPE_POLICY
 from runtime_helpers import route_engine_requests
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import OperationalError
 from test_review_flow import COMMENT, new_run, perform_review, remote
 
 from code_mortis import jobs
@@ -31,6 +32,9 @@ from code_mortis.core.errors import ReviewStopped
 from code_mortis.core.security import seal
 from code_mortis.integrations import github
 from code_mortis.models import (
+    AnalysisAttempt,
+    AnalysisPlan,
+    AnalysisTask,
     Connection,
     Finding,
     Job,
@@ -323,6 +327,11 @@ def test_retry_assesses_one_candidate_and_preserves_history_and_publication(pipe
             assert payload["output"]["title"] == "Assessment complete at original commit"
             assert payload["completed_at"] == run.progress["assessment_retry"]["finished_at"]
             assert "without creating findings" in payload["output"]["summary"]
+            # A merge that failed in the original review does not make this retry incomplete.
+            run.progress = {**run.progress, "finding_merge": {"tokens": 7, "errors": ["failed"]}}
+            retried = checks.check_payload(run, 1)
+            assert (retried["conclusion"], retried["output"]["title"]) == (payload["conclusion"], payload["output"]["title"])
+            assert assessment.merge_warning(run) in retried["output"]["summary"]
     assert client.get(path).json()["assessment_only"] is merged
 
 
@@ -1884,14 +1893,68 @@ def test_later_history_shows_the_assessment_of_the_kept_candidate(pipeline):
         assert item["snapshot"]["content"] == "kept" and item["assessment"]["explanation"] == "Explains kept"
 
 
-def test_merge_usage_includes_requests_that_only_the_durable_attempts_hold(pipeline, monkeypatch):
-    # For example a merge request that was cancelled in flight: the session never sees its usage.
-    monkeypatch.setattr(assessment, "attempts_usage", lambda db, *conditions, pending: 50 + 900)
-    pipeline.update(merge=lambda context: ({"groups": []}, {"tokens": 7}), decision={"relationship": "new", "finding_id": None})
+@pytest.mark.parametrize("in_flight", [False, True])
+def test_merge_usage_includes_requests_that_only_the_durable_attempts_hold(pipeline, in_flight):
+    """For example a merge request that was cancelled in flight, or the requests of a round before a history change."""
+    def attempt(db, run_id, stage, tokens):
+        key = f"{run_id}-{stage}-{tokens}"
+        db.add(Job(id=key[-36:], kind="review", payload={}, status="done"))
+        db.flush()
+        db.add(AnalysisPlan(id=key[-64:], job_id=key[-36:], repository_id=22, run_id=run_id, snapshot={}))
+        db.flush()
+        db.add(AnalysisTask(id=key[-64:], plan_id=key[-64:], key=key, stage=stage, input_hash="f" * 64, scope=[], dependencies=[]))
+        db.flush()
+        db.add(AnalysisAttempt(task_id=key[-64:], number=1, job_attempt=1, lease_until=now(), reserved_tokens=tokens,
+                               usage_tokens=tokens, usage_state="known"))
+
+    def merge(context):
+        with transaction() as db:
+            run = db.scalar(select(ReviewRun).where(ReviewRun.id != other))
+            attempt(db, run.id, "assessment", 50 + 900)
+            attempt(db, run.id, "analysis", 3000)  # Another stage and another review never count.
+            attempt(db, other, "assessment", 5000)
+            if in_flight:
+                attempt(db, run.id, "assessment", 60)
+                db.flush()
+                row = db.scalar(select(AnalysisAttempt).where(AnalysisAttempt.reserved_tokens == 60))
+                row.usage_state, row.usage_tokens = "reserved", None
+        return {"groups": []}, {"tokens": 7}
+
+    other = new_run(assessed=True)
+    with transaction() as db:
+        db.get(ReviewRun, other).status = "completed"
+    pipeline.update(merge=merge, decision={"relationship": "new", "finding_id": None})
     identity = merge_run(pipeline, [COMMENT, {**COMMENT, "content": "Reworded finding"}])
     with transaction() as db:
         run = db.get(ReviewRun, identity)
-        assert run.progress["finding_merge"]["tokens"] == 900 and run.stages["assessment"]["tokens"] == 950
+        assert run.progress["finding_merge"]["tokens"] == (None if in_flight else 900)
+        assert run.stages["assessment"]["tokens"] == (None if in_flight else 950)
+
+
+def test_github_answers_before_the_assessment_takes_its_locks(pipeline, monkeypatch):
+    """A slow GitHub answer must not block the other workers, a cancellation or a new review of the PR."""
+    blocked, asked, authorize = [], [], github.authorize_repo
+
+    def probe(*args, **kwargs):
+        asked.append(1)
+        try:
+            with transaction() as other:
+                other.execute(text("SET LOCAL lock_timeout = '2s'"))
+                other.scalar(select(PullRequest.id).with_for_update())
+                other.scalar(select(ReviewRun.id).with_for_update())
+        except OperationalError as exc:
+            blocked.append(str(exc.orig))
+        return authorize(*args, **kwargs)
+
+    def respond(context):  # The merge request and the save still have to ask GitHub.
+        monkeypatch.setattr(github, "authorize_repo", probe)
+        return verdict(context, relationship="new", finding_id=None)
+
+    pipeline.update(respond=respond, merge=lambda context: ({"groups": []}, {"tokens": 7}))
+    identity = merge_run(pipeline, [COMMENT, {**COMMENT, "content": "Reworded finding"}])
+    assert len(asked) >= 2 and not blocked
+    with transaction() as db:
+        assert all(row.is_new for row in candidate_rows(db, identity))
 
 
 def test_a_stop_during_the_merge_accepts_no_result(pipeline):
@@ -1905,6 +1968,47 @@ def test_a_stop_during_the_merge_accepts_no_result(pipeline):
         assert all((row.status, row.error, row.result) == ("skipped", "The grant expired.", None) for row in rows)
         assert db.scalar(select(func.count()).select_from(Finding)) == 0
         assert assessment.merge_warning(db.get(ReviewRun, identity)) is None  # Nothing was saved without the merge.
+
+
+@pytest.mark.parametrize("change", ["cancel", "claim", "member"])
+def test_a_change_while_github_answers_stops_the_assessment(pipeline, monkeypatch, change):
+    authorize, both, merges = github.authorize_repo, Barrier(2), []
+
+    def change_after_answer():
+        def changed(*args, **kwargs):
+            answer = authorize(*args, **kwargs)
+            with transaction() as db:
+                run = db.scalar(select(ReviewRun).with_for_update())
+                if change == "cancel":
+                    run.cancel_requested = True
+                elif change == "claim":
+                    run.progress = {**run.progress, "execution": "replacement:1"}
+                elif member := db.get(Membership, 7):
+                    db.delete(member)
+            return answer
+
+        monkeypatch.setattr(github, "authorize_repo", changed)
+
+    def respond(context):
+        both.wait(timeout=10)
+        if change != "member":
+            change_after_answer()  # The next question to GitHub belongs to the merge request.
+        return verdict(context, relationship="new", finding_id=None)
+
+    def merge(context):
+        merges.append(context)
+        if change == "member":
+            change_after_answer()  # The next question belongs to the save.
+        return {"groups": []}, {"tokens": 7}
+
+    pipeline.update(respond=respond, merge=merge)
+    identity = merge_run(pipeline, [COMMENT, {**COMMENT, "content": "Reworded finding"}])
+    assert len(merges) == (change == "member")  # No request after a cancellation or a takeover.
+    with transaction() as db:
+        run, rows = db.get(ReviewRun, identity), candidate_rows(db, identity)
+        assert db.scalar(select(func.count()).select_from(Finding)) == 0
+        assert {row.status for row in rows} == {"running" if change == "claim" else "skipped"}
+        assert (run.progress["execution"] == "replacement:1") is (change == "claim")
 
 
 @pytest.mark.parametrize("failures, saved", [(1, True), (9, False)])
@@ -1936,6 +2040,7 @@ def test_a_request_with_a_changed_input_becomes_a_new_task(monkeypatch):
     calls = []
 
     def execute(*args, task_key, prepared, **options):
+        assert prepared == ("new", None) and options == {"claim": "job:1", "stopped": stopped}
         calls.append(task_key)
         if task_key == "assess-1:0":
             raise ImmutableTaskError("changed")
@@ -1943,25 +2048,38 @@ def test_a_request_with_a_changed_input_becomes_a_new_task(monkeypatch):
 
     monkeypatch.setattr(workflow_inference, "execute", execute)
     monkeypatch.setattr(assessment.llm, "input_fingerprint", lambda request: "f" + request)
-    session = assessment.AssessmentSession({}, {}, claim="job:1", stopped=lambda: False)
-    assert session.execute(task_key="assess-1:0", prepared=("new", None)) == ("answer", {"tokens": 1})
+    def stopped():
+        return False
+
+    session = assessment.AssessmentSession({}, {}, claim="job:1", stopped=stopped)
+    assert session.execute(task_key="assess-1:0", prepared=("new", None), claim="job:1", stopped=stopped) == ("answer", {"tokens": 1})
     assert calls == ["assess-1:0", "assess-1:0:fnew"]
 
 
-def test_a_run_saved_before_the_upgrade_assesses_one_candidate_at_a_time(pipeline):
+@pytest.mark.parametrize("decision", ["duplicate", "rejected", "contradictory"])
+def test_a_run_saved_before_the_upgrade_assesses_one_candidate_at_a_time(pipeline, decision):
     seen = []
 
     def respond(context):
-        seen.append(len(context["history"]))
+        seen.append((len(context["history"]), len(context["prior_candidates"])))
+        if decision == "rejected":
+            return verdict(context, verdict="rejected", history_explanation="Same rejected proposal" if len(seen) > 1 else "")
+        if decision == "contradictory" and len(seen) > 1:
+            return verdict(context, relationship="new", finding_id=None, contradicts_prior=True)
         return verdict(context)
 
     pipeline.update(respond=respond, merge=lambda context: pytest.fail("no request"))
     identity = merge_run(pipeline, [COMMENT, {**COMMENT, "content": "Reworded finding"}], legacy=True)
-    assert seen == [0, 1]
+    # The second candidate gets the outcome of the first: a finding, or a rejected proposal.
+    assert [history for history, _ in seen] == ([0, 0] if decision == "rejected" else [0, 1])
+    assert seen[0][1] == 0 and (decision != "rejected" or seen[1][1] == 1)
     with transaction() as db:
         rows = candidate_rows(db, identity)
-        assert rows[0].finding_id == rows[1].finding_id and rows[1].duplicate_of is None
-        assert assessment.summary(db, db.get(ReviewRun, identity)).repeated_observations == 1
+        assert all(row.duplicate_of is None for row in rows)
+        assert rows[1].result["verdict"] == {"duplicate": "confirmed", "rejected": "rejected", "contradictory": "uncertain"}[decision]
+        assert bool(rows[0].finding_id) is (decision != "rejected")
+        assert rows[1].finding_id == (rows[0].finding_id if decision == "duplicate" else None)
+        assert assessment.summary(db, db.get(ReviewRun, identity)).repeated_observations == (decision == "duplicate")
 
 
 @pytest.mark.parametrize("change", ["history", "head", "base", "closed", "permission", "connection", "disabled", "cancel", "claim", "deadline"])
@@ -1973,11 +2091,12 @@ def test_parallel_batch_revalidates_history_and_execution(pipeline, monkeypatch,
     barrier, changed = Barrier(2), Event()
     clock = [now()]
     monkeypatch.setattr(assessment, "now", lambda: clock[0])
-    calls = []
+    calls, histories = [], []
     def api(*args, **kwargs):
         context = args[2]
         path = context["finding"]["path"]
         calls.append(path)
+        histories.append((path, [item["snapshot"]["content"] for item in context["history"]]))
         if path in {"file_0.py", "file_1.py"}:
             barrier.wait(timeout=10)
             if path == "file_0.py":
@@ -1988,12 +2107,12 @@ def test_parallel_batch_revalidates_history_and_execution(pipeline, monkeypatch,
                         pass  # The second round assesses with the new history.
                     elif change == "history":
                         finding = Finding(id="external", pr_id=run.pr_id, fingerprint="external",
-                                          path="other.py", content="External finding", severity="high",
+                                          path="file_0.py", content="External finding", severity="high",
                                           category="bug", start_line=7, end_line=7, last_seen_run_id=identity)
                         db.add(finding)
                         db.flush()
                         db.add(Occurrence(run_id=identity, finding_id=finding.id,
-                                          snapshot={**COMMENT, "path": "other.py"}))
+                                          snapshot={**COMMENT, "path": "file_0.py"}))
                     elif change == "head":
                         pr.head_sha = "c" * 40
                     elif change == "base":
@@ -2027,11 +2146,14 @@ def test_parallel_batch_revalidates_history_and_execution(pipeline, monkeypatch,
             # The candidates that finished keep their result; only the one that could not start is withheld.
             assert [row.status for row in rows] == ["completed", "completed", "skipped"]
         elif change == "history":
-            assert all(row.status == "completed" and row.is_new for row in rows)
+            # The second round assesses with the new finding, so the related candidate repeats it.
+            assert [history for path, history in histories if path == "file_0.py"] == [[], [COMMENT["content"]]]
+            assert all(row.status == "completed" and row.usage == {"tokens": 25} for row in rows)
+            assert [row.is_new for row in rows] == [False, True, True] and rows[0].finding_id == "external"
         else:
             assert all(row.status == "skipped" and row.usage == {"tokens": 25} for row in rows[:2])
             assert rows[2].status in {"skipped", "failed"} and all(row.finding_id is None for row in rows)
-        assert db.scalar(select(func.count()).select_from(Finding)) == {"history": 4, "deadline": 2}.get(change, 0)
+        assert db.scalar(select(func.count()).select_from(Finding)) == {"history": 3, "deadline": 2}.get(change, 0)
     assert len(calls) == (6 if change == "history" else 2)
     assert pipeline["reviews"] == []
 

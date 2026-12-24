@@ -199,7 +199,7 @@ def test_expiry_cannot_reclaim_a_potentially_live_request(seed):
 
 @pytest.mark.parametrize("ended", ["done", "failed", "next_attempt", "job_lease"])
 def test_expired_request_of_an_ended_job_attempt_frees_its_capacity(seed, ended):
-    _, ids = planned(seed, concurrency=1)
+    plan, ids = planned(seed, concurrency=1)
     lease = claim(ids["a"])  # Its worker dies mid-request and never releases.
     with transaction() as db:
         db.get(InferenceAdmission, lease.admission_id).slots = 8  # The lost request holds the whole connection.
@@ -219,7 +219,8 @@ def test_expired_request_of_an_ended_job_attempt_frees_its_capacity(seed, ended)
     assert ticket("new", "new")
     with transaction() as db:
         assert db.get(InferenceAdmission, lease.admission_id).status == "released"
-        assert db.get(AnalysisAttempt, lease.attempt_id).reserved_tokens == 40  # Its reservation stays charged.
+        assert db.get(AnalysisAttempt, lease.attempt_id).reserved_tokens == 40
+        assert db.get(AnalysisBudget, (plan, "analysis")).charged_tokens == 40  # Its reservation stays charged.
 
 
 def test_expired_and_cancelled_waiters_do_not_keep_their_turn(seed):

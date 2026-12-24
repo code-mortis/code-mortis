@@ -465,7 +465,7 @@ function candidatePage(candidates: Schema["CandidateOut"][], params: URLSearchPa
   const page = Math.min(Number(params.get("page") ?? 1), Math.max(1, Math.ceil(matches.length / size)));
   return { revision: fixtureRevision(candidates), items: matches.slice((page - 1) * size, page * size), total: matches.length, registered_total: candidates.length,
     page, has_more: page * size < matches.length, page_size: size,
-    outcome_counts: Object.fromEntries(["new", "repeated", "rejected", "withheld", "pending"].map((outcome) => [outcome, candidates.filter((candidate) => candidateOutcome(candidate) === outcome).length])),
+    outcome_counts: Object.fromEntries(["new", "merged", "repeated", "rejected", "withheld", "pending"].map((outcome) => [outcome, candidates.filter((candidate) => candidateOutcome(candidate) === outcome).length])),
     severity_counts: Object.fromEntries(["critical", "high", "medium", "low"].map((severity) => [severity, candidates.filter((candidate) => candidate.snapshot.severity === severity).length])),
     category_counts: Object.fromEntries([...new Set(candidates.map((candidate) => String(candidate.snapshot.category ?? "")).filter(Boolean))].map((category) => [category, candidates.filter((candidate) => candidate.snapshot.category === category).length])),
   };
@@ -5884,7 +5884,7 @@ test("candidate assessment separates withheld claims from repeated findings", as
   const requests = await mock(page, {
     run: { status: "completed", publication: "no_new_comments", publication_error: null,
       check_status: "completed", check_conclusion: "neutral", check_pending: false, check_error: null },
-    assessment: { candidates: 2, new_findings: 0, merged_duplicates: 0, repeated_observations: 1, rejected_candidates: 0, withheld_candidates: 1,
+    assessment: { candidates: 5, new_findings: 0, merged_duplicates: 3, repeated_observations: 1, rejected_candidates: 0, withheld_candidates: 1,
       pending: 0, incomplete: 1, failed: 0, skipped: 0, published_comments: 0 },
     candidates: [
       { id: "repeat", snapshot: { ...finding, content: "Same defect with different wording." },
@@ -5905,7 +5905,7 @@ test("candidate assessment separates withheld claims from repeated findings", as
   await page.getByRole("tab", { name: /Assessment/ }).click();
   const totals = page.getByRole("region", { name: "Candidate assessment", exact: true }).locator("dl");
   await expect(totals.locator("dt")).toHaveText(["validated findings", "merged duplicates", "repeated", "not supported", "withheld", "comments published"]);
-  await expect(totals.locator("dd")).toHaveText(["0", "0", "1", "0", "1", "0"]);
+  await expect(totals.locator("dd")).toHaveText(["0", "3", "1", "0", "1", "0"]);
   await expect(page.getByRole("region", { name: "Review stage updates" }).getByText("Partial", { exact: true })).toBeVisible();
   const publication = page.getByRole("region", { name: "GitHub publication", exact: true });
   await page.getByRole("region", { name: "Review stage updates" }).getByRole("status").focus();
@@ -6103,6 +6103,20 @@ test(`${merged ? "merged PR " : ""}${failure} assessment retry preserves its pre
   await noOverflow(page);
 });
 }
+
+test("a linked assessment shows that it is loading", async ({ page }) => {
+  await mock(page, { candidates: [{ id: "linked", snapshot: { content: "Linked proposal." },
+    status: "queued", result: null, finding_id: null, is_new: false, error: null, assessment_only: false, retryable: false }] });
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/v1/runs/run/candidates/linked", async (route) => { await held; await route.fallback(); });
+  await page.goto("/runs/run?tab=details&candidate=linked");
+  const sheet = page.getByRole("dialog", { name: "Assessment details" });
+  await expect(sheet.getByRole("status")).toHaveText("Loading assessment…");
+  release();
+  await expect(sheet).toContainText("Linked proposal.");
+  await expect(sheet.getByText("Loading assessment…")).toHaveCount(0);
+});
 
 test("assessment explains when it is waiting for verification history", async ({ page }, info) => {
   await mock(page, { candidates: [{ id: "waiting", snapshot: { content: "Queued proposal." },

@@ -141,11 +141,11 @@ def check_payload(run: ReviewRun, findings: int) -> dict:
         if (run.status != "partial" and status == "completed" and conclusion in {"success", "neutral"} and (
             assessment.get("failed") or assessment.get("skipped")
             # A failed duplicate merge makes the stage partial too, but no proposed finding is left to assess.
-            or run.stages.get("assessment", {}).get("status") in {"partial", "failed", "cancelled"} and not unmerged
+            or (run.stages.get("assessment", {}).get("status") in {"partial", "failed", "cancelled"} and not unmerged)
         )):
             conclusion, title = "neutral", "Assessment incomplete"
             lines.append("Some proposed findings could not be assessed. Open the run to inspect errors and retry eligible assessments.")
-        elif unmerged and status == "completed" and conclusion == "success":
+        elif unmerged and status == "completed" and conclusion == "success" and not assessment_only(run):
             conclusion, title = "neutral", "Review complete"
         if status == "completed" and conclusion == "success":
             title = f"Review complete: {assessment['new_findings']} new validated findings"

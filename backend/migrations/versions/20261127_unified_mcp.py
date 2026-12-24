@@ -48,4 +48,5 @@ def downgrade():
     # A longer downgrade dropped the column before this step.
     op.execute("ALTER TABLE review_candidates ADD COLUMN IF NOT EXISTS duplicate_of VARCHAR(36)")
     retire_grants(is_legacy=False)
+    op.drop_column("review_candidates", "duplicate_of")
     op.drop_column("mcp_grants", "repository_ids_by_group")

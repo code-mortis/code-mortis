@@ -1026,8 +1026,10 @@ def test_a_parallel_look_covers_the_unit_that_the_other_look_failed(scenario, mo
     route(scenario, monkeypatch, lambda path, number, body, valid:
           httpx.Response(400, json={"error": {"message": "invalid"}})
           if path == "app.py" and ":look:2" not in assigned(body)["task_key"] else None)
-    status, report, comments = review(scenario)
+    first, requests = review(scenario), len(scenario["wire"])
+    status, report, comments = first
     assert status == "partial" and [item["path"] for item in comments] == ["app.py"]
+    assert review(scenario) == first and len(scenario["wire"]) == requests  # The failed look is not sent again.
     assert len(report["manifest"]["coverage"]["completed"]) == 2 and not report["manifest"]["coverage"]["failed"]
     assert any("first_look_error" in unit for unit in report["second_pass"]["units"])
     last = scenario["progress"][-1]

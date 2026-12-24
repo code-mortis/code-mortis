@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from code_mortis.core.db import now, transaction, uid
 from code_mortis.core.inference_admission import (
     admit,
+    job_live,
     lock_connection,
     release_in_transaction,
     renew_in_transaction,
@@ -269,11 +270,6 @@ class TaskLease:
     lease_until: datetime
     admission_id: str | None = None
     output_tokens: int | None = None
-
-
-def job_live(job, attempt, timestamp):
-    return bool(job and job.status == "running" and job.attempts == attempt
-                and job.lease_until and job.lease_until > timestamp)
 
 
 def owner_live(db, plan):

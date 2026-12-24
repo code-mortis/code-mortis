@@ -1223,8 +1223,8 @@ function RunWorkspace({ detail, user, error, tick }: { detail: Schema["RunDetail
           <SheetDescription className="sr-only">{findingId ? "Inspect the evidence saved in this run and its current resolution separately." : "Inspect the candidate's assessment decision and saved supporting evidence."}</SheetDescription>
         </SheetHeader>
         {candidateId && <ErrorNotice error={candidateQuery.error} />}
-        {candidateId && !finding && candidateQuery.isPending && <div className="px-6"><Loading /></div>}
-        {findingId ? finding ? <FindingPanel key={finding.finding_id} id={finding.finding_id} repositoryId={detail.repository.id} canWrite={can_write} snapshot={finding.snapshot} headSha={run.head_sha} runId={run.id} /> : <div className="px-6">{findingQuery.isPending ? <Loading /> : <ErrorNotice error={findingQuery.error} />}</div> : candidate && <AssessmentPanel key={candidate.id} candidate={candidate} headSha={run.head_sha} runId={run.id}
+        {candidateId && !finding && candidateQuery.isPending && <p role="status" className="px-6 text-sm text-muted-foreground">Loading assessment…</p>}
+        {findingId ? finding ? <FindingPanel key={finding.finding_id} id={finding.finding_id} repositoryId={detail.repository.id} canWrite={can_write} snapshot={finding.snapshot} headSha={run.head_sha} runId={run.id} /> : <div className="px-6">{findingQuery.isPending ? <p role="status" className="text-sm text-muted-foreground">Loading finding…</p> : <ErrorNotice error={findingQuery.error} />}</div> : candidate && <AssessmentPanel key={candidate.id} candidate={candidate} headSha={run.head_sha} runId={run.id}
           merged={pr.state === "merged"}
           waitingForVerification={run.stages?.assessment?.waiting_for === "verification"}
           canRetry={can_write && run.engine === "mortis" && !pr.ignored && (run.owner_id === null || run.owner_id === user.id) && ["completed", "partial"].includes(run.status) && ["published", "no_new_comments"].includes(run.publication)}

@@ -33,6 +33,11 @@ def validate_limits(slots, run_limit, lease_seconds):
         raise ValueError("Inference leases must last between 1 and 3600 seconds")
 
 
+def job_live(job, attempt, timestamp):
+    return bool(job and job.status == "running" and job.attempts == attempt
+                and job.lease_until and job.lease_until > timestamp)
+
+
 def lock_connection(db, connection_id, *, require_api=True):
     connection = db.scalar(select(Connection).where(Connection.id == connection_id).with_for_update())
     if require_api and (not connection or connection.kind != "api"):
@@ -71,9 +76,7 @@ def admit(db, *, identity, connection_id, run_key, slots=1, run_limit=8, lease_u
         elif row.status == "active" and row.job_id and row.lease_until <= timestamp:
             # A worker that dies mid-request never releases. Once its job attempt is over, the job
             # system has fenced that worker, so the expired ticket no longer holds capacity.
-            job = db.get(Job, row.job_id)
-            if not (job and job.status == "running" and job.attempts == row.job_attempt
-                    and job.lease_until and job.lease_until > timestamp):
+            if not job_live(db.get(Job, row.job_id), row.job_attempt, timestamp):
                 row.status, row.finished_at = "released", timestamp
     if ticket and ticket.status == "cancelled":
         # Rejoining goes to the back; an abandoned waiter cannot keep its old turn.
