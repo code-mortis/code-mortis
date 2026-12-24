@@ -6116,6 +6116,10 @@ test("a linked assessment shows that it is loading", async ({ page }) => {
   release();
   await expect(sheet).toContainText("Linked proposal.");
   await expect(sheet.getByText("Loading assessment…")).toHaveCount(0);
+  // A link to both shows only the finding, so only the finding is loading.
+  await page.route(/\/api\/v1\/runs\/run\/(candidates|findings)\/held/, () => {});
+  await page.goto("/runs/run?tab=details&candidate=held&finding=held");
+  await expect(page.getByRole("dialog", { name: "Finding details" }).getByRole("status")).toHaveText(["Loading finding…"]);
 });
 
 test("assessment explains when it is waiting for verification history", async ({ page }, info) => {

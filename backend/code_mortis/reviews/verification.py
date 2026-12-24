@@ -15,7 +15,13 @@ from code_mortis.core import file_policy
 from code_mortis.core import source as git_source
 from code_mortis.core.analysis import require_execution_engine, rolling_budget_enabled
 from code_mortis.core.db import now, transaction, uid
-from code_mortis.core.errors import InferenceBudgetError, InferenceOutputError, ReviewStopped, RunnerBlocked
+from code_mortis.core.errors import (
+    InferenceBudgetError,
+    InferenceOutputError,
+    ReviewStopped,
+    RunnerBlocked,
+    spaced,
+)
 from code_mortis.core.review_results import evidence_bundle as evidence_bundle
 from code_mortis.core.review_results import report_tokens
 from code_mortis.core.security import clean_text
@@ -431,7 +437,7 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim):
                         {"_verification_language_policy": engine_verification.LANGUAGE_POLICY, **options},
                         base_sha=run.base_sha, verification_token_budget=budget,
                         **({"_graph": graph} if graph is not None else {})),
-                    session, stopped=check))
+                    session, stopped=spaced(check)))
             outcome, error = "completed", None
         except Fenced:
             return

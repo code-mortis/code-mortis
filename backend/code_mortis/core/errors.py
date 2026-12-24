@@ -1,5 +1,7 @@
 """Execution signals shared by workflows and source readers."""
 
+import time
+
 from mortis_engine.review.errors import Cancelled
 
 
@@ -12,6 +14,26 @@ def engine_stopped(stopped):
     if stopped():
         raise ReviewStopped("The operation was cancelled or superseded.")
     return False
+
+
+def spaced(check, seconds=1.0):
+    """Repeat a passed stop check at most once in `seconds`.
+
+    Mortis Engine asks before each text that it redacts, thousands of times for one request, and the App answers
+    from the database. Use it only for the Engine's own checks: a session keeps the direct check, which fences requests.
+    """
+    passed = None
+
+    def stopped():
+        nonlocal passed
+        if passed is not None and time.monotonic() - passed < seconds:
+            return False
+        if check():
+            return True
+        passed = time.monotonic()
+        return False
+
+    return stopped
 
 
 class InferenceOutputError(ValueError):

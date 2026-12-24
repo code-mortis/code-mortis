@@ -28,7 +28,7 @@ from code_mortis.core.analysis import (
 from code_mortis.core.config import settings
 from code_mortis.core.db import now, transaction, uid
 from code_mortis.core.engine_session import DurableSession
-from code_mortis.core.errors import InferenceOutputError, ReviewStopped, RunnerBlocked
+from code_mortis.core.errors import InferenceOutputError, ReviewStopped, RunnerBlocked, spaced
 from code_mortis.core.security import clean_text, digest, safe_repo_name, unseal
 from code_mortis.core.shared_execution import RETIRED_MESSAGE, is_shared
 from code_mortis.integrations import github
@@ -950,7 +950,7 @@ def perform(scan_id, claim):
                 report = asyncio.run(engine_service.scan(
                     repository, ref=head_sha, session=session, options=options, scanner=scanner, progress=progress,
                     previous=history,
-                    scan_policy=config["scan_policy"], stopped=check, advisory_lookup=advisory_lookup, on_unit=on_unit,
+                    scan_policy=config["scan_policy"], stopped=spaced(check), advisory_lookup=advisory_lookup, on_unit=on_unit,
                     **({"history_for": history_for} if config.get("assessment_targets") == ASSESSMENT_TARGETS else {})))
             except ScanStopped as exc:
                 cause = exc.__cause__

@@ -19,7 +19,7 @@ from code_mortis.api_tokens import provenance as pat
 from code_mortis.core import analysis, file_policy, source
 from code_mortis.core.db import now, transaction
 from code_mortis.core.engine_session import DurableSession
-from code_mortis.core.errors import InferenceOutputError, ReviewStopped, engine_stopped
+from code_mortis.core.errors import InferenceOutputError, ReviewStopped, engine_stopped, spaced
 from code_mortis.core.security import unseal
 from code_mortis.integrations import github, llm
 from code_mortis.mcp import provenance as mcp
@@ -209,8 +209,7 @@ def review(full_name, number, base_sha, head_sha, connection, credentials, optio
             raise ReviewStopped("The PR changed during analysis")
 
     def analyze(path, env, merge_base):
-        def check():
-            return engine_stopped(cancelled)
+        check = spaced(lambda: engine_stopped(cancelled))
 
         saved_versions = frozen_plan["versions"] if frozen_plan else {}
         prompt_version = immutable_options.get("_prompt_version") or native.PROMPT_VERSION

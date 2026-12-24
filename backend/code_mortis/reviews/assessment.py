@@ -20,7 +20,7 @@ from code_mortis.core.analysis import (
 )
 from code_mortis.core.db import now, transaction, uid
 from code_mortis.core.engine_session import DurableSession
-from code_mortis.core.errors import ReviewStopped, RunnerBlocked
+from code_mortis.core.errors import ReviewStopped, RunnerBlocked, spaced
 from code_mortis.core.review_results import report_tokens
 from code_mortis.core.security import clean_text, digest
 from code_mortis.core.shared_execution import require_shared
@@ -335,6 +335,8 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
             raise ReviewStopped("The assessment stopped because the review was cancelled, replaced by a newer run, or reached its time limit. Check the review outcome.")
         return False
 
+    engine_check = spaced(check)
+
     def same_history(history_key):
         def authorize():
             with transaction() as db:
@@ -450,7 +452,7 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
             with source_lines.use(options.get("_source_line_policy")):
                 result = asyncio.run(workflows.assess_candidate(
                     repo_path, env, engine_run(run, budget, graph), snapshot, previous, session, task_key=attempt_id,
-                    stopped=check))
+                    stopped=engine_check))
             if session.tokens is None:
                 raise verification.VerificationOutputError(
                     "Assessment token consumption is unknown; further inference is blocked.", {"tokens": None})
@@ -486,7 +488,7 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
                                deadline=None if deadline is None else time.monotonic() + deadline - now().timestamp())
         try:
             merged = asyncio.run(workflows.merge_findings(
-                assessed, engine_run(run, remaining).config["settings"], session, previous=earlier, stopped=check))
+                assessed, engine_run(run, remaining).config["settings"], session, previous=earlier, stopped=engine_check))
             errors = [item["error"] for item in merged["stage_errors"]]
         except verification.Fenced:
             return None

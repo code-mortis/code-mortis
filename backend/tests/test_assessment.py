@@ -327,7 +327,8 @@ def test_retry_assesses_one_candidate_and_preserves_history_and_publication(pipe
             assert payload["output"]["title"] == "Assessment complete at original commit"
             assert payload["completed_at"] == run.progress["assessment_retry"]["finished_at"]
             assert "without creating findings" in payload["output"]["summary"]
-            # A merge that failed in the original review does not make this retry incomplete.
+            # A merge that failed in the original review leaves the stage partial, but this retry is not incomplete.
+            run.stages = {**run.stages, "assessment": {**run.stages.get("assessment", {}), "status": "partial"}}
             run.progress = {**run.progress, "finding_merge": {"tokens": 7, "errors": ["failed"]}}
             retried = checks.check_payload(run, 1)
             assert (retried["conclusion"], retried["output"]["title"]) == (payload["conclusion"], payload["output"]["title"])
