@@ -19,7 +19,7 @@ from code_mortis.api_tokens import provenance as pat
 from code_mortis.core import analysis, file_policy, source
 from code_mortis.core.db import now, transaction
 from code_mortis.core.engine_session import DurableSession
-from code_mortis.core.errors import InferenceOutputError, ReviewStopped, engine_stopped
+from code_mortis.core.errors import InferenceOutputError, ReviewStopped, engine_stopped, spaced
 from code_mortis.core.security import unseal
 from code_mortis.integrations import github, llm
 from code_mortis.mcp import provenance as mcp
@@ -39,7 +39,7 @@ from code_mortis.schemas.analysis import PlanSpec
 
 # The source tools of a new run. The Engine default adds symbol search; the App adopts it with evaluation evidence.
 SOURCE_TOOL_POLICY = "bounded-reads/v2"
-SECOND_PASS = {"off": False, "all": True, "candidates": "candidates"}
+SECOND_PASS = {"off": False, "all": True, "candidates": "candidates", "parallel": "parallel"}
 
 
 class HostFailure(ReviewStopped):
@@ -54,7 +54,9 @@ class ReviewSession(DurableSession):
         self.plan_id, self.prepared, self.second_pass = plan_id, prepared, second_pass
         self.outcomes = {1: {}, 2: {}}  # Discovery pass -> unit key -> the validated outcome.
         self.discovery_pass = 1
-        self.open = {batch.key: {unit.key for unit in batch.units} for batch in prepared}  # Batches of this pass.
+        # (discovery pass, unit keys) of each batch that can run now. Parallel looks run at the same time.
+        self.open = [(look, {unit.key for unit in batch.units}) for look in ((1, 2) if second_pass == "parallel" else (1,))
+                     for batch in prepared if look == 1 or not batch.error]
 
     def record(self, key, outcome, discovery_pass):
         """`on_outcome` of the Engine loop. A completed unit also saves its comments for the candidate list."""
@@ -71,11 +73,20 @@ class ReviewSession(DurableSession):
     def task(self, stage, key):
         if ":discovery:2" in key and self.discovery_pass == 1:
             self.discovery_pass = 2
-            self.open = {batch.key: {unit.key for unit in batch.units} for batch in native.second_pass_batches(
-                self.prepared, self.outcomes[1], self.second_pass)}
-        done = self.outcomes[self.discovery_pass]
+            self.open = [(2, {unit.key for unit in batch.units}) for batch in native.second_pass_batches(
+                self.prepared, self.outcomes[1], self.second_pass)]
         # Batches that still share the analysis budget, also those that did not start.
-        return {**super().task(stage, key), "budget_demand": max(1, sum(bool(units - done.keys()) for units in self.open.values()))}
+        return {**super().task(stage, key), "budget_demand": max(1, sum(
+            bool(units - self.outcomes[look].keys()) for look, units in self.open))}
+
+    def status(self, key):
+        """The state of a unit. With parallel looks it ends with the last look, and either look covers it."""
+        looks = {1}
+        if self.discovery_pass == 1:
+            looks.update(look for look, units in self.open if key in units)
+        values = [self.outcomes[look].get(key) for look in looks]
+        return ("running" if None in values else
+                "completed" if any(value["status"] == "completed" for value in values) else "failed")
 
     def usage(self, stage=None):
         with transaction() as db:
@@ -123,8 +134,10 @@ def review(full_name, number, base_sha, head_sha, connection, credentials, optio
            saved_review=None, after_review=None, before_analysis=None, graph_options=None):
     from code_mortis.reviews.service import (
         authorize_connection,
+        connection_snapshot,
         execution_identity,
         review_stopped,
+        same_connection,
         target_matches,
     )
 
@@ -183,7 +196,7 @@ def review(full_name, number, base_sha, head_sha, connection, credentials, optio
             current_repo = db.get(Repository, repository_id)
             selected = db.get(Connection, connection["id"])
             if (selected is None or selected.secret != secret
-                    or any(getattr(selected, key) != connection[key] for key in ("kind", "provider", "protocol", "base_url"))):
+                    or not same_connection(connection, connection_snapshot(selected, workflow="execution_limits" in connection))):
                 raise ValueError("The shared connection changed during analysis; start a new review")
             if mcp.run_revoked(db, current_run) or pat.run_revoked(db, current_run):
                 raise ReviewStopped("The originating permission was revoked")
@@ -200,8 +213,7 @@ def review(full_name, number, base_sha, head_sha, connection, credentials, optio
             raise ReviewStopped("The PR changed during analysis")
 
     def analyze(path, env, merge_base):
-        def check():
-            return engine_stopped(cancelled)
+        check = spaced(lambda: engine_stopped(cancelled))
 
         saved_versions = frozen_plan["versions"] if frozen_plan else {}
         prompt_version = immutable_options.get("_prompt_version") or native.PROMPT_VERSION
@@ -301,22 +313,25 @@ def review(full_name, number, base_sha, head_sha, connection, credentials, optio
         def report(_value):
             """The App progress of the analysis. The Engine reports when a batch starts or ends."""
             nonlocal last
-            first, items = session.outcomes[1], {}
+            items = {}
             for item in selection.selected:
-                values = [first.get(unit.key) for unit in item.units]
+                values = {session.status(unit.key) for unit in item.units}
                 items[item.path] = {"status": "reused" if item.path in reused
-                    else "failed" if item.error or any(value and value["status"] == "failed" for value in values)
-                    else "completed" if values and all(value and value["status"] == "completed" for value in values)
-                    else "running"}
+                    else "failed" if item.error or "failed" in values
+                    else "completed" if values == {"completed"} else "running"}
+            read = {key for look in session.outcomes.values() for key, outcome in look.items() if outcome["status"] == "completed"}
             value = {"phase": "analysis", "selected": len(selection.selected),
                 **({"discovery_pass": 2, "second_pass_units": {
-                    "selected": sum(len(units) for units in session.open.values()),
+                    "selected": sum(len(units) for _, units in session.open),
                     "completed": sum(value["status"] == "completed" for value in session.outcomes[2].values())}}
                    if session.discovery_pass == 2 else {}),
+                # With parallel looks no file is complete until late, so also count the files that one look has read.
+                **({"read_once": sum(bool(item.units) and read.issuperset(unit.key for unit in item.units)
+                                     for item in selection.selected)} if second_pass == "parallel" else {}),
                 "completed": sum(value["status"] == "completed" for value in items.values()),
                 **({"reused": len(reused)} if reused else {}),
                 "failed": sum(value["status"] == "failed" for value in items.values()), "items": items,
-                "completed_units": sum(value["status"] == "completed" for value in first.values()),
+                "completed_units": sum(session.status(unit.key) == "completed" for batch in prepared for unit in batch.units),
                 "selected_units": sum(len(batch.units) for batch in prepared)}
             if value != last:
                 last = value

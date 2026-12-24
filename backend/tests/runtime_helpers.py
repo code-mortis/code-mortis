@@ -129,6 +129,23 @@ def scan_proposal(path, *, line=1, title=None, severity="high"):
             "verification": "Test.", "evidence": [{"source_id": "source_1", "start_line": line, "end_line": line}]}
 
 
+def edit_connection(monkeypatch, change):
+    """Save the test connection in Settings with a new default model and name, or with one other change."""
+    from code_mortis.api.routers import connections
+    from code_mortis.core.db import transaction
+    from code_mortis.models import Connection
+    from code_mortis.schemas.common import ConnectionInput
+
+    monkeypatch.setattr(connections, "safe_endpoint", lambda url: url)
+    with transaction() as db:
+        connection = db.get(Connection, "connection")
+        body = {key: getattr(connection, key) for key in ("name", "provider", "protocol", "model", "base_url", "options")}
+        body.update({"model": {"model": "another-model", "name": "Another name"}, "api_key": {"api_key": "another-synthetic-key"},
+                     "base_url": {"base_url": "https://other.example.com/v1"},
+                     "options": {"options": {"extra_body": {"temperature": 0}}}}[change])
+        connections.save_connection(db, ConnectionInput(**body), connection)
+
+
 def perform_security(identity, claim):
     """Give workflow fixtures the same durable Job claim required in production."""
     from datetime import timedelta
@@ -201,12 +218,13 @@ def answer_engine_requests(monkeypatch, stub):
     monkeypatch.setattr(workflow_inference, "execute", execute)
 
 
-def route_engine_requests(monkeypatch, fake):
+def route_engine_requests(monkeypatch, fake, merge=None):
     """Answer each request of an Engine verification or assessment workflow with `fake`.
 
     `fake` has the earlier signature of `verification.mortis_verify` and returns the complete result with
     quoted evidence, and its usage. The Engine still builds the context, validates the result and repairs
     it; only the durable request is replaced. The fixture repository has no Git objects to fetch.
+    `merge(context)` answers the duplicate merge with `(result, usage)`; the default finds no duplicates.
     """
     from mortis_engine.review.context import source_id
     from mortis_engine.schemas import Response
@@ -225,6 +243,9 @@ def route_engine_requests(monkeypatch, fake):
                 run_id=None, authorize=None, budget_demand=None, **_):
         request, accept = prepared
         key = task_key.removesuffix(":repair")
+        if key.startswith("dedupe:"):
+            value, usage = merge(contexts[key]) if merge else ({"groups": []}, {"tokens": 0})
+            return accept(Response(output=value)), usage
         refute = key.endswith(":refute")
         owner, _, round = key.removesuffix(":refute").rpartition(":")
         value, usage = fake(

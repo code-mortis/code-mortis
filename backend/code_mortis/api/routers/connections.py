@@ -121,7 +121,10 @@ def save_connection(db: Session, body: ConnectionInput, connection: Connection |
         db.add(connection)
     for key in ("name", "provider", "protocol", "model", "options"):
         setattr(connection, key, getattr(body, key))
-    connection.base_url, connection.secret = url, seal(json.dumps(credentials))
+    connection.base_url = url
+    if credentials != old:
+        # Encrypting the same key again gives another text, which stops the work that uses this connection.
+        connection.secret = seal(json.dumps(credentials))
     connection.last_test, connection.tested_at = None, None
     db.flush()
     return connection_out(connection)

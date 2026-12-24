@@ -136,6 +136,7 @@ class Scope:
             ReviewRun.config["settings"]["effort"].as_string().label("effort"),
             ReviewRun.report["summary"]["total_tokens"].label("tokens"),
             ReviewRun.summary["tokens"].label("summary_tokens"),
+            ReviewRun.progress["finding_merge"].label("finding_merge"),
             ReviewRun.summary["status"].as_string().label("summary_status"),
             ReviewRun.progress["summary_retry"].as_string().label("summary_retry"),
         )).mappings())
@@ -179,6 +180,8 @@ def usage_records(db, runs):
     for run in runs:
         unused = not run["started_at"] and run["status"] in {"queued", "blocked", "skipped", "cancelled", "superseded"}
         add(run, "review", 0 if unused and run["tokens"] is None else amount(run["tokens"]))
+        if run["finding_merge"]:
+            add(run, "assessment", amount(run["finding_merge"]["tokens"]))
 
     candidates = select(
         ReviewCandidate.run_id, ReviewCandidate.usage, ReviewCandidate.status,
@@ -245,7 +248,7 @@ def run_tokens(db, run):
         "effort": run.config.get("settings", {}).get("effort"),
         "tokens": report_tokens(run.report),
         "summary_tokens": run.summary.get("tokens"), "summary_status": run.summary.get("status"),
-        "summary_retry": run.progress.get("summary_retry"),
+        "summary_retry": run.progress.get("summary_retry"), "finding_merge": run.progress.get("finding_merge"),
     }])
     return None if any(row["tokens"] is None for row in records) else sum(row["tokens"] for row in records)
 
@@ -352,6 +355,7 @@ def reviews(scope):
             coverage[key] += len(manifest[key])
     run_ids = any_(literal([run["id"] for run in runs], ARRAY(String(36))))
     outcome = case(
+        (ReviewCandidate.duplicate_of.is_not(None), "merged"),
         (ReviewCandidate.finding_id.is_not(None) & ReviewCandidate.is_new, "new"),
         (ReviewCandidate.finding_id.is_not(None), "repeated"),
         (ReviewCandidate.result["verdict"].as_string() == "rejected", "rejected"),
@@ -364,7 +368,7 @@ def reviews(scope):
         mean_duration_seconds=mean(durations) if durations else None,
         median_duration_seconds=median(durations) if durations else None, duration_samples=len(durations),
         outcomes=scope.counts(outcomes), coverage=scope.counts(coverage, ("selected", "completed", "reused", "failed", "waived")),
-        coverage_missing_runs=missing, assessments=scope.counts(assessments, ("new", "repeated", "rejected", "withheld", "pending")),
+        coverage_missing_runs=missing, assessments=scope.counts(assessments, ("new", "merged", "repeated", "rejected", "withheld", "pending")),
         assessment_missing_runs=sum(not run["assessment_policy"] for run in runs),
         contributors=scope.counts({author: len(prs) for author, prs in contributors.items()}),
     )

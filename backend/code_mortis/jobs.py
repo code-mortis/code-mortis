@@ -490,6 +490,10 @@ def execute_job(job_id: str):
             lease_seconds = 360
         if job.kind in CODE_GRAPH_KINDS:
             lease_seconds = 600
+        if job.kind == "test_connection":
+            # A test holds a chat slot, so a dead one must end soon: its own timeout, up to 60 seconds for capacity, a margin.
+            connection = db.get(Connection, job.payload["connection_id"])
+            lease_seconds = (connection.options.get("timeout_sec", 120) if connection else 0) + 120
         job.status, job.lease_until = "running", now() + timedelta(seconds=lease_seconds)
         job.attempts += 1
         kind, payload, attempt = job.kind, job.payload, job.attempts
@@ -666,11 +670,11 @@ def job_queue(kind, payload=None):
         return "sync"
     if kind == "verify_fixes":
         return "verification"
-    if kind == "repository_chat":
+    if kind in {"repository_chat", "test_connection"}:  # A review can keep its only worker for a long time.
         return "chat"
     if kind in {"summarize_review", "generate_summary"}:
         return "summaries"
-    if kind in {"review", "assess_candidates", "test_connection", "generate_background"}:
+    if kind in {"review", "assess_candidates", "generate_background"}:
         return "reviews"
     if kind in {"sync_repositories", "scan_repository"} or (kind == "sync_pr" and not (payload or {}).get("sender_type")):
         return "sync"
@@ -770,8 +774,9 @@ def dispatch():
                     if connection_test_matches(job, connection):
                         connection.last_test, connection.tested_at = job.error, now()
         # Count claimed and recently sent chats so the broker never queues them behind one busy repository.
+        # A connection test uses a slot of the same worker, but it has no repository and is never held back here.
         chat_busy = Counter(db.scalars(select(Job.payload["repository_id"].as_integer()).where(
-            Job.kind == "repository_chat",
+            Job.kind.in_(["repository_chat", "test_connection"]),
             or_(Job.status == "running",
                 and_(Job.status == "queued", Job.dispatched_at >= now() - timedelta(seconds=45))),
         )))
@@ -805,12 +810,14 @@ def dispatch():
             if job.kind == "repository_chat" and job.payload.get("expires_at") and now().timestamp() >= job.payload["expires_at"]:
                 job.status, job.error = "failed", "The queued chat request expired. Send the message again."
                 continue
-            if queue == "chat":
+            if job.kind == "repository_chat":
                 repository_id = job.payload["repository_id"]
                 if not chat_capacity or chat_busy[repository_id] >= CHAT_REPOSITORY_SLOTS:
                     continue
                 chat_capacity -= 1
                 chat_busy[repository_id] += 1
+            elif queue == "chat":
+                chat_capacity = max(0, chat_capacity - 1)
             execute_job.apply_async(
                 args=[job.id], queue=queue
             )

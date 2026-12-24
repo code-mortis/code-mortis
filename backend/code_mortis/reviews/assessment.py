@@ -2,29 +2,33 @@
 
 import asyncio
 import json
+import logging
 import time
-from collections import deque
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
-from itertools import groupby
 from threading import Event
 from types import SimpleNamespace
 
-from mortis_engine.review import assessment as engine_assessment
 from mortis_engine.review import assessment_policy, source_lines, workflows
 from sqlalchemy import case, func, select
 
-from code_mortis.core.analysis import require_execution_engine, rolling_budget_enabled
+from code_mortis.core.analysis import (
+    ImmutableTaskError,
+    attempts_usage,
+    require_execution_engine,
+    rolling_budget_enabled,
+)
 from code_mortis.core.db import now, transaction, uid
 from code_mortis.core.engine_session import DurableSession
-from code_mortis.core.errors import ReviewStopped, RunnerBlocked
+from code_mortis.core.errors import ReviewStopped, RunnerBlocked, spaced
 from code_mortis.core.review_results import report_tokens
 from code_mortis.core.security import clean_text, digest
 from code_mortis.core.shared_execution import require_shared
-from code_mortis.integrations import github
+from code_mortis.integrations import github, llm
 from code_mortis.models import (
     Activity,
+    AnalysisPlan,
+    AnalysisTask,
     Connection,
     Finding,
     FindingVerification,
@@ -40,6 +44,7 @@ from code_mortis.models import (
 from code_mortis.reviews import verification
 from code_mortis.schemas.common import AssessmentProgress, AssessmentSummary
 
+logger = logging.getLogger(__name__)
 POLICY_VERSION = 1
 ASSESSMENT_OUTCOMES = {"completed", "failed", "skipped"}
 # Runs saved before the Engine assessment contract keep the evidence bar they started with.
@@ -56,11 +61,33 @@ def contract(run):
     return assessment_policy.check(run.config.get("assessment_contract", UNMARKED_ASSESSMENT_CONTRACT))
 
 
-class ScopedSession(DurableSession):
+class AssessmentSession(DurableSession):
+    """The finding history can change between two rounds of one assessment, or before a restarted job continues it.
+    A request with the same input replays its saved task; one with a new input becomes a new task."""
+
+    def execute(self, *args, task_key, prepared, **options):
+        try:
+            return super().execute(*args, task_key=task_key, prepared=prepared, **options)
+        except ImmutableTaskError:
+            return super().execute(*args, task_key=f"{task_key}:{llm.input_fingerprint(prepared[0])}", prepared=prepared, **options)
+
+
+class ScopedSession(AssessmentSession):
     """Adds the App reporting-scope sentence to each assessment request of the Engine."""
 
     async def ask(self, stage, key, *, instructions, **request):
         return await super().ask(stage, key, instructions=instructions + SCOPE_INSTRUCTIONS, **request)
+
+
+class MergeSession(AssessmentSession):
+    """The duplicate merge of one review. A request with unknown usage stops the others only through the durable
+    budget (`analysis.budget_state`), which refuses them when a token limit applies, as in Mortis Engine."""
+
+    spent = 0
+
+    def _charge(self, usage, key=None):
+        amount = (usage or {}).get("tokens")
+        self.spent = self.spent + amount if type(amount) is int and self.spent is not None else None
 
 
 class HistoryChanged(ReviewStopped):
@@ -82,6 +109,7 @@ def summary(db, run):
     progress = AssessmentProgress()
     result = AssessmentSummary(progress=progress)
     linked = ReviewCandidate.finding_id.is_not(None)
+    merged = ReviewCandidate.duplicate_of.is_not(None)
     verdict = ReviewCandidate.result["verdict"].as_string()
     status_column = ReviewCandidate.status
     progress_status = status_column
@@ -95,16 +123,18 @@ def summary(db, run):
                  pending["status"].as_string()),
                 else_=status_column,
             )
-    for status, has_finding, is_new, decision, work_status, count in db.execute(select(
-        status_column, linked, ReviewCandidate.is_new, verdict, progress_status, func.count(),
+    for status, has_finding, is_merged, is_new, decision, work_status, count in db.execute(select(
+        status_column, linked, merged, ReviewCandidate.is_new, verdict, progress_status, func.count(),
     ).where(ReviewCandidate.run_id == run.id).group_by(
-        status_column, linked, ReviewCandidate.is_new, verdict, progress_status,
+        status_column, linked, merged, ReviewCandidate.is_new, verdict, progress_status,
     )):
         result.candidates += count
         if work_status in ASSESSMENT_OUTCOMES:
             setattr(progress, work_status, getattr(progress, work_status) + count)
         if has_finding:
-            if is_new:
+            if is_merged:
+                result.merged_duplicates += count
+            elif is_new:
                 result.new_findings += count
             else:
                 result.repeated_observations += count
@@ -129,6 +159,25 @@ def summary(db, run):
     return result
 
 
+ACCESS_CHANGED = "Access to the repository or AI connection changed while this finding was being checked. Restore access before starting another review."
+GITHUB_UNAVAILABLE = "GitHub was not available, so the App could not check access and did not save this result. Start another review when GitHub is available."
+
+
+def merge_warning(run):
+    return ("Some duplicate findings could not be merged and can appear more than once."
+            if run.progress.get("finding_merge", {}).get("errors") else None)
+
+
+def recorded_tokens(db, run):
+    """Tokens of each candidate, each earlier attempt and the rest of the stage (`finding_merge`: the duplicate merge
+    and the requests that a changed history replaced); None where the usage is unknown."""
+    rows = list(db.scalars(select(ReviewCandidate).where(ReviewCandidate.run_id == run.id)))
+    used = [row.usage for row in rows] + [attempt["usage"] for row in rows for attempt in row.attempts]
+    if merge := run.progress.get("finding_merge"):
+        used.append({"tokens": merge["tokens"]})
+    return [item.get("tokens", 0 if not item else None) for item in used]
+
+
 def record_summary(db, run, *, advance_revision=False, totals_unchanged=False):
     from code_mortis.reviews import pipeline
 
@@ -138,10 +187,7 @@ def record_summary(db, run, *, advance_revision=False, totals_unchanged=False):
     if value is not None:
         run.progress = {**run.progress, "assessment": value.model_dump(exclude={"progress"})}
     if pipeline.enabled(run) and run.stages.get("assessment"):
-        rows = list(db.scalars(select(ReviewCandidate).where(ReviewCandidate.run_id == run.id)))
-        amounts = [row.usage.get("tokens", 0 if not row.usage else None) for row in rows]
-        amounts += [attempt["usage"].get("tokens", 0 if not attempt["usage"] else None) for row in rows for attempt in row.attempts]
-        pipeline.update(run, "assessment", run.stages["assessment"]["status"], tokens=pipeline.usage(amounts))
+        pipeline.update(run, "assessment", run.stages["assessment"]["status"], tokens=pipeline.usage(recorded_tokens(db, run)))
 
 
 def withhold_pending(db, run, reason):
@@ -172,6 +218,7 @@ def history(db, run, *, lock=False):
         previous = db.get(ReviewRun, occurrence.run_id)
         accepted = db.scalar(select(ReviewCandidate).where(
             ReviewCandidate.finding_id == finding.id, ReviewCandidate.status == "completed",
+            ReviewCandidate.duplicate_of.is_(None),  # Its assessment describes another candidate than the finding shows.
         ).order_by(ReviewCandidate.created_at.desc(), ReviewCandidate.position.desc()).limit(1))
         assessment_run = db.get(ReviewRun, accepted.run_id) if accepted else None
         reasons = list(db.scalars(select(Activity.reason).where(
@@ -226,40 +273,16 @@ def accept(db, run, row, result):
 
 
 def remaining_budget(db, run):
-    rows = list(db.scalars(select(ReviewCandidate).where(ReviewCandidate.run_id == run.id)))
-    used = [item.usage for item in rows]
-    used += [attempt["usage"] for item in rows for attempt in item.attempts]
+    values = recorded_tokens(db, run)
     options = run.config["settings"]
     separate = run.config.get("pipeline_version") == 2
     if not separate:
-        used += list(db.scalars(select(FindingVerification.usage).where(FindingVerification.run_id == run.id)))
+        values += [item.get("tokens", 0 if not item else None) for item in db.scalars(
+            select(FindingVerification.usage).where(FindingVerification.run_id == run.id))]
+        values.append(report_tokens(run.report))
     budget = options["assessment_token_budget"] if separate else options["token_budget"]
-    values = [item.get("tokens", 0 if not item else None) for item in used]
-    if not separate:
-        values.insert(0, report_tokens(run.report))
     known = all(type(value) is int and value >= 0 for value in values)
     return (None if budget is None else budget - sum(values) if known else 0), known
-
-
-def evidence_keys(citations):
-    return ({("path", citation["path"]) for citation in citations}
-            | {("anchor", quote) for citation in citations if (quote := citation.get("quote", "").strip())})
-
-
-def independent_batch(rows, keys, concurrency=None, *, admitted=()):
-    groups = []
-    for row in rows:
-        members, connected, remaining = [row], set(keys[row.id]), []
-        for group, group_keys in groups:
-            if connected & group_keys:
-                members.extend(group)
-                connected.update(group_keys)
-            else:
-                remaining.append((group, group_keys))
-        groups = [*remaining, (members, connected)]
-    first = [min(group, key=lambda row: row.position) for group, _ in groups
-             if all(row.id not in admitted for row in group)]
-    return sorted(first, key=lambda row: row.position)[:concurrency]
 
 
 def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *, stage=None):
@@ -292,12 +315,14 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
                           and run.config.get("pipeline_version") == 2 and rolling_budget_enabled(db, claim, run.config))
         version = contract(run)
         # Missing sensitivity identifies a legacy run whose instructions must remain unchanged.
-        session_type = ScopedSession if "review_sensitivity" in options else DurableSession
+        session_type = ScopedSession if "review_sensitivity" in options else AssessmentSession
         started_at = datetime.fromisoformat(retry["started_at"]) if retry else run.started_at
         deadline = started_at.timestamp() + options["timeout_seconds"] if options["timeout_seconds"] is not None else None
-    concurrency = options.get("concurrency", 1)
-    parallel = (connection["kind"] == "api" and (options["token_budget"] is None or finite_rolling)
-                and not retry and concurrency > 1 and len(ids) > 1)
+    # Assess all candidates at the same time. These go one at a time, with the history so far: a run without the marker,
+    # the retry of one candidate, and a finite budget without rolling reservations, which gives its whole remainder to
+    # each request.
+    independent = (workflows.assessment_order_policy(options) and not retry
+                   and (options["token_budget"] is None or finite_rolling))
     stop_workers = Event()
 
     def stopped():
@@ -310,10 +335,58 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
                 options, assessment_token_budget=budget, _assessment_policy=version,
                 **({"_graph": graph} if graph is not None else {}))})
 
-    def history_matches(history_key):
-        with transaction() as db:
-            current = db.get(ReviewRun, run_id)
-            return owns(current) and history(db, current)[1] == history_key
+    def check():
+        if stopped():
+            raise ReviewStopped("The assessment stopped because the review was cancelled, replaced by a newer run, or reached its time limit. Check the review outcome.")
+        return False
+
+    engine_check = spaced(check)
+
+    def same_history(history_key):
+        def authorize():
+            with transaction() as db:
+                current = db.get(ReviewRun, run_id)
+                if not owns(current) or history(db, current)[1] != history_key:
+                    raise HistoryChanged()
+        return authorize
+
+    def requester(db, run):
+        """The user (None for an automatic run) and trigger of this work; ValueError when the user lost access here."""
+        actor_id, trigger = execution_identity(run)
+        actor = db.get(User, actor_id) if actor_id else None
+        if actor_id and (not actor or not actor.enabled or not db.get(Membership, actor.id)):
+            raise ValueError("The requesting user no longer has access.")
+        return actor, trigger
+
+    def admit_request(db, allowance, usage_known):
+        """Fence and authorize one model request; the caller holds the transaction."""
+        def fence(run):
+            if not owns(run):
+                raise verification.Fenced()
+            if run.cancel_requested:
+                raise ReviewStopped("The run was cancelled during assessment.")
+            return run
+
+        current = fence(db.get(ReviewRun, run_id))
+        repo = db.get(Repository, db.get(PullRequest, current.pr_id).repository_id)
+        selected = db.get(Connection, current.connection_id)
+        if (not repo.active or not repo.enabled or not db.get(Installation, repo.installation_id).active
+            or not selected or any(connection[key] != getattr(selected, key)
+                                   for key in ("kind", "owner_id", "provider", "protocol", "base_url"))):
+            raise ValueError("The selected connection or repository changed during assessment.")
+        actor, trigger = requester(db, current)
+        if actor:
+            github.authorize_repo(db, actor, repo.full_name, write=True)
+        authorize_connection(db, selected, repo, trigger, actor)
+        if selected.kind != "api" and selected.auth_status != "connected":
+            raise RunnerBlocked("authentication")
+        # GitHub answered before this lock: a slow answer does not block the other workers of the run.
+        current = fence(db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update()
+                                  .execution_options(populate_existing=True)))
+        remaining = max(0, int(deadline - now().timestamp())) if deadline is not None else None
+        if (remaining is not None and remaining < 10) or (allowance is not None and allowance <= 0):
+            raise ValueError(verification.limit_error(options, allowance, remaining, usage_known) + " Assessment stopped.")
+        return current
 
     def prepare():
         with transaction() as db:
@@ -342,58 +415,25 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
             budget, usage_known = remaining_budget(db, run)
             return run, rows, previous, history_key, budget, usage_known
 
-    def assess(row, run, previous, history_key, budget, usage_known, context=None, *, budget_demand=None):
+    def assess(row, run, previous, history_key, budget, usage_known, *, budget_demand=None):
         from code_mortis.reviews import graph_context
 
         identity, snapshot = row.id, dict(row.snapshot)
         attempt_id = "assess-" + identity + (f"-retry-{len(row.attempts)}" if row.attempts else "")
-        marker, requests, session, failure_reason = None, 0, None, None
-
-        def authorize_history():
-            if not history_matches(history_key):
-                raise HistoryChanged()
-
-        def check():
-            if stopped():
-                raise ReviewStopped("The assessment stopped because the review was cancelled, replaced by a newer run, or reached its time limit. Check the review outcome.")
-            return False
+        marker, session, failure_reason = None, None, None
 
         def admit(key, supplied):
             """Fence, authorize and reserve before each request of this candidate."""
-            nonlocal marker, requests
+            nonlocal marker
             if session.tokens is None:
                 raise verification.VerificationOutputError(
                     "Assessment token consumption is unknown; further inference is blocked.", {"tokens": None})
             check()
-            allowance = None if budget is None else budget - session.tokens
-            remaining = max(0, int(deadline - now().timestamp())) if deadline is not None else None
             with transaction() as db:
-                current = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
-                row = db.get(ReviewCandidate, identity)
-                if not owns(current):
-                    raise verification.Fenced()
-                if current.cancel_requested:
-                    raise ReviewStopped("The run was cancelled during assessment.")
-                if supplied.get("validation_feedback") and history(db, current, lock=True)[1] != history_key:
+                current = admit_request(db, None if budget is None else budget - session.tokens, usage_known)
+                if not independent and supplied.get("validation_feedback") and history(db, current, lock=True)[1] != history_key:
                     raise HistoryChanged()
-                repo = db.get(Repository, db.get(PullRequest, current.pr_id).repository_id)
-                selected = db.get(Connection, current.connection_id)
-                if (not repo.active or not repo.enabled or not db.get(Installation, repo.installation_id).active
-                    or not selected or any(connection[key] != getattr(selected, key)
-                                           for key in ("kind", "owner_id", "provider", "protocol", "base_url"))):
-                    raise ValueError("The selected connection or repository changed during assessment.")
-                actor_id, trigger = execution_identity(current)
-                actor = db.get(User, actor_id) if actor_id else None
-                if actor_id:
-                    if not actor or not actor.enabled or not db.get(Membership, actor.id):
-                        raise ValueError("The requesting user no longer has access.")
-                    github.authorize_repo(db, actor, repo.full_name, write=True)
-                authorize_connection(db, selected, repo, trigger, actor)
-                if selected.kind != "api" and selected.auth_status != "connected":
-                    raise RunnerBlocked("authentication")
-                if (remaining is not None and remaining < 10) or (allowance is not None and allowance <= 0):
-                    reason = verification.limit_error(options, allowance, remaining, usage_known)
-                    raise ValueError(reason + " Assessment stopped.")
+                row = db.get(ReviewCandidate, identity)
                 marker = ({"tokens": None} if finite_rolling else {"tokens": None, "reserved_tokens": budget}
                           if run.config.get("pipeline_version") == 2 else {"tokens": budget})
                 row.status, row.usage = "running", marker
@@ -403,23 +443,21 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
                                **({"assessment_only": True} if assessment_only(run) else {})}
                 # Queued and running both count as pending; only usage and the UI revision change.
                 record_summary(db, current, advance_revision=True, totals_unchanged=True)
-            requests += 1
 
         try:
             check()
-            if isinstance(context, Exception):
-                raise context
             graph = graph_context.hints(run.config.get("code_graph"), run.head_sha, repo_path, env, options, credentials,
                                         stopped, base_sha=run.base_sha)
             session = session_type(
-                connection, credentials, claim=claim, stopped=stopped, run_id=run_id, authorize=authorize_history,
-                before=admit, deadline=None if deadline is None else time.monotonic() + deadline - now().timestamp(),
+                connection, credentials, claim=claim, stopped=stopped, run_id=run_id,
+                # Independent results are compared with the history once, when they are saved together.
+                **({} if independent else {"authorize": same_history(history_key)}), before=admit, deadline=None if deadline is None else time.monotonic() + deadline - now().timestamp(),
                 **({"budget_demand": budget_demand} if budget_demand is not None else {}))
             # Mortis Engine builds the evidence, asks, validates and loads requested source, for up to three rounds.
             with source_lines.use(options.get("_source_line_policy")):
                 result = asyncio.run(workflows.assess_candidate(
                     repo_path, env, engine_run(run, budget, graph), snapshot, previous, session, task_key=attempt_id,
-                    stopped=check))
+                    stopped=engine_check))
             if session.tokens is None:
                 raise verification.VerificationOutputError(
                     "Assessment token consumption is unknown; further inference is blocked.", {"tokens": None})
@@ -437,7 +475,84 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
                  else {"tokens": session.tokens})
         return identity, result, status, error, usage, failure_reason
 
-    def save(outcomes, history_key):
+    def merge(rows, outcomes, run, previous, budget):
+        """Mortis Engine turns the assessed candidates into findings and merges the duplicates."""
+        used = [usage["tokens"] for _, _, _, _, usage, _ in outcomes]
+        known = None not in used
+        remaining = None if budget is None else budget - sum(used) if known else 0
+        assessed = [{"id": row.id, "snapshot": dict(row.snapshot), "result": outcome[1]}
+                    for row, outcome in zip(rows, outcomes, strict=True)]
+        earlier = [{"id": item["id"], "status": item["status"]} for item in previous["findings"]]
+
+        def admit(key, supplied):
+            check()
+            with transaction() as db:
+                admit_request(db, None if remaining is None else remaining - (session.spent or 0), known)
+
+        session = MergeSession(connection, credentials, claim=claim, stopped=stopped, run_id=run_id, before=admit,
+                               deadline=None if deadline is None else time.monotonic() + deadline - now().timestamp())
+        try:
+            merged = asyncio.run(workflows.merge_findings(
+                assessed, engine_run(run, remaining).config["settings"], session, previous=earlier, stopped=engine_check))
+            errors = [item["error"] for item in merged["stage_errors"]]
+        except verification.Fenced:
+            return None
+        except Exception as exc:
+            if isinstance(exc, ReviewStopped) and (deadline is None or now().timestamp() < deadline):
+                # Access, the commit or the claim is no longer valid, so no result of this review is accepted.
+                outcomes[:] = [(identity, None, "skipped", str(exc), usage, None) if result else
+                               (identity, result, status, error, usage, reason)
+                               for identity, result, status, error, usage, reason in outcomes]
+                assessed = [{**row, "result": None} for row in assessed]
+            # No finding is lost: without the merge policy only exact repeats become one.
+            merged = asyncio.run(workflows.merge_findings(assessed, {}, session, previous=earlier))
+            errors = [str(exc) if isinstance(exc, (ValueError, ReviewStopped)) else "The duplicate check could not run."]
+        tokens = session.spent
+        if known and tokens is not None:
+            # The durable attempts also hold a merge request that was cancelled in flight, and requests of an earlier round.
+            with transaction() as db:
+                stage_tokens = attempts_usage(db, AnalysisPlan.run_id == run_id, AnalysisTask.stage == "assessment", pending=True)
+            tokens = None if stage_tokens is None else max(tokens, stage_tokens - sum(used))
+        return {"placed": {row["id"]: row.get("finding_id") for row in merged["candidates"]}, "tokens": tokens, "errors": errors}
+
+    def save(outcomes, history_key, merged=None, *, final=True):
+        """Accept the outcomes. False when another worker owns the run; None, without a change, when the history
+        changed and this round is not the final one."""
+        denied = None
+        for delay in (5, 30, None) if any(result for _, result, *_ in outcomes) else ():
+            try:
+                denied = ACCESS_CHANGED if access_denied() else None
+                break
+            except github.GitHubError as exc:
+                # An outage does not mean that access was revoked. Wait, then withhold the results.
+                if delay is None:
+                    denied = GITHUB_UNAVAILABLE
+                else:
+                    logger.warning("GitHub returned %s while an assessment was saved; retrying", exc.status)
+                    time.sleep(delay)
+        return save_once(outcomes, history_key, merged, final=final, denied=denied)
+
+    def access_denied():
+        """True when the results must be withheld. GitHub answers before the save takes its locks, so a slow answer
+        blocks no other work on the pull request. Raises only when GitHub is not available."""
+        with transaction() as db:
+            run = db.get(ReviewRun, run_id)
+            selected = db.get(Connection, run.connection_id)
+            if not owns(run) or run.cancel_requested or not selected:
+                return False  # The save accepts no result.
+            repo = db.get(Repository, db.get(PullRequest, run.pr_id).repository_id)
+            try:
+                actor, trigger = requester(db, run)
+                if actor:
+                    github.authorize_repo(db, actor, repo.full_name, write=True)
+                authorize_connection(db, selected, repo, trigger, actor)
+            except (ValueError, github.GitHubError) as exc:
+                if isinstance(exc, github.GitHubError) and (exc.rate_limited or exc.status in github.TRANSIENT_SERVER_ERRORS):
+                    raise
+                return True
+            return False
+
+    def save_once(outcomes, history_key, merged, *, final, denied):
         secrets = (credentials.get("api_key", ""), *credentials.get("extra_headers", {}).values())
         with transaction() as db:
             run = db.get(ReviewRun, run_id)
@@ -445,18 +560,26 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
             run = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update().execution_options(populate_existing=True))
             if not owns(run):
                 return False
+            try:
+                requester(db, run)  # The user can lose access while this save waits for its locks.
+            except ValueError:
+                denied = ACCESS_CHANGED
             pr = db.get(PullRequest, run.pr_id)
             repo = db.get(Repository, pr.repository_id)
             current_connection = db.get(Connection, run.connection_id)
             # Compare once before saving any outcome that used this history snapshot.
             stale = (run.cancel_requested or run.status in {"cancelled", "superseded"}
-                     or (deadline is not None and now().timestamp() >= deadline)
+                     # Independent results are saved together, so one that finished in time survives a later deadline.
+                     or (merged is None and deadline is not None and now().timestamp() >= deadline)
                      or not target_matches(run, pr.head_sha, pr.base_sha, pr.state) or not repo.enabled or not repo.active
                      or not db.get(Installation, repo.installation_id).active or not current_connection
                      or (current_connection.kind != "api" and current_connection.auth_status != "connected")
                      or any(connection[key] != getattr(current_connection, key)
                             for key in ("kind", "owner_id", "provider", "protocol", "base_url")))
             history_changed = not stale and history(db, run, lock=True)[1] != history_key
+            if history_changed and not final:
+                return None
+            accepted = []
             for identity, result, status, error, usage, failure_reason in outcomes:
                 row = db.get(ReviewCandidate, identity)
                 if stale:
@@ -464,150 +587,93 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
                     failure_reason = None
                 elif history_changed:
                     result, status, error, failure_reason = None, "skipped", str(HistoryChanged()), "history_changed"
-                elif result:
-                    try:
-                        actor_id, trigger = execution_identity(run)
-                        actor = db.get(User, actor_id) if actor_id else None
-                        if actor_id and (not actor or not actor.enabled or not db.get(Membership, actor.id)):
-                            raise ValueError("The requesting user no longer has access.")
-                        if actor:
-                            github.authorize_repo(db, actor, repo.full_name, write=True)
-                        authorize_connection(db, current_connection, repo, trigger, actor)
-                    except (ValueError, github.GitHubError):
-                        result, status, error = None, "skipped", "Access to the repository or AI connection changed while this finding was being checked. Restore access before starting another review."
+                elif result and denied:
+                    result, status, error = None, "skipped", denied
                 row.result = json.loads(clean_text(json.dumps(result), secrets)) if result else None
                 row.failure_reason = failure_reason
                 row.status, row.error, row.usage, row.finished_at = status, clean_text(error, secrets)[:10000] if error else None, usage, now()
                 if result:
-                    accept(db, run, row, row.result)
+                    accepted.append(row)
+            placed, created = merged["placed"] if merged else {}, {}
+            # The Engine names a new finding after the candidate that supplies it. That candidate goes first: the
+            # duplicates that join its finding can have a lower position.
+            for row in sorted(accepted, key=lambda row: placed.get(row.id) != f"finding-{row.id}"):
+                if (finding_id := created.get(placed.get(row.id))):
+                    row.finding_id = row.duplicate_of = finding_id
+                    continue
+                accept(db, run, row, row.result)
+                if row.is_new and row.id in placed:
+                    created[placed[row.id]] = row.finding_id
+            # A failed merge matters only when findings were saved without it; its tokens always count.
+            errors = [clean_text(error, secrets)[:1000] for error in merged["errors"]] if merged and accepted else []
+            if merged and (merged["tokens"] != 0 or errors):
+                run.progress = {**run.progress, "finding_merge": {"tokens": merged["tokens"], "errors": errors}}
             db.flush()
             record_summary(db, run, advance_revision=True)
             return True
 
-    with ThreadPoolExecutor(max_workers=concurrency) if parallel else nullcontext() as pool:
-        try:
-            while ids:
-                prepared = prepare()
-                if prepared is None:
-                    return
-                run, rows, previous, history_key, budget, usage_known = prepared
-                # Engine workflows read the pinned snapshot; fetch the earlier commits of the history that it lacks.
-                for sha in ({row.snapshot.get("source_sha") for row in rows} | {item["sha"] for item in previous["findings"]}
-                            | {item["snapshot"].get("source_sha") for item in previous["prior_candidates"]}) - {None, run.head_sha}:
-                    try:
-                        verification.fetch_commit(repo_path, env, fetch_env, sha, stopped)
-                    except (ValueError, ReviewStopped):
-                        pass  # Stored paths and citation anchors remain usable without the commit.
-                contexts = {}
-                batch = rows[:1]
-                if parallel:
-                    keys, renamed = {}, {}
-                    for row in rows:
-                        snapshot = row.snapshot
-                        keys[row.id] = {("path", snapshot["path"])} | evidence_keys(snapshot.get("evidence", []))
-                        anchor = snapshot.get("existing_code", "").strip()
-                        if anchor:
-                            keys[row.id].add(("anchor", anchor))
-                        try:
-                            if snapshot.get("source_sha", run.head_sha) != run.head_sha:
-                                contexts[row.id] = engine_assessment.build_context(repo_path, env, engine_run(run, budget), snapshot, previous, stopped)
-                                current_path = contexts[row.id].get("current_path")
-                                if current_path:
-                                    keys[row.id].add(("path", current_path))
-                            related, related_prior = engine_assessment.related_history(repo_path, env, run.head_sha, snapshot,
-                                previous, stopped, renamed, connected_keys=keys[row.id])
-                            keys[row.id].update(("finding", item["id"]) for item in related)
-                            keys[row.id].update(("prior_candidate", item["id"]) for item in related_prior)
-                        except Exception as exc:
-                            contexts[row.id] = exc
-                    initial_keys = keys.copy()
-                    candidate_keys = set().union(*keys.values())
-                    ready = deque(independent_batch(rows, keys))
-                    futures, results, admitted_at = {}, {}, {}
-                    refill = True
-                    wave, expanded = 0, False
-                    while True:
-                        if refill:
-                            for _ in range(min(len(ready), concurrency - len(futures))):
-                                row = ready[0]
-                                if row.id not in contexts:
-                                    try:
-                                        contexts[row.id] = engine_assessment.build_context(repo_path, env, engine_run(run, budget), row.snapshot, previous, stopped)
-                                    except Exception as exc:
-                                        contexts[row.id] = exc
-                                if any(future.done() for future in futures):
-                                    break
-                                ready.popleft()
-                                demand = len(ready) + len(futures) + 1 if finite_rolling else None
-                                future = pool.submit(assess, row, run, previous, history_key, budget, usage_known,
-                                                     contexts.pop(row.id), budget_demand=demand)
-                                futures[future] = row
-                                admitted_at[row.id] = wave
-                        if not futures:
-                            break
-                        finished, _ = wait(futures, return_when=FIRST_COMPLETED)
-                        wave += 1
-                        changed_keys = False
-                        for future in finished:
-                            candidate = futures.pop(future)
-                            identity = candidate.id
-                            outcome = results[identity] = future.result()
-                            if outcome is None:
-                                stop_workers.set()
-                                refill = False
-                                continue
-                            _, result, status, _, usage, failure_reason = outcome
-                            if usage["tokens"] is None or failure_reason == "history_changed":
-                                refill = False
-                            if result:
-                                citations = result["evidence"]
-                                cited = evidence_keys(citations)
-                                mapping = renamed.get(candidate.snapshot.get("source_sha"), {})
-                                cited.update(("path", mapping[item["path"]]) for item in citations
-                                             if item["revision"] == "original" and item["path"] in mapping)
-                                added = (cited & candidate_keys) - keys[identity]
-                                if added:
-                                    keys[identity] = keys[identity] | added
-                                    changed_keys = expanded = True
-                            if status in ASSESSMENT_OUTCOMES:
-                                with transaction() as db:
-                                    current = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
-                                    if owns(current) and not current.cancel_requested and current.status == "running":
-                                        row = db.get(ReviewCandidate, identity)
-                                        if row.status in {"queued", "running"}:
-                                            row.usage = {**(row.usage or {"tokens": 0}),
-                                                "assessment_progress": {"claim": claim, "status": status},
-                                                **({"response_received": True} if result is not None else {})}
-                                            current.progress = {**current.progress, "assessment_revision": current.progress.get("assessment_revision", 0) + 1}
-                        if refill and ready:
-                            if changed_keys:
-                                # Keep related candidates waiting even after a response, until its outcome is saved.
-                                ready = deque(independent_batch(rows, keys, admitted=admitted_at))
-                            refill = bool(ready) and not stopped() and history_matches(history_key)
-                    if expanded:
-                        # A late citation can link a refilled slot to work that had yet to finish.
-                        earlier_citations = set()
-                        for _, admissions in groupby(admitted_at, key=admitted_at.__getitem__):
-                            wave_citations = set()
-                            for identity in admissions:
-                                outcome = results[identity]
-                                if not outcome or not outcome[1]:
-                                    continue
-                                if initial_keys[identity] & earlier_citations:
-                                    results[identity] = (identity, None, "skipped", str(HistoryChanged()),
-                                                         outcome[4], "history_changed")
-                                else:
-                                    wave_citations.update(keys[identity] - initial_keys[identity])
-                            earlier_citations.update(wave_citations)
-                    batch = [row for row in rows if row.id in admitted_at]
-                    outcomes = [results[row.id] for row in batch]
-                else:
-                    outcomes = [assess(batch[0], run, previous, history_key, budget, usage_known,
-                                       budget_demand=1 if finite_rolling else None)]
-                if any(outcome is None for outcome in outcomes) or not save(outcomes, history_key):
-                    return
-                done = {row.id for row in batch}
-                ids = [identity for identity in ids if identity not in done]
-        except BaseException:
-            stop_workers.set()
-            raise
+    def fetch_history(rows, run, previous):
+        # Engine workflows read the pinned snapshot; fetch the earlier commits of the history that it lacks.
+        for sha in ({row.snapshot.get("source_sha") for row in rows} | {item["sha"] for item in previous["findings"]}
+                    | {item["snapshot"].get("source_sha") for item in previous["prior_candidates"]}) - {None, run.head_sha}:
+            try:
+                verification.fetch_commit(repo_path, env, fetch_env, sha, stopped)
+            except (ValueError, ReviewStopped):
+                pass  # Stored paths and citation anchors remain usable without the commit.
+
+    def finished(outcome):
+        """Show the outcome in the progress; the result itself is saved with all others."""
+        identity, result, status, *_ = outcome
+        with transaction() as db:
+            current = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
+            if owns(current) and not current.cancel_requested and current.status == "running":
+                row = db.get(ReviewCandidate, identity)
+                if row.status in {"queued", "running"}:
+                    row.usage = {**(row.usage or {"tokens": 0}), "assessment_progress": {"claim": claim, "status": status},
+                                 **({"response_received": True} if result is not None else {})}
+                    current.progress = {**current.progress, "assessment_revision": current.progress.get("assessment_revision", 0) + 1}
+
+    def assess_all(rows, run, previous, history_key, budget, usage_known):
+        results = {}
+
+        def start(row):
+            return assess(row, run, previous, history_key, budget, usage_known,
+                          budget_demand=max(1, len(rows) - len(results)) if finite_rolling else None)
+
+        with ThreadPoolExecutor(max_workers=options.get("concurrency", 1)) as pool:
+            try:
+                futures = {pool.submit(start, row): row.id for row in rows}
+                for future in as_completed(futures):
+                    outcome = results[futures[future]] = future.result()
+                    if outcome is None:
+                        stop_workers.set()  # Another worker owns the run.
+                    else:
+                        finished(outcome)
+            except BaseException:
+                stop_workers.set()
+                raise
+        return [results[row.id] for row in rows]
+
+    if independent:
+        # No candidate of this review is saved before all are assessed, so the history holds earlier reviews only.
+        # When it changes meanwhile, for example by a reply on GitHub, the candidates get the new history. A request
+        # that this does not change replays its saved result without inference.
+        for final in (False, False, True):
+            if (prepared := prepare()) is None:
+                return
+            run, rows, previous, history_key, budget, usage_known = prepared
+            fetch_history(rows, run, previous)
+            outcomes = assess_all(rows, run, previous, history_key, budget, usage_known)
+            if (None in outcomes or (merged := merge(rows, outcomes, run, previous, budget)) is None
+                    or save(outcomes, history_key, merged, final=final) is not None):
+                return
+
+    while ids:
+        if (prepared := prepare()) is None:
+            return
+        run, rows, previous, history_key, budget, usage_known = prepared
+        fetch_history(rows, run, previous)
+        outcome = assess(rows[0], run, previous, history_key, budget, usage_known, budget_demand=1 if finite_rolling else None)
+        if outcome is None or not save([outcome], history_key):
+            return
+        ids.remove(rows[0].id)

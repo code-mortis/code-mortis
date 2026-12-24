@@ -363,7 +363,7 @@ def test_candidate_pages_show_validated_analysis_comments_before_save(seed, gith
     assert [item["id"] for item in page["items"]] == ["found:task-a:1", "found:task-a:0", "found:task-b:0"]
     assert {item["status"] for item in page["items"]} == {"found"}
     assert page["total"] == page["registered_total"] == 3
-    assert page["outcome_counts"] == {"new": 0, "repeated": 0, "rejected": 0, "withheld": 0, "pending": 3}
+    assert page["outcome_counts"] == {"new": 0, "merged": 0, "repeated": 0, "rejected": 0, "withheld": 0, "pending": 3}
     assert page["severity_counts"] == {"critical": 1, "high": 1, "medium": 0, "low": 1}
     assert page["category_counts"] == {"bug": 3}
     ordered = client.get(path, params={"ordering": "position"}).json()["items"]
@@ -443,7 +443,8 @@ def test_candidate_pages_filter_full_run_and_preserve_evidence(seed, github_stub
                           "category": "performance" if index == 24 else "custom_rule" if index == 23 else "bug", "severity": "high" if index % 2 == 0 else "low"},
                 status="running" if index == 3 else "failed" if index == 4 else "completed",
                 result=None if index in {3, 4} else {**decision, "verdict": "confirmed" if index < 2 else "rejected" if index == 2 else "uncertain"},
-                finding_id="finding" if index < 2 else None, is_new=index == 0,
+                finding_id="finding" if index in {0, 1, 5} else None, is_new=index == 0,
+                duplicate_of="finding" if index == 5 else None,
                 error="Exact failure" if index == 4 else None,
             ))
         other_run = run(db, pull(db, "other"), "completed", "other-run")
@@ -451,7 +452,7 @@ def test_candidate_pages_filter_full_run_and_preserve_evidence(seed, github_stub
     path = "/api/v1/runs/run/candidates"
     first = client.get(path).json()
     assert first["total"] == first["registered_total"] == 25 and first["page_size"] == 10
-    assert first["outcome_counts"] == {"new": 1, "repeated": 1, "rejected": 1, "withheld": 21, "pending": 1}
+    assert first["outcome_counts"] == {"new": 1, "merged": 1, "repeated": 1, "rejected": 1, "withheld": 20, "pending": 1}
     assert first["severity_counts"] == {"critical": 0, "high": 13, "medium": 0, "low": 12}
     assert first["category_counts"] == {"bug": 23, "custom_rule": 1, "performance": 1}
     ids = []
@@ -466,6 +467,8 @@ def test_candidate_pages_filter_full_run_and_preserve_evidence(seed, github_stub
     assert filtered["total"] == 1 and filtered["registered_total"] == 25
     assert filtered["items"][0]["id"] == "candidate-24"
     assert filtered["items"][0]["result"] == decision
+    merged = client.get(path, params={"outcome": "merged"}).json()
+    assert [item["id"] for item in merged["items"]] == ["candidate-05"]
     typed = client.get(path, params={"category": "custom_rule", "page": 3}).json()
     assert typed["total"] == 1 and typed["registered_total"] == 25
     assert typed["category_counts"] == first["category_counts"]

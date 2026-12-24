@@ -84,7 +84,7 @@ def queue_check_changes(db, _context, _instances):
 
 
 def check_payload(run: ReviewRun, findings: int) -> dict:
-    from code_mortis.reviews.assessment import assessment_only
+    from code_mortis.reviews.assessment import assessment_only, merge_warning
 
     status, conclusion, title = "completed", "failure", "Review failed"
     if run.status in {"cancelled", "superseded"} or run.failure_reason == "superseded" or (
@@ -129,17 +129,24 @@ def check_payload(run: ReviewRun, findings: int) -> dict:
     if assessment is not None:
         lines[1] = (
             f"New validated findings: {assessment['new_findings']}. "
+            f"Merged duplicates: {assessment.get('merged_duplicates', 0)}. "
             f"Repeated observations: {assessment['repeated_observations']}. "
             f"Not supported candidates: {assessment.get('rejected_candidates', 0)}. "
             f"Withheld candidates: {assessment['withheld_candidates']}. "
             f"Comments published: {assessment['published_comments']}."
         )
+        unmerged = merge_warning(run)
+        if unmerged:
+            lines.append(unmerged)
         if (run.status != "partial" and status == "completed" and conclusion in {"success", "neutral"} and (
             assessment.get("failed") or assessment.get("skipped")
-            or run.stages.get("assessment", {}).get("status") in {"partial", "failed", "cancelled"}
+            # A failed duplicate merge makes the stage partial too, but no proposed finding is left to assess.
+            or (run.stages.get("assessment", {}).get("status") in {"partial", "failed", "cancelled"} and not unmerged)
         )):
             conclusion, title = "neutral", "Assessment incomplete"
             lines.append("Some proposed findings could not be assessed. Open the run to inspect errors and retry eligible assessments.")
+        elif unmerged and status == "completed" and conclusion == "success" and not assessment_only(run):
+            conclusion, title = "neutral", "Review complete"
         if status == "completed" and conclusion == "success":
             title = f"Review complete: {assessment['new_findings']} new validated findings"
     if assessment_only(run):

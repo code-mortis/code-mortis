@@ -14,6 +14,7 @@ from datetime import timedelta
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
+from sqlalchemy.orm.attributes import set_committed_value
 
 from code_mortis.api_tokens import policy
 from code_mortis.core.db import now
@@ -90,7 +91,8 @@ def authorize(db, token_id: str, *, scope: str | None = None, repository_id: int
                            .execution_options(populate_existing=True))
     if user is None or not user.enabled or membership is None:
         raise HTTPException(403, "This account no longer has access to Code Mortis.")
-    user.role = membership.role
+    # Not a write: a dirty users row would block github.user_token's separate locking transaction.
+    set_committed_value(user, "role", membership.role)
     if repository_id is not None:
         github.authorize_repo(db, user, _repo_name(db, repository_id), write)
     if lock:

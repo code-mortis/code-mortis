@@ -197,6 +197,33 @@ def test_expiry_cannot_reclaim_a_potentially_live_request(seed):
     assert ticket("new", "new")
 
 
+@pytest.mark.parametrize("ended", ["done", "failed", "cancelled", "next_attempt", "job_lease"])
+def test_expired_request_of_an_ended_job_attempt_frees_its_capacity(seed, ended):
+    plan, ids = planned(seed, concurrency=1)
+    lease = claim(ids["a"])  # Its worker dies mid-request and never releases.
+    with transaction() as db:
+        db.get(InferenceAdmission, lease.admission_id).slots = 8  # The lost request holds the whole connection.
+    assert ticket("new", "new") is None
+    with transaction() as db:
+        db.get(InferenceAdmission, lease.admission_id).lease_until = now() - timedelta(seconds=1)
+    # While its job attempt is live, an expired request may still be running.
+    assert ticket("new", "new") is None
+    with transaction() as db:
+        job = db.get(Job, "job")
+        if ended == "next_attempt":
+            job.attempts = 2
+        elif ended == "job_lease":
+            job.lease_until = now() - timedelta(seconds=1)
+        else:
+            job.status = ended
+    assert ticket("new", "new")
+    with transaction() as db:
+        assert db.get(InferenceAdmission, lease.admission_id).status == "released"
+        attempt = db.get(AnalysisAttempt, lease.attempt_id)
+        assert (attempt.status, attempt.reserved_tokens) == ("running", 40)  # Only the capacity is free.
+        assert db.get(AnalysisBudget, (plan, "analysis")).charged_tokens == 40  # Its reservation stays charged.
+
+
 def test_expired_and_cancelled_waiters_do_not_keep_their_turn(seed):
     assert ticket("holder", "holder", slots=8)
     assert ticket("expired", "a") is None

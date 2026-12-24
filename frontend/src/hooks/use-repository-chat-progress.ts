@@ -8,8 +8,8 @@ export const chatPhases = {
   checking: "Checking the answer and sources…",
 } as const;
 
-type Progress = { phase: keyof typeof chatPhases; text: string };
-type Update = { path: string; progress?: Progress; blocked?: boolean };
+export type ChatProgress = { phase: keyof typeof chatPhases; text: string; retryAt?: number };
+type Update = { path: string; progress?: ChatProgress; blocked?: boolean };
 
 export function useRepositoryChatProgress(path: string | null, refresh: () => Promise<boolean>) {
   const [update, setUpdate] = useState<Update>();
@@ -46,7 +46,8 @@ export function useRepositoryChatProgress(path: string | null, refresh: () => Pr
           if (payload && typeof payload === "object" && "phase" in payload && "text" in payload &&
               typeof payload.phase === "string" && Object.hasOwn(chatPhases, payload.phase) && typeof payload.text === "string") {
             failures = 0; // Retry each drop of a long turn; only consecutive failures stop reconnecting.
-            setUpdate({ path: path!, progress: { phase: payload.phase as Progress["phase"], text: payload.text.slice(0, 12000) } });
+            const retryAt = "retry_at" in payload && typeof payload.retry_at === "number" ? payload.retry_at : undefined;
+            setUpdate({ path: path!, progress: { phase: payload.phase as ChatProgress["phase"], text: payload.text.slice(0, 12000), retryAt } });
           }
         } catch { /* A malformed event cannot replace an authorized preview. */ }
       });

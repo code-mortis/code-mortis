@@ -12,7 +12,7 @@ from test_mcp_auth import CALLBACK, credentials, rpc
 from test_mortis_review import scenario as source_case  # noqa: F401
 from test_mortis_summary_background import RESULT as SUMMARY
 
-from code_mortis.core import source
+from code_mortis.core import analysis, source
 from code_mortis.core.db import now, transaction
 from code_mortis.core.security import digest
 from code_mortis.integrations import comparison as github_comparison
@@ -91,7 +91,12 @@ def workflow(source_case, monkeypatch):  # noqa: F811
             valid = source_case["handler"](request)
             if state.get("truncate_analysis") and state["requests"].count("analysis") == 1:
                 return httpx.Response(200, json=wire_result("openai", stop="length"))
+            if ":look:2" in request.content.decode():
+                return httpx.Response(200, text=valid.text.replace("The limit returns zero.", "No item is permitted."))
             return valid
+        if set(schema) == {"groups"}:
+            state["requests"].append("merge")
+            return httpx.Response(200, json=wire_result("openai", content=json.dumps({"groups": [{"ids": ["F1", "F2"]}]})))
         if "relationship" in schema:
             state["requests"].append("assessment")
             content = next(message["content"] for message in body["messages"] if message["role"] == "user")
@@ -209,6 +214,29 @@ def test_recovered_analysis_completes_assessment_summary_and_publication(workflo
         # The truncated request failed; its narrowed request and the request of the other file completed.
         tasks = list(db.scalars(select(AnalysisTask).where(AnalysisTask.key.startswith("workflow:analysis:"))))
         assert sorted(task.status for task in tasks) == ["completed", "completed", "failed"]
+
+
+def test_a_new_run_reads_twice_merges_the_duplicate_and_publishes_one_comment(workflow):
+    """The policies of a new run through the real durable tasks: parallel looks, independent assessment, merge."""
+    config = workflow["config"]
+    config["settings"].update(service.new_run_policies({**config["settings"], "second_pass": "default"}, compares=False))
+    config.update(pipeline_version=2, execution_limits=analysis.EXECUTION_LIMITS, budget_schedule=analysis.ROLLING_BUDGET)
+    with transaction() as db:
+        run = db.get(ReviewRun, "mortis-run")
+        run.config = copy.deepcopy(config)
+        run.stages = {stage: {"status": "pending", "tokens": 0} for stage in pipeline.STAGES}
+    finish_workflow(workflow, "mortis-run", "mortis-job", parallel=True)
+    assert {kind: workflow["requests"].count(kind) for kind in ("analysis", "assessment", "merge", "summary")} == {
+        "analysis": 4, "assessment": 2, "merge": 1, "summary": 1}
+    with transaction() as db:
+        run = db.get(ReviewRun, "mortis-run")
+        kept, merged = db.scalars(select(ReviewCandidate).order_by(ReviewCandidate.position))
+        assert kept.is_new and merged.duplicate_of == kept.finding_id
+        assert {row.snapshot["content"] for row in (kept, merged)} == {"The limit returns zero.", "No item is permitted."}
+        assert db.scalar(select(func.count()).select_from(Finding)) == 1
+        assert run.publication == "published" and sum(len(item["comments"]) for item in workflow["reviews"]) == 1
+        # Every request is counted once: four looks, two assessments, the merge (part of the assessment) and the summary.
+        assert analytics.run_tokens(db, run) == 8 * 12 and run.stages["assessment"]["tokens"] == 3 * 12
 
 
 @pytest.mark.parametrize("parallel", [False, True])

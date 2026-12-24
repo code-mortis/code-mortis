@@ -126,7 +126,14 @@ def test_unified_upgrade_retires_legacy_credentials_and_fences_outstanding_work(
             id="old-grant", user_id=seed["user"].id, client_id="old-client", domain="reviews",
             scopes=["reviews:run"], repository_ids=[seed["repo"].id], expires_at=now() + timedelta(days=1),
         ))
+        # The downgrade retires unified grants and stops their work after later migrations dropped their columns.
+        db.add(McpGrant(
+            id="unified-grant", user_id=seed["user"].id, client_id="old-client", domain="unified",
+            scopes=["reviews:run"], repository_ids=[seed["repo"].id], expires_at=now() + timedelta(days=1),
+        ))
         db.flush()
+        unified = saved_run(db, seed, status="running", provenance={
+            "grant_id": "unified-grant", "domain": "reviews", "scope": "reviews:run"})
         db.add_all([
             McpAudit(id="old-audit", grant_id="old-grant", tool="reviews_start", outcome="succeeded", duration_ms=1),
             McpAuthorization(
@@ -144,7 +151,7 @@ def test_unified_upgrade_retires_legacy_credentials_and_fences_outstanding_work(
         inherited_job = reviews.enqueue(db, "publish", {"run_id": completed.id})
         native = saved_run(db, seed, status="running")
         db.flush()
-        ids = active.id, completed.id, inherited_job.id, native.id
+        ids = active.id, completed.id, inherited_job.id, native.id, unified.id
 
     config = Config("alembic.ini")
     try:
@@ -167,6 +174,8 @@ def test_unified_upgrade_retires_legacy_credentials_and_fences_outstanding_work(
         assert completed.report == {"manifest": {"saved": True}}
         assert db.get(Job, ids[2]).status == "failed"
         assert db.get(ReviewRun, ids[3]).status == "running"
+        assert db.get(McpGrant, "unified-grant").revoked_at is not None
+        assert db.get(ReviewRun, ids[4]).status == "cancelled"
 
 
 def test_running_origin_stops_and_unrelated_continues(seed, mcp_setup):

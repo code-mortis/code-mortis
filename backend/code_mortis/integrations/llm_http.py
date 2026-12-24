@@ -8,19 +8,29 @@ import logging
 import math
 import ssl
 import time
-from contextlib import suppress
-from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 
 import httpx
 from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError, ValidationError
+from jsonschema.exceptions import ValidationError
 from mortis_engine.http_transport import EndpointPolicyError
+from mortis_engine.llm_http import (  # The Engine owns the shared transport helpers.
+    InferenceError,
+    _bounded,
+    _drain,  # noqa: F401 - llm.py drains its cleanup tasks with it.
+    _invalid,
+    _json,
+    _replay,
+    _request_id,
+    _retry_after,
+    _schema,
+    _strict_schema,
+    _usage,
+)
 from mortis_engine.security import EndpointLookupError
 
-from code_mortis.core.security import clean_text, digest, safe_endpoint
-from code_mortis.schemas.inference import Request, Response, ToolCall, Usage
+from code_mortis.core.security import digest, safe_endpoint
+from code_mortis.schemas.inference import Request, Response, ToolCall
 
 logger = logging.getLogger(__name__)
 MAX_RESPONSE_BYTES = 20_000_000
@@ -30,54 +40,6 @@ PROTECTED = {
     "api_key", "max_tokens", "max_completion_tokens", "max_output_tokens", "response_format",
     "store", "previous_response_id", "conversation", "background", "authorization", "extra_headers", "include",
 }
-
-
-class InferenceError(Exception):
-    def __init__(self, code, message, *, usage=None, request_id=None, retryable=False,
-                 consumption_unknown=None, status_code=None, retry_after=None):
-        self.code = code
-        self.usage = usage or Usage()
-        self.request_id = request_id
-        self.retryable = retryable
-        self.consumption_unknown = self.usage.total_tokens is None if consumption_unknown is None else consumption_unknown
-        self.status_code = status_code
-        self.retry_after = retry_after
-        super().__init__(message)
-
-
-def _invalid(message="The provider returned a malformed response.", **kwargs):
-    return InferenceError("malformed_response", message, **kwargs)
-
-
-def _schema(schema):
-    # Remote references must never turn schema validation into network access.
-    def refs(value):
-        if isinstance(value, dict):
-            for key, item in value.items():
-                if key in {"$ref", "$dynamicRef"} and (not isinstance(item, str) or not item.startswith("#")):
-                    raise ValueError("Inference schemas may contain only local references")
-                refs(item)
-        elif isinstance(value, list):
-            for item in value:
-                refs(item)
-    refs(schema)
-    try:
-        Draft202012Validator.check_schema(schema)
-    except SchemaError as exc:
-        raise ValueError("Invalid inference JSON schema") from exc
-
-
-def _strict_schema(schema):
-    if isinstance(schema, dict):
-        if schema.get("type") == "object" and (
-            schema.get("additionalProperties") is not False
-            or set(schema.get("properties", {})) != set(schema.get("required", []))
-        ):
-            return False
-        return all(_strict_schema(item) for item in schema.values())
-    if isinstance(schema, list):
-        return all(_strict_schema(item) for item in schema)
-    return True
 
 
 def _extra_body(body, extra):
@@ -262,70 +224,6 @@ def encode_request(protocol: str, connection: dict, request: Request) -> dict:
     return _extra_body(body, connection.get("options", {}).get("extra_body", {}))
 
 
-def _replay(protocol, message, request):
-    key = "anthropic_content" if protocol == "anthropic" else "responses_output"
-    if set(message.provider_data) != {key}:
-        raise ValueError("Invalid provider reasoning replay fields")
-    blocks = message.provider_data[key]
-    payload = {"content": blocks, "stop_reason": "tool_use" if message.tool_calls else "end_turn"} if protocol == "anthropic" else {
-        "output": blocks, "status": "completed"}
-    try:
-        check = decode_response(protocol, payload, request.model_copy(update={"tool_choice": "auto", "output_schema": None}))
-    except InferenceError as exc:
-        raise ValueError("Invalid provider reasoning replay content") from exc
-    if check.content != message.content or check.tool_calls != message.tool_calls:
-        raise ValueError("Provider replay content must match the validated assistant message")
-    return copy.deepcopy(blocks)
-
-
-def _count(value):
-    return value if type(value) is int and value >= 0 else None
-
-
-def _usage(protocol, data):
-    raw = data.get("usage")
-    if not isinstance(raw, dict):
-        return Usage()
-    def nested(name, key):
-        value = raw.get(name)
-        return _count(value.get(key)) if isinstance(value, dict) else None
-    if protocol == "openai":
-        incoming, outgoing = _count(raw.get("prompt_tokens")), _count(raw.get("completion_tokens"))
-        cached = nested("prompt_tokens_details", "cached_tokens")
-        reasoning = nested("completion_tokens_details", "reasoning_tokens")
-        written = None
-    else:
-        incoming, outgoing = _count(raw.get("input_tokens")), _count(raw.get("output_tokens"))
-        cached = _count(raw.get("cache_read_input_tokens")) if protocol == "anthropic" else nested("input_tokens_details", "cached_tokens")
-        written = _count(raw.get("cache_creation_input_tokens")) if protocol == "anthropic" else None
-        reasoning = nested("output_tokens_details", "reasoning_tokens")
-        if protocol == "anthropic" and incoming is not None:
-            # Anthropic input_tokens excludes both cache buckets; include them in billable totals.
-            if any(key in raw and _count(raw[key]) is None for key in ("cache_read_input_tokens", "cache_creation_input_tokens")):
-                incoming = None
-            else:
-                incoming = incoming + (cached or 0) + (written or 0)
-    total = incoming + outgoing if incoming is not None and outgoing is not None else None
-    reported = _count(raw.get("total_tokens"))
-    if reported is not None and total is not None and reported != total:
-        return Usage(cache_read_tokens=cached, cache_write_tokens=written, reasoning_tokens=reasoning)
-    return Usage(input_tokens=incoming, output_tokens=outgoing, total_tokens=total,
-                 cache_read_tokens=cached, cache_write_tokens=written, reasoning_tokens=reasoning)
-
-
-def _json(text):
-    def reject_constant(_):
-        raise ValueError("Nonfinite JSON number")
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError("Duplicate JSON property")
-            result[key] = value
-        return result
-    return json.loads(text, parse_constant=reject_constant, object_pairs_hook=unique)
-
-
 def decode_response(protocol: str, data: dict, request: Request, request_id=None) -> Response:
     if not isinstance(data, dict):
         raise _invalid()
@@ -436,63 +334,6 @@ def decode_response(protocol: str, data: dict, request: Request, request_id=None
         raise
     except (KeyError, TypeError, ValueError, AttributeError, ValidationError, RecursionError) as exc:
         raise _invalid(**common) from exc
-
-
-def _request_id(value):
-    return clean_text(value) if isinstance(value, str) and 0 < len(value) <= 250 and value.isprintable() else None
-
-
-def _retry_after(value):
-    if not value:
-        return None
-    try:
-        seconds = float(value)
-    except (ValueError, TypeError):
-        try:
-            seconds = (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds()
-        except (ValueError, TypeError, OverflowError):
-            return None
-    return min(900.0, max(0.0, seconds)) if math.isfinite(seconds) else None
-
-
-async def _drain(task):
-    """Finish owned cleanup even when its caller is cancelled repeatedly."""
-    interrupted = False
-    while True:
-        try:
-            result = await asyncio.shield(task)
-            break
-        except asyncio.CancelledError:
-            if task.done():
-                raise
-            interrupted = True
-    if interrupted:
-        raise asyncio.CancelledError()
-    return result
-
-
-async def _bounded(awaitable, stopped, timeout):
-    if stopped():
-        if hasattr(awaitable, "close"):
-            awaitable.close()
-        raise InferenceError("cancelled", "Inference was cancelled before dispatch.", consumption_unknown=False)
-    task = asyncio.create_task(awaitable)
-    deadline = time.monotonic() + timeout if timeout is not None else None
-    try:
-        while True:
-            if stopped():
-                raise InferenceError("cancelled", "Inference was cancelled.")
-            remaining = deadline - time.monotonic() if deadline is not None else None
-            if remaining is not None and remaining <= 0:
-                raise InferenceError("timeout", "The inference request exceeded its deadline.")
-            done, _ = await asyncio.wait({task}, timeout=min(0.1, remaining) if remaining is not None else 0.1)
-            if done:
-                return task.result()
-    finally:
-        if not task.done():
-            task.cancel()
-        with suppress(asyncio.CancelledError, Exception):
-            await _drain(task)
 
 
 def _log_transport_failure(code: str, exc: BaseException):

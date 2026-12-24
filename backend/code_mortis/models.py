@@ -506,6 +506,8 @@ class ReviewCandidate(Base):
     attempts: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     finding_id: Mapped[str | None] = mapped_column(ForeignKey("findings.id"), index=True)
     is_new: Mapped[bool] = mapped_column(Boolean, default=False)
+    # The finding of the same review that this duplicate was merged into; equal to `finding_id`.
+    duplicate_of: Mapped[str | None] = mapped_column(String(36))
     error: Mapped[str | None] = mapped_column(Text)
     failure_reason: Mapped[str | None] = mapped_column(String(30))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

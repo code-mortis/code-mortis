@@ -62,6 +62,21 @@ def test_first_safe_preview_arrives_immediately_after_phase_change(monkeypatch):
     assert saved[-1][1]["text"] == "The source contains a queue and worker"
 
 
+def test_a_provider_limit_shows_the_next_attempt_until_the_wait_ends(monkeypatch):
+    saved = []
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: 10.0, time=lambda: 1000.0))
+    monkeypatch.setattr(live, "preview_cache", lambda: SimpleNamespace(
+        set=lambda key, state, *, ex: saved.append((key, json.loads(state), ex))))
+    progress = live.ChatProgress("job", 2, Redact())
+    progress.limited(900)
+    progress.limited(0)
+    # The notice must outlive the longest wait.
+    assert saved == [
+        (live.key("job", 2), {"phase": "answering", "text": "", "retry_at": 1900}, 1200),
+        (live.key("job", 2), {"phase": "answering", "text": ""}, 300),
+    ]
+
+
 def test_preview_keeps_shown_text_and_never_raises(monkeypatch):
     now = [10.0]
     saved = []

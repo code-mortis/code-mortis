@@ -344,6 +344,38 @@ def new_run(*, assessed=False, overview=False, parallel=False):
         return run.id
 
 
+def test_review_start_locks_the_pull_request_before_the_run(seed, github_stub, monkeypatch):
+    """A new review locks the PR, then its runs. A starting review that took the run first deadlocked with it."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from sqlalchemy import text
+
+    identity = new_run()
+
+    def stop(*args, **kwargs):
+        raise RuntimeError("stop after the locks")
+
+    monkeypatch.setattr(github, "authorize_repo", stop)
+    monkeypatch.setattr(github, "request", stop)
+    with ThreadPoolExecutor(1) as pool:
+        with transaction() as db:
+            db.scalar(select(PullRequest).where(PullRequest.id == "pr").with_for_update())  # As create_run does.
+            worker = pool.submit(perform_review, identity)
+            deadline, waiting = time.monotonic() + 5, False
+            while not waiting and time.monotonic() < deadline:
+                with transaction() as probe:
+                    waiting = bool(probe.scalar(text(
+                        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%pull_requests%'")))
+                time.sleep(0.05)
+            assert waiting, "The starting review must wait for the PR lock"
+            with transaction() as probe:
+                probe.execute(text("SET LOCAL lock_timeout = '1s'"))
+                probe.scalar(select(ReviewRun.id).where(ReviewRun.id == identity).with_for_update())
+        with pytest.raises(RuntimeError, match="stop after the locks"):
+            worker.result(10)
+
+
 @pytest.mark.parametrize("claim", [None, "", "bare-uid", "job:0", "job:-1", "job:invalid"])
 def test_review_rejects_missing_or_malformed_claim_before_mutation(seed, github_stub, monkeypatch, claim):
     identity = new_run()
@@ -1056,11 +1088,12 @@ def test_rotated_oauth_credentials_survive_later_request_failure(seed, monkeypat
 
 
 @pytest.mark.parametrize("setting, incremental, trigger, expected", [
-    ("default", False, "automatic", "candidates"),
-    ("default", True, "manual", "candidates"),  # A manual review reuses no earlier coverage.
+    ("default", False, "automatic", "parallel"),
+    ("default", True, "manual", "parallel"),  # A manual review reuses no earlier coverage.
     ("default", True, "automatic", "off"),  # A comparison review needs the first pass only.
     ("candidates", True, "automatic", "candidates"),
     ("all", False, "manual", "all"),
+    ("parallel", True, "automatic", "parallel"),
     ("off", False, "manual", "off"),
 ])
 def test_a_new_run_saves_the_second_pass_that_the_engine_resolves(seed, setting, incremental, trigger, expected):
@@ -1075,5 +1108,10 @@ def test_a_new_run_saves_the_second_pass_that_the_engine_resolves(seed, setting,
         assert all(saved[marker] is None for marker in reviews.UNSUPPORTED_POLICIES)
         engine_policies = run_policy.new_run()
         assert set(engine_policies) - {"second_pass"} <= set(saved)
+        # A new Engine policy fails here until the App runs it or lists it as unsupported.
+        assert set(engine_policies) - set(reviews.UNSUPPORTED_POLICIES) == {
+            "second_pass", "context_package", "_context_package_policy", "_assessment_order_policy",
+            "_finding_merge_policy", "_test_target_policy", "_discovery_result_policy", "_review_scope_policy",
+            "_final_repair_policy", "_prompt_version", "_assessment_policy", "_verification_language_policy"}
         assert all(saved[marker] == value for marker, value in engine_policies.items()
                    if marker != "second_pass" and marker not in reviews.UNSUPPORTED_POLICIES)

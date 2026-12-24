@@ -22,11 +22,11 @@ test("review filters bound URL input to the existing API constraints", () => {
 });
 
 test("run and assessment filters normalize independently and preserve tabs and open sheets", () => {
-  const raw = new URLSearchParams("tab=assessment&finding=finding&finding_tab=activity&candidate=failed&assessment_tab=evidence&q=retry&severity=high&assessment_q=%20timeout%20&assessment_severity=low&assessment_outcome=withheld&assessment_outcome=invalid");
+  const raw = new URLSearchParams("tab=assessment&finding=finding&finding_tab=activity&candidate=failed&assessment_tab=evidence&q=retry&severity=high&assessment_q=%20timeout%20&assessment_severity=low&assessment_outcome=withheld&assessment_outcome=merged&assessment_outcome=invalid&outcome=merged");
   const assessment = normalizeReviewFilters(raw, "assessment");
   expect(assessment.get("q")).toBe("timeout");
   expect(assessment.getAll("severity")).toEqual(["low"]);
-  expect(assessment.getAll("outcome")).toEqual(["withheld"]);
+  expect(assessment.getAll("outcome")).toEqual(["withheld", "merged"]);
   const next = withReviewFilters(raw, assessment, "assessment");
   expect(normalizeReviewFilters(next, "run").toString()).toBe("q=retry&severity=high");
   for (const key of ["tab", "finding", "finding_tab", "candidate", "assessment_tab"]) expect(next.get(key)).toBe(raw.get(key));

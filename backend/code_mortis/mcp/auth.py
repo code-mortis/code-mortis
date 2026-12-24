@@ -27,6 +27,7 @@ from pydantic import Field, field_validator
 from redis import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.orm.attributes import set_committed_value
 from starlette.concurrency import run_in_threadpool
 
 from code_mortis.api.dependencies import ADMIN, DB, USER, current_user
@@ -264,7 +265,8 @@ def load_grant(db, grant_id, *, lock=False):
     membership = db.get(Membership, grant.user_id)
     if not user or not user.enabled or not membership:
         raise HTTPException(403, "This account no longer has access to Code Mortis.")
-    user.role = membership.role
+    # Not a write: a dirty users row would block github.user_token's separate locking transaction.
+    set_committed_value(user, "role", membership.role)
     groups = enabled_groups(mcp_settings(db))
     scopes = set(grant.scopes) & set(scoped_permissions(groups, user.role))
     if not scopes:

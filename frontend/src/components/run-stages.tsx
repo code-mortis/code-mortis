@@ -98,9 +98,11 @@ export function RunStages({ run, assessment, assessmentStatus, summaryStage, sum
   } else if (progressPhase === "summary") {
     total = completed = undefined;
   }
+  // Two passes at the same time complete a file only after both, so the first read is the visible progress.
+  const readOnce = progressPhase === "analysis" && status === "running" && !publishing && typeof run.progress.read_once === "number" ? run.progress.read_once : 0;
   const progress = status !== "queued" && typeof total === "number" && typeof completed === "number"
     && Number.isSafeInteger(total) && Number.isSafeInteger(completed) && total >= 0 && completed >= 0 && completed <= total
-    ? `${completed.toLocaleString()} / ${total.toLocaleString()} ${unit}` : null;
+    ? `${completed.toLocaleString()} / ${total.toLocaleString()} ${unit}${readOnce > completed ? ` · ${readOnce.toLocaleString()} read once` : ""}` : null;
   const exceptions = progressPhase === "assessment" ? assessmentExceptions(assessment) : "";
   const Icon = status === "completed" ? CircleCheck : status === "running" ? CircleDot : status === "failed" ? CircleX
     : status === "partial" ? TriangleAlert : ["blocked", "waiting"].includes(status) ? Pause : ["cancelled", "superseded", "skipped"].includes(status) ? CircleSlash : Circle;

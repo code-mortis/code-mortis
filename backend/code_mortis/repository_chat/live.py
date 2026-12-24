@@ -62,10 +62,10 @@ class ChatProgress:
         self.state = {"phase": "answering", "text": ""}
         self.written = 0.0
 
-    def publish(self):
+    def publish(self, ex=300):
         self.written = time.monotonic()
         try:
-            preview_cache().set(self.key, json.dumps(self.state), ex=300)
+            preview_cache().set(self.key, json.dumps(self.state), ex=ex)
         except RedisError:
             # A lost preview must never cause a second inference call.
             log.debug("chat_preview_unavailable")
@@ -75,6 +75,13 @@ class ChatProgress:
             self.state["text"] = ""
         self.state["phase"] = phase
         self.publish()
+
+    def limited(self, seconds):
+        """The provider limits requests: show when the next one is sent. Zero ends the wait."""
+        self.state.pop("retry_at", None)
+        if seconds:
+            self.state["retry_at"] = int(time.time() + seconds)
+        self.publish(ex=300 + int(seconds))
 
     def on_text(self, raw):
         if self.state["text"] and time.monotonic() - self.written < 0.15:

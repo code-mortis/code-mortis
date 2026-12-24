@@ -2821,6 +2821,11 @@ export interface components {
              */
             new_findings: number;
             /**
+             * Merged Duplicates
+             * @default 0
+             */
+            merged_duplicates: number;
+            /**
              * Repeated Observations
              * @default 0
              */
@@ -2949,6 +2954,8 @@ export interface components {
             finding_id: string | null;
             /** Is New */
             is_new: boolean;
+            /** Duplicate Of */
+            duplicate_of?: string | null;
             /** Error */
             error: string | null;
             /** Failure Reason */
@@ -2988,6 +2995,8 @@ export interface components {
             finding_id: string | null;
             /** Is New */
             is_new: boolean;
+            /** Duplicate Of */
+            duplicate_of?: string | null;
             /** Error */
             error: string | null;
             /** Failure Reason */
@@ -4846,7 +4855,7 @@ export interface components {
              * @default default
              * @enum {string}
              */
-            second_pass: "default" | "off" | "all" | "candidates";
+            second_pass: "default" | "off" | "all" | "candidates" | "parallel";
             /**
              * Language
              * @default English
@@ -5151,7 +5160,7 @@ export interface components {
              * @default off
              * @enum {string}
              */
-            second_pass: "default" | "off" | "all" | "candidates";
+            second_pass: "default" | "off" | "all" | "candidates" | "parallel";
             /**
              * Language
              * @default English
@@ -8721,7 +8730,7 @@ export interface operations {
             query?: {
                 ordering?: "position" | "-position" | "created_at" | "-created_at" | "finished_at" | "-finished_at" | "severity" | "-severity" | "path" | "-path";
                 q?: string;
-                outcome?: ("new" | "repeated" | "rejected" | "withheld" | "pending")[];
+                outcome?: ("new" | "merged" | "repeated" | "rejected" | "withheld" | "pending")[];
                 severity?: ("critical" | "high" | "medium" | "low")[];
                 category?: string[];
                 page?: number;

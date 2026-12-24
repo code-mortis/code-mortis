@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from code_mortis.api.routers import connections
+from code_mortis.core import errors
 from code_mortis.core.db import transaction
 from code_mortis.core.security import unseal
 from code_mortis.integrations import github, llm
@@ -103,3 +104,20 @@ def test_prompt_caching_option_reaches_the_engine_request(seed, client, monkeypa
             connection = connection_snapshot(db.get(Connection, saved.json()["id"]), workflow=True)
         asyncio.run(send(connection))
         assert sent[-1]["system"] == system
+
+
+def test_a_stop_check_runs_once_per_interval_until_it_reports_a_stop(monkeypatch):
+    clock, answers, calls = [0.0], [False], []
+    monkeypatch.setattr(errors.time, "monotonic", lambda: clock[0])
+    stopped = errors.spaced(lambda: (calls.append(clock[0]), answers[0])[1])
+    assert not any(stopped() for _ in range(1000)) and calls == [0.0]
+    clock[0] = 1.0
+    assert not any(stopped() for _ in range(1000)) and calls == [0.0, 1.0]
+    answers[0] = True
+    clock[0] = 2.0
+    assert stopped() and stopped() and calls == [0.0, 1.0, 2.0, 2.0]
+
+    def cancelled():
+        raise errors.ReviewStopped("Cancelled")
+    with pytest.raises(errors.ReviewStopped):
+        errors.spaced(cancelled)()

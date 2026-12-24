@@ -4,7 +4,7 @@ import { badgeRadius } from "./ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 type Assessment = {
-  status: string; finding_id?: string | null; is_new?: boolean; assessment_only?: boolean;
+  status: string; finding_id?: string | null; is_new?: boolean; duplicate_of?: string | null; assessment_only?: boolean;
   result?: { verdict?: string } | null; progress_phase?: string | null;
 };
 
@@ -19,6 +19,7 @@ const securityResults: Partial<Record<SecurityOutcome, { value: string; label: s
 function feedback(candidate: Assessment) {
   if (candidate.assessment_only && candidate.result?.verdict === "confirmed") return { label: "Confirmed at original commit", description: "Confirmed by saved-commit evidence. No finding or comment was created after merge." };
   if (candidate.finding_id && candidate.is_new) return { label: "New validated finding", description: "Confirmed by evidence and saved as a new finding." };
+  if (candidate.duplicate_of) return { label: "Merged duplicate", description: "Reports the same problem as another finding of this review." };
   if (candidate.finding_id) return { label: "Repeated observation", description: "Matches an existing finding from review history." };
   if (candidate.result?.verdict === "rejected") return { label: "Not supported", description: "The evidence did not support this proposed issue." };
   if (candidate.status === "found" || candidate.progress_phase === "found") return { label: "Awaiting assessment", description: "Proposed while analysis is running. Assessment starts after analysis finishes, and can still reject it." };

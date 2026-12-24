@@ -67,11 +67,11 @@ def planned(seed, *, job="job", requests=None, stages=None, concurrency=2, budge
 
 
 def execute(identity, value, handler, *, job="job", authorize=lambda: None,
-            validate_result=lambda response: response.output, stopped=lambda: False, timeout=None):
+            validate_result=lambda response: response.output, stopped=lambda: False, timeout=None, **options):
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False) as client:
             return await llm.execute_task(identity, job, 1, value, CREDENTIALS, client=client, authorize=authorize,
-                                          validate_result=validate_result, stopped=stopped, timeout=timeout)
+                                          validate_result=validate_result, stopped=stopped, timeout=timeout, **options)
     return asyncio.run(run())
 
 
@@ -421,7 +421,7 @@ def test_finite_budget_and_prompt_ceiling_fail_without_http_or_cross_stage_consu
 @pytest.mark.parametrize("recover", [True, False])
 def test_only_known_zero_consumption_rate_limits_retry_and_stop_after_three(seed, monkeypatch, recover):
     _, ids, values, _ = planned(seed)
-    wire, delays = [], []
+    wire, delays, waits = [], [], []
     original_bounded = llm_http._bounded
 
     async def bounded(awaitable, stopped, timeout):
@@ -437,14 +437,15 @@ def test_only_known_zero_consumption_rate_limits_retry_and_stop_after_three(seed
         wire.append(True)
         if recover and len(wire) == 3:
             return httpx.Response(200, json=result("openai"))
-        return httpx.Response(429, json={"error": {"code": "rate_limit"}}, headers={"retry-after": "0"})
+        return httpx.Response(429, json={"error": {"code": "rate_limit"}}, headers={"retry-after": "90"})
 
     if recover:
-        assert execute(ids["a"], values["a"], handler).output == {"ok": True}
+        assert execute(ids["a"], values["a"], handler, on_wait=waits.append).output == {"ok": True}
     else:
         with pytest.raises(llm_http.InferenceError) as caught:
-            execute(ids["a"], values["a"], handler)
+            execute(ids["a"], values["a"], handler, on_wait=waits.append)
         assert caught.value.code == "rate_limit"
+    assert waits == [90, 0, 90, 0] and delays == [90, 90]
     tasks, attempts, tickets = rows()
     assert len(wire) == len(attempts) == len(tickets) == 3 and len(delays) == 2
     assert attempts[0].usage_tokens == attempts[1].usage_tokens == 0

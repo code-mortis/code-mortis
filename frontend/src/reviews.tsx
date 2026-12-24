@@ -838,7 +838,7 @@ function AssessmentPanel({ candidate, headSha, runId, canRetry, waitingForVerifi
   const { snapshot, result } = candidate;
   const path = String(snapshot.path ?? "Path not recorded");
   const slash = path.lastIndexOf("/");
-  const heading = candidate.finding_id ? candidate.is_new ? "Why it was validated" : "Why it is repeated" : candidate.assessment_only && result?.verdict === "confirmed" ? "Why it was confirmed at the original commit" : result?.verdict === "rejected" ? "Why it was not supported" : "Why it was withheld";
+  const heading = candidate.finding_id ? candidate.is_new || candidate.duplicate_of ? "Why it was validated" : "Why it is repeated" : candidate.assessment_only && result?.verdict === "confirmed" ? "Why it was confirmed at the original commit" : result?.verdict === "rejected" ? "Why it was not supported" : "Why it was withheld";
   return <div className="flex min-h-0 flex-1 flex-col">
     <div className="shrink-0 space-y-3 px-6 pb-5">
       <div className="flex min-w-0 items-center gap-2.5">
@@ -1178,6 +1178,7 @@ function RunWorkspace({ detail, user, error, tick }: { detail: Schema["RunDetail
           {assessment ? <>
             <dl className="mt-3 flex flex-wrap gap-x-6 gap-y-2">{[
               ["validated findings", assessment.new_findings],
+              ["merged duplicates", assessment.merged_duplicates],
               ["repeated", assessment.repeated_observations],
               ["not supported", assessment.rejected_candidates],
               ["withheld", assessment.withheld_candidates],
@@ -1222,8 +1223,8 @@ function RunWorkspace({ detail, user, error, tick }: { detail: Schema["RunDetail
           <SheetDescription className="sr-only">{findingId ? "Inspect the evidence saved in this run and its current resolution separately." : "Inspect the candidate's assessment decision and saved supporting evidence."}</SheetDescription>
         </SheetHeader>
         {candidateId && <ErrorNotice error={candidateQuery.error} />}
-        {candidateId && !finding && candidateQuery.isPending && <div className="px-6"><Loading /></div>}
-        {findingId ? finding ? <FindingPanel key={finding.finding_id} id={finding.finding_id} repositoryId={detail.repository.id} canWrite={can_write} snapshot={finding.snapshot} headSha={run.head_sha} runId={run.id} /> : <div className="px-6">{findingQuery.isPending ? <Loading /> : <ErrorNotice error={findingQuery.error} />}</div> : candidate && <AssessmentPanel key={candidate.id} candidate={candidate} headSha={run.head_sha} runId={run.id}
+        {candidateId && !findingId && !candidate && candidateQuery.isPending && <p role="status" className="px-6 text-sm text-muted-foreground">Loading assessment…</p>}
+        {findingId ? finding ? <FindingPanel key={finding.finding_id} id={finding.finding_id} repositoryId={detail.repository.id} canWrite={can_write} snapshot={finding.snapshot} headSha={run.head_sha} runId={run.id} /> : <div className="px-6">{findingQuery.isPending ? <p role="status" className="text-sm text-muted-foreground">Loading finding…</p> : <ErrorNotice error={findingQuery.error} />}</div> : candidate && <AssessmentPanel key={candidate.id} candidate={candidate} headSha={run.head_sha} runId={run.id}
           merged={pr.state === "merged"}
           waitingForVerification={run.stages?.assessment?.waiting_for === "verification"}
           canRetry={can_write && run.engine === "mortis" && !pr.ignored && (run.owner_id === null || run.owner_id === user.id) && ["completed", "partial"].includes(run.status) && ["published", "no_new_comments"].includes(run.publication)}

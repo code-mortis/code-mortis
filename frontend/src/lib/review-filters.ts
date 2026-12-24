@@ -9,6 +9,7 @@ export const runFindingOutcomes = {
 };
 export const candidateOutcomes = [
   { value: "new", name: "New validated finding" },
+  { value: "merged", name: "Merged duplicate" },
   { value: "repeated", name: "Repeated observation" },
   { value: "rejected", name: "Not supported" },
   { value: "withheld", name: "Withheld" },

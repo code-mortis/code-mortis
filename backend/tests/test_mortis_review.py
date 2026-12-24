@@ -12,6 +12,7 @@ from threading import Event
 import httpx
 import pytest
 from mortis_engine.review import engine, source_lines
+from runtime_helpers import edit_connection
 from sqlalchemy import select
 from test_code_graph_workflow import fixture_git
 from test_llm_http import result as wire_result
@@ -536,6 +537,19 @@ def test_authority_is_checked_again_after_paid_response_before_acceptance(scenar
         assert db.scalar(select(InferenceAdmission)).status == "released"
 
 
+@pytest.mark.parametrize("change", ["model", "api_key", "base_url", "options"])
+def test_a_new_default_model_does_not_stop_a_running_review(scenario, monkeypatch, change):
+    scenario["after_wire"] = lambda: edit_connection(monkeypatch, change)
+    if change != "model":
+        with pytest.raises((ReviewStopped, ValueError), match="shared connection .*changed"):
+            review(scenario)
+        return
+    assert review(scenario)[0] == "completed"
+    assert {body["model"] for body in scenario["wire"]} == {"test-model"}
+    with transaction() as db:
+        assert db.get(Connection, "connection").model == "another-model"
+
+
 def test_changed_credentials_cannot_use_frozen_snapshot(scenario):
     with transaction() as db:
         db.get(Connection, "connection").secret = seal(json.dumps({**CREDENTIALS, "api_key": "changed-synthetic-value"}))
@@ -996,6 +1010,45 @@ def test_second_pass_runs_as_durable_requests_shares_the_budget_and_replays(scen
         assert len(requests_of(db)) == 3 and all(task.status == "completed" for task in requests_of(db))
         assert db.get(AnalysisBudget, (plan.id, "analysis")).charged_tokens == 36
     assert review(scenario) == first and len(scenario["wire"]) == 3
+
+
+def test_parallel_looks_share_the_budget_attach_related_files_and_replay(scenario, monkeypatch):
+    settings(scenario, second_pass="parallel", context_package=True, token_budget=200_000, concurrency=1)
+    with transaction() as db:
+        run = db.get(ReviewRun, "mortis-run")
+        run.config = {**run.config, "execution_limits": analysis.EXECUTION_LIMITS, "budget_schedule": analysis.ROLLING_BUDGET}
+    demands, claim = [], analysis.claim_task
+    monkeypatch.setattr(llm.analysis, "claim_task", lambda *args, **kwargs: (
+        demands.append(kwargs.get("budget_demand")), claim(*args, **kwargs))[1])
+    first = review(scenario)
+    status, report, comments = first
+    assert status == "completed" and len(scenario["wire"]) == 4
+    # Both looks at both files share the budget from the first request.
+    assert demands == [4, 3, 2, 1]
+    assert report["second_pass"]["selection"] == "parallel" and len(comments) == 1
+    assert report["summary"]["total_tokens"] == 48
+    # A file is complete after its last look, so the progress never runs ahead of the review. The first look shows too.
+    counts = [value["completed"] for value in scenario["progress"] if "completed" in value]
+    assert counts == sorted(counts) and counts[-1] == 2
+    assert [(value["read_once"], value["completed"]) for value in scenario["progress"] if "read_once" in value] == [
+        (0, 0), (1, 0), (2, 0), (2, 1), (2, 2)]
+    assert "context_package_omissions" not in report
+    assert review(scenario) == first and len(scenario["wire"]) == 4
+
+
+def test_a_parallel_look_covers_the_unit_that_the_other_look_failed(scenario, monkeypatch):
+    settings(scenario, second_pass="parallel")
+    route(scenario, monkeypatch, lambda path, number, body, valid:
+          httpx.Response(400, json={"error": {"message": "invalid"}})
+          if path == "app.py" and ":look:2" not in assigned(body)["task_key"] else None)
+    first, requests = review(scenario), len(scenario["wire"])
+    status, report, comments = first
+    assert status == "partial" and [item["path"] for item in comments] == ["app.py"]
+    assert review(scenario) == first and len(scenario["wire"]) == requests  # The failed look is not sent again.
+    assert len(report["manifest"]["coverage"]["completed"]) == 2 and not report["manifest"]["coverage"]["failed"]
+    assert [unit["path"] for unit in report["second_pass"]["units"] if "first_look_error" in unit] == ["app.py"]
+    last = scenario["progress"][-1]
+    assert (last["completed"], last["failed"]) == (2, 0)
 
 
 def test_failed_second_pass_never_replaces_first_pass_coverage(scenario, monkeypatch):

@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import func, select
 
 from code_mortis.core.db import now, transaction, uid
-from code_mortis.models import Connection, InferenceAdmission
+from code_mortis.models import Connection, InferenceAdmission, Job
 
 CONNECTION_CEILING = 8
 
@@ -31,6 +31,11 @@ def validate_limits(slots, run_limit, lease_seconds):
         raise ValueError("Inference capacity and per-run limits must be whole numbers between 1 and 8")
     if type(lease_seconds) is not int or not 1 <= lease_seconds <= 3600:
         raise ValueError("Inference leases must last between 1 and 3600 seconds")
+
+
+def job_live(job, attempt, timestamp):
+    return bool(job and job.status == "running" and job.attempts == attempt
+                and job.lease_until and job.lease_until > timestamp)
 
 
 def lock_connection(db, connection_id, *, require_api=True):
@@ -68,6 +73,11 @@ def admit(db, *, identity, connection_id, run_key, slots=1, run_limit=8, lease_u
     for row in rows:
         if row.status == "queued" and row.lease_until <= timestamp:
             row.status, row.finished_at = "cancelled", timestamp
+        elif row.status == "active" and row.job_id and row.lease_until <= timestamp:
+            # A worker that dies mid-request never releases. Once its job attempt is over, the job
+            # system has fenced that worker, so the expired ticket no longer holds capacity.
+            if not job_live(db.get(Job, row.job_id), row.job_attempt, timestamp):
+                row.status, row.finished_at = "released", timestamp
     if ticket and ticket.status == "cancelled":
         # Rejoining goes to the back; an abandoned waiter cannot keep its old turn.
         ticket.status, ticket.created_at, ticket.finished_at = "queued", timestamp, None
@@ -88,7 +98,7 @@ def admit(db, *, identity, connection_id, run_key, slots=1, run_limit=8, lease_u
         InferenceAdmission.admitted_at.is_not(None)).group_by(InferenceAdmission.run_key)).all())
     for row in rows:
         if row.status == "active":
-            # Expiry fences the caller but cannot prove its network request stopped.
+            # While its job attempt is live, expiry fences the caller but cannot prove its request stopped.
             active[row.run_key] = active.get(row.run_key, 0) + row.slots
             limits[row.run_key] = min(limits.get(row.run_key, row.run_limit), row.run_limit)
         if row.status == "queued":
@@ -126,8 +136,8 @@ def release_in_transaction(db, admission_id, *, queued_only=False):
 def release_connection(admission_id: str) -> bool:
     """Release only after transport termination is established, including stale owners.
 
-    This is also the explicit worker-loss recovery primitive: the operator must
-    establish process/request termination before invoking it. Token charges remain.
+    It is also the operator's recovery for a lost worker without a job, such as a probe; admit() frees
+    the expired ticket of an ended job attempt itself. Token charges remain.
     """
     with transaction() as db:
         return release_in_transaction(db, admission_id)

@@ -12,6 +12,7 @@ import pytest
 from fastapi import HTTPException
 from runtime_helpers import (
     answer_scan,
+    edit_connection,
     perform_security,
     scan_citations,
     scan_metadata,
@@ -1593,6 +1594,27 @@ def test_security_stage_status_only_reflects_its_own_results(
         assert bool(scan.error) == bool(scan.report["problems"]) == partial
         assert scan.stages["report"]["status"] == "completed" and scan.grade == "D"
         assert db.get(SecurityFinding, finding_id).state == "open"
+
+
+@pytest.mark.parametrize(("change", "status"), [
+    ("model", "completed"), ("api_key", "cancelled"), ("base_url", "cancelled"), ("options", "cancelled")])
+def test_only_a_new_default_model_keeps_a_running_scan(seed, github_stub, monkeypatch, tmp_path, change, status):
+    root, (head,) = scan_repository(tmp_path, {"app.py": "safe\n"})
+    use_scan_repository(monkeypatch, root, head)
+
+    def answer(task, request):
+        edit_connection(monkeypatch, change)
+        return {"findings": [], "required_paths": []}
+
+    requests = answer_scan(monkeypatch, answer)
+    with transaction() as db:
+        identity = security.create_scan(db, seed["repo"], seed["user"], SecurityScanInput(
+            connection_id="connection", request_key=uid())).id
+    perform_security(identity, "test:1")
+    assert requests  # The connection changed while the scan was running.
+    with transaction() as db:
+        scan = db.get(SecurityScan, identity)
+        assert scan.status == status, scan.error
 
 
 @pytest.mark.parametrize("change", ["extra_body", "retry_codes", "model", "base_url", "timeout_seconds", "token_budget", "language"])
