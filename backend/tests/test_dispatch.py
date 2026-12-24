@@ -48,6 +48,18 @@ def test_dispatch_caps_sync_messages_to_available_broker_space(seed, monkeypatch
     assert len(sent) == 1 and sent[0]["queue"] == "sync"
 
 
+def test_a_connection_test_does_not_wait_for_a_review_or_a_chat_slot(seed, monkeypatch):
+    with transaction() as db:
+        for _ in range(jobs.settings().chat_concurrency):
+            reviews.enqueue(db, "repository_chat", {"repository_id": 22}).status = "running"
+        identity = reviews.enqueue(db, "test_connection", {"connection_id": "connection"}).id
+    sent = []
+    monkeypatch.setattr(jobs.execute_job, "apply_async", lambda **kwargs: sent.append(kwargs))
+    monkeypatch.setattr(jobs.Redis, "from_url", lambda *a, **k: nullcontext(SimpleNamespace(llen=lambda _: 0)))
+    jobs.dispatch()
+    assert sent == [{"args": [identity], "queue": "chat"}]
+
+
 @pytest.mark.parametrize("error", [RedisConnectionError, RedisTimeoutError, ResponseError])
 def test_dispatch_keeps_events_moving_when_sync_queue_length_fails(seed, monkeypatch, error):
     with transaction() as db:

@@ -20,7 +20,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "./components/ui/popover
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./components/ui/sheet";
 import { Skeleton } from "./components/ui/skeleton";
 import { Textarea } from "./components/ui/textarea";
-import { chatPhases, useRepositoryChatProgress } from "./hooks/use-repository-chat-progress";
+import { chatPhases, useRepositoryChatProgress, type ChatProgress } from "./hooks/use-repository-chat-progress";
 import { useWorkspaceNavigation } from "./hooks/use-workspace-navigation";
 import { ReviewFindingSheet } from "./reviews";
 import { findingFromQuery, findingKey, githubFindingBlob, matchFindingMetadata, type ChatFindingRef } from "./lib/repository-chat-finding";
@@ -78,8 +78,9 @@ const capabilities = [
 ];
 
 const authError = (error?: ApiError | null) => [401, 403, 404, 409].includes(error?.status ?? 0);
-const pendingLabel = (status: string, phase?: keyof typeof chatPhases) => phase
-  ? chatPhases[phase] : status === "queued" ? chatPhases.queued : "Thinking…";
+const pendingLabel = (status: string, progress?: ChatProgress) => progress?.retryAt
+  ? `The AI provider is limiting requests. Trying again at ${new Date(progress.retryAt * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}…`
+  : progress ? chatPhases[progress.phase] : status === "queued" ? chatPhases.queued : "Thinking…";
 const artifactId = (turnId: string, index: number) => turnId + "-" + index;
 // Keep each artifact's saved index so its ID stays stable when actions are left out.
 const savedArtifacts = (turnId: string, answer?: ChatTurn["answer"]): ArtifactEntry[] => (answer?.artifacts ?? []).flatMap(
@@ -491,7 +492,7 @@ function Turn({ repositoryId, repositoryName, locationState, turn, chatBranch, p
   locationState: unknown;
   turn: ChatTurn;
   chatBranch?: string | null;
-  progress?: { phase: keyof typeof chatPhases; text: string };
+  progress?: ChatProgress;
   interactive: boolean;
   busy: boolean;
   questionLimit?: number;
@@ -570,7 +571,7 @@ function Turn({ repositoryId, repositoryName, locationState, turn, chatBranch, p
       </> : active(turn.status) ? <div className="space-y-3">
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <LoaderCircle aria-hidden="true" className="size-4 shrink-0 text-primary motion-safe:animate-spin" />
-          {pendingLabel(turn.status, progress?.phase)}
+          {pendingLabel(turn.status, progress)}
         </p>
         {progress?.text && <div role="region" aria-label="Live answer" className="min-w-0">
           {/* Partial Mermaid source changes on every event; draw diagrams only in the saved answer. */}
@@ -885,7 +886,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   }
 
   const status = send.isPending ? "Sending message…" : selectedUnavailable && !detail.error ? "Loading chat…"
-    : activeTurn ? pendingLabel(activeTurn.status, live?.progress?.phase)
+    : activeTurn ? pendingLabel(activeTurn.status, live?.progress)
       : lastTurn?.status === "done" ? "Answer ready." : lastTurn?.status === "cancelled" ? "Answer cancelled." : "";
 
   const empty = !invalidChat && !invalidFinding && !detail.error && !selectedUnavailable && !chat?.turns.length;

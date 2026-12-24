@@ -129,6 +129,23 @@ def scan_proposal(path, *, line=1, title=None, severity="high"):
             "verification": "Test.", "evidence": [{"source_id": "source_1", "start_line": line, "end_line": line}]}
 
 
+def edit_connection(monkeypatch, change):
+    """Save the test connection in Settings with a new default model and name, or with one other change."""
+    from code_mortis.api.routers import connections
+    from code_mortis.core.db import transaction
+    from code_mortis.models import Connection
+    from code_mortis.schemas.common import ConnectionInput
+
+    monkeypatch.setattr(connections, "safe_endpoint", lambda url: url)
+    with transaction() as db:
+        connection = db.get(Connection, "connection")
+        body = {key: getattr(connection, key) for key in ("name", "provider", "protocol", "model", "base_url", "options")}
+        body.update({"model": {"model": "another-model", "name": "Another name"}, "api_key": {"api_key": "another-synthetic-key"},
+                     "base_url": {"base_url": "https://other.example.com/v1"},
+                     "options": {"options": {"extra_body": {"temperature": 0}}}}[change])
+        connections.save_connection(db, ConnectionInput(**body), connection)
+
+
 def perform_security(identity, claim):
     """Give workflow fixtures the same durable Job claim required in production."""
     from datetime import timedelta

@@ -125,6 +125,12 @@ def connection_snapshot(connection: Connection, *, workflow=False) -> dict:
     return llm.workflow_connection(snapshot) if workflow else snapshot
 
 
+def same_connection(saved, current):
+    """Whether running work can continue on the connection. It keeps its own model, so a new default model or name does not matter."""
+    return all(saved.get(key) == current.get(key)
+               for key in ("id", "kind", "owner_id", "provider", "protocol", "base_url", "options"))
+
+
 UNSUPPORTED_POLICIES = planning.UNSUPPORTED_POLICIES
 SECOND_PASS = {"default": None, "off": False, "all": True, "candidates": "candidates", "parallel": "parallel"}
 

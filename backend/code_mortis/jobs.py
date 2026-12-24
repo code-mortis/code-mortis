@@ -666,11 +666,11 @@ def job_queue(kind, payload=None):
         return "sync"
     if kind == "verify_fixes":
         return "verification"
-    if kind == "repository_chat":
+    if kind in {"repository_chat", "test_connection"}:  # A review can keep its only worker for a long time.
         return "chat"
     if kind in {"summarize_review", "generate_summary"}:
         return "summaries"
-    if kind in {"review", "assess_candidates", "test_connection", "generate_background"}:
+    if kind in {"review", "assess_candidates", "generate_background"}:
         return "reviews"
     if kind in {"sync_repositories", "scan_repository"} or (kind == "sync_pr" and not (payload or {}).get("sender_type")):
         return "sync"
@@ -805,7 +805,7 @@ def dispatch():
             if job.kind == "repository_chat" and job.payload.get("expires_at") and now().timestamp() >= job.payload["expires_at"]:
                 job.status, job.error = "failed", "The queued chat request expired. Send the message again."
                 continue
-            if queue == "chat":
+            if job.kind == "repository_chat":
                 repository_id = job.payload["repository_id"]
                 if not chat_capacity or chat_busy[repository_id] >= CHAT_REPOSITORY_SLOTS:
                     continue

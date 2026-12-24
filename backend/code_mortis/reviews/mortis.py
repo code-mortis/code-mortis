@@ -132,8 +132,10 @@ def review(full_name, number, base_sha, head_sha, connection, credentials, optio
            saved_review=None, after_review=None, before_analysis=None, graph_options=None):
     from code_mortis.reviews.service import (
         authorize_connection,
+        connection_snapshot,
         execution_identity,
         review_stopped,
+        same_connection,
         target_matches,
     )
 
@@ -192,7 +194,7 @@ def review(full_name, number, base_sha, head_sha, connection, credentials, optio
             current_repo = db.get(Repository, repository_id)
             selected = db.get(Connection, connection["id"])
             if (selected is None or selected.secret != secret
-                    or any(getattr(selected, key) != connection[key] for key in ("kind", "provider", "protocol", "base_url"))):
+                    or not same_connection(connection, connection_snapshot(selected, workflow="execution_limits" in connection))):
                 raise ValueError("The shared connection changed during analysis; start a new review")
             if mcp.run_revoked(db, current_run) or pat.run_revoked(db, current_run):
                 raise ReviewStopped("The originating permission was revoked")

@@ -526,6 +526,10 @@ test("stream a plan, answer its questions, and reopen and revise a saved plan", 
     events.emit(turnId, "progress", { phase: "planning", text: "I found the worker and queue entry points." });
     await expect(page.getByText("I found the worker and queue entry points.")).toBeVisible();
     await expect(messages(page).getByText("Preparing the feature plan…", { exact: true })).toBeVisible();
+    events.emit(turnId, "progress", { phase: "planning", text: "I found the worker and queue entry points.", retry_at: Date.now() / 1000 + 120 });
+    await expect(messages(page).getByText(/^The AI provider is limiting requests\. Trying again at \d/)).toBeVisible();
+    events.emit(turnId, "progress", { phase: "planning", text: "I found the worker and queue entry points." });
+    await expect(messages(page).getByText("Preparing the feature plan…", { exact: true })).toBeVisible();
     if (clip) await page.screenshot({ path: clip + "/code-mortis-chat-stream-" + info.project.name + ".png" });
 
     const firstStream = events.clients.get(turnId)!;

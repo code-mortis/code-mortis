@@ -12,6 +12,7 @@ from threading import Event
 import httpx
 import pytest
 from mortis_engine.review import engine, source_lines
+from runtime_helpers import edit_connection
 from sqlalchemy import select
 from test_code_graph_workflow import fixture_git
 from test_llm_http import result as wire_result
@@ -534,6 +535,17 @@ def test_authority_is_checked_again_after_paid_response_before_acceptance(scenar
         assert [task.result for task in requests_of(db)] == [None]
         assert db.scalar(select(AnalysisAttempt)).usage_tokens == 12
         assert db.scalar(select(InferenceAdmission)).status == "released"
+
+
+@pytest.mark.parametrize("change", ["model", "api_key", "base_url", "options"])
+def test_a_new_default_model_does_not_stop_a_running_review(scenario, monkeypatch, change):
+    scenario["after_wire"] = lambda: edit_connection(monkeypatch, change)
+    if change != "model":
+        with pytest.raises((ReviewStopped, ValueError), match="shared connection .*changed"):
+            review(scenario)
+        return
+    assert review(scenario)[0] == "completed"
+    assert {body["model"] for body in scenario["wire"]} == {"test-model"}
 
 
 def test_changed_credentials_cannot_use_frozen_snapshot(scenario):

@@ -8,6 +8,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi import HTTPException
+from runtime_helpers import edit_connection
 from sqlalchemy import func, select, update
 from test_llm_http import result as wire_result
 
@@ -251,6 +252,17 @@ def test_chat_uses_selected_model_and_hides_credentials(chat_api, client):
     assert transcript.json()["turns"][0]["status"] == "done", transcript.text
     for secret in ("provider-secret", "github-user-token"):
         assert secret not in transcript.text and secret not in json.dumps(calls)
+
+
+@pytest.mark.parametrize("change", ["model", "api_key", "base_url", "options"])
+def test_a_new_default_model_does_not_stop_a_message(chat_api, client, monkeypatch, change):
+    path, body, _, calls = chat_api
+    turn = submit(client, path, body)
+    edit_connection(monkeypatch, change)
+    jobs.execute_job(turn)
+    # A queued message reads the current key; another endpoint or other provider options stop it.
+    assert client.get(path).json()["turns"][0]["status"] == ("done" if change in {"model", "api_key"} else "failed")
+    assert {call["model"] for call in calls} == ({"test-model"} if change in {"model", "api_key"} else set())
 
 
 @pytest.mark.parametrize("problem", ["policy", "revoke", "connection", "changed_identity", "private_chat"])

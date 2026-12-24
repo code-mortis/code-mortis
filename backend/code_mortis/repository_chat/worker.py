@@ -21,6 +21,7 @@ from code_mortis.models import Job, PullRequest, RepositoryChat, RepositoryChatT
 from code_mortis.repository_chat import evidence, finding_selection, planning, service
 from code_mortis.repository_chat.live import ChatProgress
 from code_mortis.reviews.context import execution_credentials
+from code_mortis.reviews.service import same_connection
 from code_mortis.reviews.verification import ResultValidationError
 from code_mortis.schemas.common import ChatSettings
 from code_mortis.schemas.repository_chat import ActionTarget, ChatAnswer, RuleSnapshot
@@ -199,7 +200,7 @@ def current(db, job_id, attempt, *, lock=False):
     repo, actor, _ = graphs.local_access(db, chat.repository_id, chat.actor_id, enabled=chat.graph_enabled, initiator=False)
     service.require_enabled(repo)
     selected, snapshot = service.selected_connection(db, repo, **config.get("selection", {}))
-    if snapshot != config["connection"] or chat.policy_digest != service.policy(repo):
+    if not same_connection(config["connection"], snapshot) or chat.policy_digest != service.policy(repo):
         raise ReviewStopped("The repository connection or file policy changed. Start a new chat.")
     if scope := config.get("finding_scope"):
         from code_mortis.repository_chat import finding_context
@@ -555,7 +556,7 @@ def perform(job_id, attempt):
             revisions={"head": chat.commit_sha}, instructions=instructions, schema=provider_schema(schema),
             validator=lambda value, supplied: validate(redacted_context(redact, value), supplied),
             authorize=check, stopped=stopped, timeout=max(0.01, deadline - time.monotonic()) if deadline is not None else None,
-            token_budget=config["limits"]["token_budget"], on_text=on_text,
+            token_budget=config["limits"]["token_budget"], on_text=on_text, on_wait=progress.limited,
             # Routing only classifies the message, so it stays fast and cheap whatever effort the answer uses.
             effort="low" if key == "lookup" else config.get("effort", "medium"))
         return result

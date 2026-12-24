@@ -209,7 +209,8 @@ async def _claim(task_id, job_id, job_attempt, **kwargs):
 
 async def execute_task(task_id, job_id, job_attempt, request: Request, credentials, *, client,
                        authorize, validate_result, stopped=lambda: False, authorize_admission=None, timeout=None,
-                       token_allowance=None, budget_demand=None, on_text: Callable[[str], None] | None = None) -> Response | None:
+                       token_allowance=None, budget_demand=None, on_text: Callable[[str], None] | None = None,
+                       on_wait: Callable[[float], None] | None = None) -> Response | None:
     """Execute an immutable task after fresh external authorization.
 
     None means admission/dependencies/budget require scheduler attention. The caller
@@ -333,7 +334,14 @@ async def execute_task(task_id, job_id, job_attempt, request: Request, credentia
         delay = max(retry.retry_after or 0, 2 ** attempt + random.uniform(0, 0.25))
         if time.monotonic() + delay >= until:
             raise retry
-        await llm_http._bounded(asyncio.sleep(delay), stopped, until - time.monotonic() if until != float("inf") else None)
+        limited = on_wait is not None and retry.code == "rate_limit"
+        if limited:
+            on_wait(delay)
+        try:
+            await llm_http._bounded(asyncio.sleep(delay), stopped, until - time.monotonic() if until != float("inf") else None)
+        finally:
+            if limited:
+                on_wait(0)
         if not await asyncio.to_thread(analysis.retry_task, task_id, job_id, job_attempt):
             raise retry
     raise AssertionError("Bounded inference retry loop exhausted")

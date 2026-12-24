@@ -73,7 +73,8 @@ def chat_finding_scope(config, task_key, context):
 def execute(connection, credentials, context, *, instructions, schema, validator, claim, stage, task_key,
             run_id=None, scan_id=None, repository_id=None, revisions=None, stopped=lambda: False,
             authorize=None, effort="medium", token_budget=None, timeout=None, budget_demand=None, scan_phase=None,
-            on_text: Callable[[str], None] | None = None, prepared=None, reuse=None):
+            on_text: Callable[[str], None] | None = None, on_wait: Callable[[float], None] | None = None,
+            prepared=None, reuse=None):
     """Run one structured request as a durable task and return its validated result and usage.
 
     `prepared` is `(request, accept)` from a Mortis Engine session: the Engine built the request and
@@ -353,6 +354,7 @@ def execute(connection, credentials, context, *, instructions, schema, validator
                         timeout=max(0, dispatch_deadline - time.monotonic()) if dispatch_deadline is not None else None,
                         **({"token_allowance": token_budget} if workflow_budget else {}),
                         **({"on_text": on_text} if on_text is not None else {}),
+                        **({"on_wait": on_wait} if on_wait is not None else {}),
                         **({"budget_demand": budget_demand} if budget_demand is not None
                            and budget_schedule == analysis.ROLLING_BUDGET else {}))
                     if response is not None:

@@ -49,7 +49,7 @@ from code_mortis.models import (
     User,
 )
 from code_mortis.reviews import diagnostics as result_diagnostics
-from code_mortis.reviews.service import authorize_connection, connection_snapshot, enqueue
+from code_mortis.reviews.service import authorize_connection, connection_snapshot, enqueue, same_connection
 from code_mortis.schemas.common import ScanLimits, ScanSettings, SecuritySummary
 from code_mortis.schemas.security import SecurityScanOut
 from code_mortis.security_scans import engine as security_engine
@@ -686,8 +686,7 @@ def perform(scan_id, claim):
                 raise RunnerBlocked("busy")
         workflow = scan.config.get("execution_limits") == EXECUTION_LIMITS
         current_connection = connection_snapshot(connection, workflow=workflow)
-        if any(current_connection[key] != scan.config["connection"][key]
-               for key in ("kind", "owner_id", "protocol", "base_url", "provider", "options")):
+        if not same_connection(scan.config["connection"], current_connection):
             raise ValueError("The AI connection changed. Start a new security scan.")
         scan.status, scan.started_at = "running", scan.started_at or now()
         if workflow:
@@ -774,7 +773,7 @@ def perform(scan_id, claim):
                 raise ReviewStopped("The originating security scan permission was revoked.")
             selected = db.get(Connection, current.connection_id)
             if (not selected or selected.secret != connection.secret
-                    or connection_snapshot(selected, workflow=workflow) != current_connection):
+                    or not same_connection(current_connection, connection_snapshot(selected, workflow=workflow))):
                 raise ReviewStopped("The shared connection changed during the security scan.")
             authorize(db, db.get(Repository, current.repository_id), db.get(User, current.actor_id), selected)
 
