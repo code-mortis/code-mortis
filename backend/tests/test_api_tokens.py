@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from code_mortis.api_tokens import policy, service
 from code_mortis.core.db import now, transaction
-from code_mortis.core.security import clean_text, digest
+from code_mortis.core.security import clean_text, digest, seal
 from code_mortis.main import app
 from code_mortis.models import (
     Connection,
@@ -407,6 +407,33 @@ def test_authorize_rejects_inactive_and_wrong_scope(fresh_session):
         user, token = service.authorize(db, "narrow", scope="reviews:read", lock=True)
         assert user.id == user_id and token.id == "narrow"
         assert set(user.api_token_repository_ids) == {22}
+
+
+def test_a_saved_row_of_the_user_does_not_block_the_github_token(fresh_session, monkeypatch):
+    from contextlib import contextmanager
+
+    from sqlalchemy import text
+
+    from code_mortis.integrations import github
+
+    @contextmanager
+    def bounded():
+        with transaction() as other:
+            other.execute(text("SET LOCAL lock_timeout = '1s'"))  # A blocked lock would wait forever.
+            yield other
+
+    user_id = fresh_session["user"].id
+    with transaction() as db:
+        user = db.get(User, user_id)
+        user.access_token, user.token_expires = seal("github-token"), None
+    monkeypatch.setattr(github, "transaction", bounded)
+    with transaction() as db:
+        # The foreign key check of this row, or of a run that is updated twice, holds a key share lock on the user.
+        db.add(PersonalApiToken(id="row", user_id=user_id, name="r", token_hash=digest("r"), prefix="cm_pat_r",
+                                scopes=["reviews:read"], repository_ids=[], created_at=now(),
+                                expires_at=now() + timedelta(days=1)))
+        db.flush()
+        assert github.user_token(db, db.get(User, user_id)) == "github-token"
 
 
 def test_stale_saved_role_does_not_lock_the_user_before_the_github_token(fresh_session, monkeypatch):

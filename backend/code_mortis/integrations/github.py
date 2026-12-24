@@ -398,7 +398,9 @@ def user_token(db: Session, user: User) -> str:
     # GitHub rotates refresh tokens immediately. Persist them even if the caller's
     # later GitHub request fails and its application transaction rolls back.
     with transaction() as token_db:
-        locked = token_db.scalar(select(User).where(User.id == user.id).with_for_update())
+        # `key_share`: the caller's transaction can hold a foreign key lock on this user, for example from an updated run.
+        # A full row lock would wait for that transaction, which waits for this function.
+        locked = token_db.scalar(select(User).where(User.id == user.id).with_for_update(key_share=True))
         if not locked or not locked.enabled:
             raise GitHubError(403, "Your account is no longer allowed on this instance.")
         expires = locked.token_expires
