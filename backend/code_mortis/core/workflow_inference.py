@@ -81,6 +81,7 @@ def execute(connection, credentials, context, *, instructions, schema, validator
     `accept(response)` validates it. The saved task result is then what `accept` returns.
     `reuse` lists earlier scans of the same commit and settings: a completed task of one of them with
     this exact request supplies the result, and no request is sent.
+    `on_wait` is the callback of `llm.execute_task` for a rate limit.
     """
     from code_mortis.reviews import context as review_context
     from code_mortis.reviews.service import authorize_connection, execution_identity, target_matches

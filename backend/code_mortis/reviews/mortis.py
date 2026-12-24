@@ -319,11 +319,15 @@ def review(full_name, number, base_sha, head_sha, connection, credentials, optio
                 items[item.path] = {"status": "reused" if item.path in reused
                     else "failed" if item.error or "failed" in values
                     else "completed" if values == {"completed"} else "running"}
+            read = {key for look in session.outcomes.values() for key, outcome in look.items() if outcome["status"] == "completed"}
             value = {"phase": "analysis", "selected": len(selection.selected),
                 **({"discovery_pass": 2, "second_pass_units": {
                     "selected": sum(len(units) for _, units in session.open),
                     "completed": sum(value["status"] == "completed" for value in session.outcomes[2].values())}}
                    if session.discovery_pass == 2 else {}),
+                # With parallel looks no file is complete until late, so also count the files that one look has read.
+                **({"read_once": sum(bool(item.units) and read.issuperset(unit.key for unit in item.units)
+                                     for item in selection.selected)} if second_pass == "parallel" else {}),
                 "completed": sum(value["status"] == "completed" for value in items.values()),
                 **({"reused": len(reused)} if reused else {}),
                 "failed": sum(value["status"] == "failed" for value in items.values()), "items": items,

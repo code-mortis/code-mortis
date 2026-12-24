@@ -64,7 +64,7 @@ def chat_api(seed, github_stub, client, monkeypatch):
     from code_mortis.repository_chat import evidence
 
     calls = []
-    state = {"bad_citation": False, "status": 200, "revoke": False, "id": 22}
+    state = {"bad_citation": False, "status": 200, "revoke": False, "id": 22, "keys": set()}
 
     def authorize(db, actor, name, *args, **kwargs):
         if state["revoke"]:
@@ -89,6 +89,7 @@ def chat_api(seed, github_stub, client, monkeypatch):
         assert request.url.host == "example.com"
         payload = json.loads(request.content)
         calls.append(payload)
+        state["keys"].add(request.headers["authorization"])
         context = json.loads(next(m["content"] for m in payload["messages"] if m["role"] == "user"))
         bad_citation = state["bad_citation"] or (state.get("correct_once") and "validation_feedback" not in context)
         output = {"message": "Start with app.py [source-1].", "citations": ["unknown" if bad_citation else "source-1"],
@@ -256,13 +257,15 @@ def test_chat_uses_selected_model_and_hides_credentials(chat_api, client):
 
 @pytest.mark.parametrize("change", ["model", "api_key", "base_url", "options"])
 def test_a_new_default_model_does_not_stop_a_message(chat_api, client, monkeypatch, change):
-    path, body, _, calls = chat_api
+    path, body, state, calls = chat_api
     turn = submit(client, path, body)
     edit_connection(monkeypatch, change)
     jobs.execute_job(turn)
     # A queued message reads the current key; another endpoint or other provider options stop it.
     assert client.get(path).json()["turns"][0]["status"] == ("done" if change in {"model", "api_key"} else "failed")
     assert {call["model"] for call in calls} == ({"test-model"} if change in {"model", "api_key"} else set())
+    if change == "api_key":
+        assert state["keys"] == {"Bearer another-synthetic-key"}
 
 
 @pytest.mark.parametrize("problem", ["policy", "revoke", "connection", "changed_identity", "private_chat"])

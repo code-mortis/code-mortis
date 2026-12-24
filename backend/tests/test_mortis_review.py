@@ -546,6 +546,8 @@ def test_a_new_default_model_does_not_stop_a_running_review(scenario, monkeypatc
         return
     assert review(scenario)[0] == "completed"
     assert {body["model"] for body in scenario["wire"]} == {"test-model"}
+    with transaction() as db:
+        assert db.get(Connection, "connection").model == "another-model"
 
 
 def test_changed_credentials_cannot_use_frozen_snapshot(scenario):
@@ -1025,10 +1027,11 @@ def test_parallel_looks_share_the_budget_attach_related_files_and_replay(scenari
     assert demands == [4, 3, 2, 1]
     assert report["second_pass"]["selection"] == "parallel" and len(comments) == 1
     assert report["summary"]["total_tokens"] == 48
-    # A file is complete after its last look, so the progress never runs ahead of the review.
+    # A file is complete after its last look, so the progress never runs ahead of the review. The first look shows too.
     counts = [value["completed"] for value in scenario["progress"] if "completed" in value]
     assert counts == sorted(counts) and counts[-1] == 2
-    assert all(value["completed"] == 0 for value in scenario["progress"] if value.get("completed_units") == 0)
+    assert [(value["read_once"], value["completed"]) for value in scenario["progress"] if "read_once" in value] == [
+        (0, 0), (1, 0), (2, 0), (2, 1), (2, 2)]
     assert "context_package_omissions" not in report
     assert review(scenario) == first and len(scenario["wire"]) == 4
 

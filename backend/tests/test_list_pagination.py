@@ -467,6 +467,8 @@ def test_candidate_pages_filter_full_run_and_preserve_evidence(seed, github_stub
     assert filtered["total"] == 1 and filtered["registered_total"] == 25
     assert filtered["items"][0]["id"] == "candidate-24"
     assert filtered["items"][0]["result"] == decision
+    merged = client.get(path, params={"outcome": "merged"}).json()
+    assert [item["id"] for item in merged["items"]] == ["candidate-05"]
     typed = client.get(path, params={"category": "custom_rule", "page": 3}).json()
     assert typed["total"] == 1 and typed["registered_total"] == 25
     assert typed["category_counts"] == first["category_counts"]

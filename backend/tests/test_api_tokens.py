@@ -248,7 +248,7 @@ def test_create_with_real_github_credential_transaction(fresh_session, monkeypat
 
     from sqlalchemy import text
 
-    from code_mortis.core.security import seal, unseal
+    from code_mortis.core.security import unseal
     from code_mortis.integrations import github
 
     # Exercise the real credential lock; only the external GitHub calls are fake.
@@ -416,8 +416,11 @@ def test_a_saved_row_of_the_user_does_not_block_the_github_token(fresh_session, 
 
     from code_mortis.integrations import github
 
+    used = []
+
     @contextmanager
     def bounded():
+        used.append(True)
         with transaction() as other:
             other.execute(text("SET LOCAL lock_timeout = '1s'"))  # A blocked lock would wait forever.
             yield other
@@ -434,6 +437,7 @@ def test_a_saved_row_of_the_user_does_not_block_the_github_token(fresh_session, 
                                 expires_at=now() + timedelta(days=1)))
         db.flush()
         assert github.user_token(db, db.get(User, user_id)) == "github-token"
+    assert used
 
 
 def test_stale_saved_role_does_not_lock_the_user_before_the_github_token(fresh_session, monkeypatch):
@@ -447,9 +451,10 @@ def test_stale_saved_role_does_not_lock_the_user_before_the_github_token(fresh_s
         db.add(PersonalApiToken(id="repo", user_id=user_id, name="r", token_hash=digest("r"), prefix="cm_pat_r",
                                 scopes=["reviews:read"], repository_ids=[22], created_at=now(),
                                 expires_at=now() + timedelta(days=1)))
-    original = github.user_token
+    original, asked = github.user_token, []
 
     def user_token(db, user):
+        asked.append(user.id)
         # github.user_token locks the user in its own transaction; a lock held by the caller blocks it forever.
         with transaction() as other:
             other.execute(text("SET LOCAL lock_timeout = '1s'"))
@@ -460,7 +465,7 @@ def test_stale_saved_role_does_not_lock_the_user_before_the_github_token(fresh_s
     monkeypatch.setattr(github, "permission_request", lambda *args, **kwargs: {"permissions": {"pull": True}})
     with transaction() as db:
         user, _ = service.authorize(db, "repo", scope="reviews:read", repository_id=22)
-        assert user.role == "admin"
+        assert user.role == "admin" and asked == [user_id]
 
 
 def test_session_identity_rejects_bearer(pat_client):

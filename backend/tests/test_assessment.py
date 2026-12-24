@@ -2013,8 +2013,10 @@ def test_a_change_while_github_answers_stops_the_assessment(pipeline, monkeypatc
         assert (run.progress["execution"] == "replacement:1") is (change == "claim")
 
 
-@pytest.mark.parametrize("failures, saved", [(1, True), (9, False)])
-def test_a_github_outage_while_saving_is_not_a_revocation(pipeline, monkeypatch, failures, saved):
+@pytest.mark.parametrize("status, failures, waited, error", [
+    (502, 1, [5], None), (502, 9, [5, 30], assessment.GITHUB_UNAVAILABLE), (429, 9, [5, 30], assessment.GITHUB_UNAVAILABLE),
+    (404, 9, [], assessment.ACCESS_CHANGED)])
+def test_a_github_outage_while_saving_is_not_a_revocation(pipeline, monkeypatch, status, failures, waited, error):
     waits, authorize = [], github.authorize_repo
     monkeypatch.setattr(assessment.time, "sleep", waits.append)
 
@@ -2024,7 +2026,7 @@ def test_a_github_outage_while_saving_is_not_a_revocation(pipeline, monkeypatch,
         def outage(*args, **kwargs):
             left[0] -= 1
             if left[0] >= 0:
-                raise github.GitHubError(502, "Bad gateway")
+                raise github.GitHubError(status, "Refused")
             return authorize(*args, **kwargs)
 
         monkeypatch.setattr(github, "authorize_repo", outage)
@@ -2033,9 +2035,9 @@ def test_a_github_outage_while_saving_is_not_a_revocation(pipeline, monkeypatch,
     pipeline.update(merge=merge, decision={"relationship": "new", "finding_id": None})
     identity = merge_run(pipeline, [COMMENT, {**COMMENT, "content": "Reworded finding"}])
     with transaction() as db:
-        assert {row.status for row in candidate_rows(db, identity)} == {"completed" if saved else "skipped"}
-        assert db.scalar(select(func.count()).select_from(Finding)) == (2 if saved else 0)
-    assert waits == ([5] if saved else [5, 30])
+        assert {(row.status, row.error) for row in candidate_rows(db, identity)} == {("skipped" if error else "completed", error)}
+        assert db.scalar(select(func.count()).select_from(Finding)) == (0 if error else 2)
+    assert waits == waited
 
 
 def test_a_request_with_a_changed_input_becomes_a_new_task(monkeypatch):

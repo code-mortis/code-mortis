@@ -445,7 +445,7 @@ def test_only_known_zero_consumption_rate_limits_retry_and_stop_after_three(seed
         with pytest.raises(llm_http.InferenceError) as caught:
             execute(ids["a"], values["a"], handler, on_wait=waits.append)
         assert caught.value.code == "rate_limit"
-    assert waits == [90, 0, 90, 0]
+    assert waits == [90, 0, 90, 0] and delays == [90, 90]
     tasks, attempts, tickets = rows()
     assert len(wire) == len(attempts) == len(tickets) == 3 and len(delays) == 2
     assert attempts[0].usage_tokens == attempts[1].usage_tokens == 0

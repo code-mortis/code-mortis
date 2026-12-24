@@ -17,7 +17,7 @@ def engine_stopped(stopped):
 
 
 def spaced(check, seconds=1.0):
-    """Repeat a passed stop check at most once in `seconds`.
+    """Run a stop check at most once in `seconds`. In between, the answer "not stopped" stands; a stop is never kept.
 
     Mortis Engine asks before each text that it redacts, thousands of times for one request, and the App answers
     from the database. Use it only for the Engine's own checks: a session keeps the direct check, which fences requests.

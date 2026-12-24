@@ -4050,6 +4050,10 @@ test("review run polls file progress without moving the stage layout", async ({ 
   const count = stage.getByLabel("Review progress count", { exact: true });
   await expect(count).toHaveText("0 / 8 files");
   const initial = await stage.boundingBox();
+  current.progress = { selected: 8, completed: 0, read_once: 5, reused: 0, failed: 0 };
+  await page.clock.fastForward(5000);
+  await expect(count).toHaveText("0 / 8 files · 5 read once");
+  expect((await stage.boundingBox())?.height).toBe(initial?.height);
   for (const completed of [1, 3]) {
     current.progress = { selected: 8, completed, reused: 0, failed: 1 };
     await page.clock.fastForward(5000);

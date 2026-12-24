@@ -106,7 +106,7 @@ def test_prompt_caching_option_reaches_the_engine_request(seed, client, monkeypa
         assert sent[-1]["system"] == system
 
 
-def test_a_passed_stop_check_is_reused_but_a_stop_is_not(monkeypatch):
+def test_a_stop_check_runs_once_per_interval_until_it_reports_a_stop(monkeypatch):
     clock, answers, calls = [0.0], [False], []
     monkeypatch.setattr(errors.time, "monotonic", lambda: clock[0])
     stopped = errors.spaced(lambda: (calls.append(clock[0]), answers[0])[1])

@@ -507,4 +507,3 @@ def test_prune_keeps_recent_active_workflow_and_referenced_jobs(seed):
     with transaction() as db:
         assert set(db.scalars(select(Job.id))) == {
             "analysis-job", "recent-done", "old-queued", "old-failed", "old-review"}
-

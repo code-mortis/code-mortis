@@ -159,6 +159,10 @@ def summary(db, run):
     return result
 
 
+ACCESS_CHANGED = "Access to the repository or AI connection changed while this finding was being checked. Restore access before starting another review."
+GITHUB_UNAVAILABLE = "GitHub was not available, so the App could not check access and did not save this result. Start another review when GitHub is available."
+
+
 def merge_warning(run):
     return ("Some duplicate findings could not be merged and can appear more than once."
             if run.progress.get("finding_merge", {}).get("errors") else None)
@@ -314,8 +318,9 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
         session_type = ScopedSession if "review_sensitivity" in options else AssessmentSession
         started_at = datetime.fromisoformat(retry["started_at"]) if retry else run.started_at
         deadline = started_at.timestamp() + options["timeout_seconds"] if options["timeout_seconds"] is not None else None
-    # One candidate at a time, with the history so far: a run without the marker, the retry of one candidate, and a
-    # finite budget without rolling reservations, which gives its whole remainder to each request.
+    # Assess all candidates at the same time. These go one at a time, with the history so far: a run without the marker,
+    # the retry of one candidate, and a finite budget without rolling reservations, which gives its whole remainder to
+    # each request.
     independent = (workflows.assessment_order_policy(options) and not retry
                    and (options["token_budget"] is None or finite_rolling))
     stop_workers = Event()
@@ -513,15 +518,15 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
     def save(outcomes, history_key, merged=None, *, final=True):
         """Accept the outcomes. False when another worker owns the run; None, without a change, when the history
         changed and this round is not the final one."""
-        denied = False
+        denied = None
         for delay in (5, 30, None) if any(result for _, result, *_ in outcomes) else ():
             try:
-                denied = access_denied()
+                denied = ACCESS_CHANGED if access_denied() else None
                 break
             except github.GitHubError as exc:
                 # An outage does not mean that access was revoked. Wait, then withhold the results.
                 if delay is None:
-                    denied = True
+                    denied = GITHUB_UNAVAILABLE
                 else:
                     logger.warning("GitHub returned %s while an assessment was saved; retrying", exc.status)
                     time.sleep(delay)
@@ -542,7 +547,7 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
                     github.authorize_repo(db, actor, repo.full_name, write=True)
                 authorize_connection(db, selected, repo, trigger, actor)
             except (ValueError, github.GitHubError) as exc:
-                if isinstance(exc, github.GitHubError) and exc.status in github.TRANSIENT_SERVER_ERRORS:
+                if isinstance(exc, github.GitHubError) and (exc.rate_limited or exc.status in github.TRANSIENT_SERVER_ERRORS):
                     raise
                 return True
             return False
@@ -558,7 +563,7 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
             try:
                 requester(db, run)  # The user can lose access while this save waits for its locks.
             except ValueError:
-                denied = True
+                denied = ACCESS_CHANGED
             pr = db.get(PullRequest, run.pr_id)
             repo = db.get(Repository, pr.repository_id)
             current_connection = db.get(Connection, run.connection_id)
@@ -583,7 +588,7 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
                 elif history_changed:
                     result, status, error, failure_reason = None, "skipped", str(HistoryChanged()), "history_changed"
                 elif result and denied:
-                    result, status, error = None, "skipped", "Access to the repository or AI connection changed while this finding was being checked. Restore access before starting another review."
+                    result, status, error = None, "skipped", denied
                 row.result = json.loads(clean_text(json.dumps(result), secrets)) if result else None
                 row.failure_reason = failure_reason
                 row.status, row.error, row.usage, row.finished_at = status, clean_text(error, secrets)[:10000] if error else None, usage, now()

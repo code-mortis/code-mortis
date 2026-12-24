@@ -197,7 +197,7 @@ def test_expiry_cannot_reclaim_a_potentially_live_request(seed):
     assert ticket("new", "new")
 
 
-@pytest.mark.parametrize("ended", ["done", "failed", "next_attempt", "job_lease"])
+@pytest.mark.parametrize("ended", ["done", "failed", "cancelled", "next_attempt", "job_lease"])
 def test_expired_request_of_an_ended_job_attempt_frees_its_capacity(seed, ended):
     plan, ids = planned(seed, concurrency=1)
     lease = claim(ids["a"])  # Its worker dies mid-request and never releases.
@@ -219,7 +219,8 @@ def test_expired_request_of_an_ended_job_attempt_frees_its_capacity(seed, ended)
     assert ticket("new", "new")
     with transaction() as db:
         assert db.get(InferenceAdmission, lease.admission_id).status == "released"
-        assert db.get(AnalysisAttempt, lease.attempt_id).reserved_tokens == 40
+        attempt = db.get(AnalysisAttempt, lease.attempt_id)
+        assert (attempt.status, attempt.reserved_tokens) == ("running", 40)  # Only the capacity is free.
         assert db.get(AnalysisBudget, (plan, "analysis")).charged_tokens == 40  # Its reservation stays charged.
 
 

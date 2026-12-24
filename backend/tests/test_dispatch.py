@@ -66,6 +66,7 @@ def test_a_connection_test_uses_one_chat_slot(seed, monkeypatch, running):
     with transaction() as db:
         test = reviews.enqueue(db, "test_connection", {"connection_id": "connection"})
         test.status, test.available_at = "running" if running else "queued", now() - timedelta(minutes=1)
+        identity = test.id
         for repository in range(jobs.settings().chat_concurrency):
             reviews.enqueue(db, "repository_chat", {"repository_id": repository})
     sent = []
@@ -73,6 +74,7 @@ def test_a_connection_test_uses_one_chat_slot(seed, monkeypatch, running):
     monkeypatch.setattr(jobs.Redis, "from_url", lambda *a, **k: nullcontext(SimpleNamespace(llen=lambda _: 0)))
     jobs.dispatch()
     assert len(sent) == jobs.settings().chat_concurrency - running
+    assert ([identity] in [call["args"] for call in sent]) is not running
 
 
 @pytest.mark.parametrize("error", [RedisConnectionError, RedisTimeoutError, ResponseError])
