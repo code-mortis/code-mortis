@@ -6110,7 +6110,9 @@ test(`${merged ? "merged PR " : ""}${failure} assessment retry preserves its pre
 
 test("a linked assessment shows that it is loading", async ({ page }) => {
   await mock(page, { candidates: [{ id: "linked", snapshot: { content: "Linked proposal." },
-    status: "queued", result: null, finding_id: null, is_new: false, error: null, assessment_only: false, retryable: false }] });
+    status: "queued", result: null, finding_id: null, is_new: false, error: null, assessment_only: false, retryable: false }],
+    assessment: { candidates: 1, new_findings: 0, merged_duplicates: 0, repeated_observations: 0, rejected_candidates: 0, withheld_candidates: 0,
+      pending: 1, incomplete: 0, failed: 0, skipped: 0, published_comments: 0 } });
   let release = () => {};
   const held = new Promise<void>((resolve) => { release = resolve; });
   await page.route("**/api/v1/runs/run/candidates/linked", async (route) => { await held; await route.fallback(); });
@@ -6118,6 +6120,13 @@ test("a linked assessment shows that it is loading", async ({ page }) => {
   const sheet = page.getByRole("dialog", { name: "Assessment details" });
   await expect(sheet.getByRole("status")).toHaveText("Loading assessment…");
   release();
+  await expect(sheet).toContainText("Linked proposal.");
+  await expect(sheet.getByText("Loading assessment…")).toHaveCount(0);
+  // The list already has the content, so opening it from there shows no loading message.
+  await page.route("**/api/v1/runs/run/candidates/linked", () => {});
+  await page.goto("/runs/run");
+  await page.getByRole("tab", { name: /Assessment/ }).click();
+  await page.getByRole("button", { name: /Linked proposal/ }).click();
   await expect(sheet).toContainText("Linked proposal.");
   await expect(sheet.getByText("Loading assessment…")).toHaveCount(0);
   // A link to both shows only the finding, so only the finding is loading.
