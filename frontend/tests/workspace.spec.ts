@@ -10232,6 +10232,31 @@ test("organization settings keep a draft on conflict and keep the form after sav
   await expect(form.getByRole("status")).toHaveText("");
 });
 
+test("organization settings offer the latest version only after it loads", async ({ page }) => {
+  await mock(page);
+  let failing = false;
+  let saved = organizationDefaults;
+  await page.route("**/api/v1/organizations/acme/settings", (route) => {
+    if (route.request().method() === "PUT") {
+      failing = true;
+      saved = { ...saved, review: { ...saved.review, language: "German" }, updated_at: "2026-10-05T14:00:00Z" };
+      return route.fulfill({ status: 409, json: { detail: "Organization settings changed while you were editing." } });
+    }
+    return failing ? route.fulfill({ status: 503, json: { detail: "Settings are unavailable" } }) : route.fulfill({ json: saved });
+  });
+  await page.goto("/organizations/acme/settings");
+  const form = page.getByRole("form", { name: "Organization settings" });
+  await form.getByLabel("Include bot pull requests", { exact: true }).click();
+  await form.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Settings are unavailable", { exact: true })).toBeVisible();
+  const discard = page.getByRole("button", { name: "Discard my changes and load the latest settings" });
+  await expect(discard).toHaveCount(0);
+  failing = false;
+  await page.getByRole("button", { name: "Retry organization settings", exact: true }).click();
+  await discard.click();
+  await expect(form.getByLabel("Review language", { exact: true })).toHaveValue("German");
+});
+
 test("organization settings keep edits made during an in-flight save", async ({ page }) => {
   await mock(page);
   let release!: () => void;

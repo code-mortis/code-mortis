@@ -365,7 +365,8 @@ function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved
             className="max-h-[25dvh] space-y-3 overflow-y-auto rounded-md">
             <ErrorNotice error={connections.error} />
             <ErrorNotice error={error} />
-            {conflict && <Button type="button" variant="outline" onClick={() => {
+            {/* Until the refresh succeeds, the loaded settings are still the version that conflicted. */}
+            {conflict && saved.updated_at !== baseline.updated_at && <Button type="button" variant="outline" onClick={() => {
               setError(undefined);
               adopt(saved);
               // Number fields keep typed text until they remount, so the discard starts them fresh.
