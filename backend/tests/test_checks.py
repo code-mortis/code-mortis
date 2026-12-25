@@ -149,6 +149,32 @@ def test_unknown_create_response_concurrent_recovery_and_latest_state(seed, chec
     assert len(writes) == 3 and len(stored) == 1
 
 
+@pytest.mark.parametrize("pending", [True, False])
+def test_check_waits_without_an_error_report_while_access_is_removed(seed, check_api, monkeypatch, pending):
+    reported = []
+    monkeypatch.setattr(jobs.sentry_sdk, "capture_exception", lambda error, **kwargs: reported.append(error))
+    run_id = new_run()
+    with transaction() as db:
+        db.get(Repository, 22).active = False
+        # An earlier job can finish the check while this one waits.
+        db.get(ReviewRun, run_id).check_pending = pending
+        job_id = db.scalar(select(Job.id).where(Job.kind == "sync_check", Job.status == "queued"))
+    jobs.execute_job(job_id)
+    assert reported == [] and check_api[1] == []
+    with transaction() as db:
+        run = db.get(ReviewRun, run_id)
+        assert run.check_pending and "access was removed" in run.check_error
+        db.get(Repository, 22).active = True
+    jobs.schedule_reconciliation()
+    with transaction() as db:
+        job_id = db.scalar(select(Job.id).where(Job.kind == "sync_check", Job.status == "queued"))
+    jobs.execute_job(job_id)
+    with transaction() as db:
+        run = db.get(ReviewRun, run_id)
+        assert not run.check_pending and run.check_error is None
+    assert [method for method, _ in check_api[1]] == ["POST"]
+
+
 def test_publication_gates_success_and_does_not_rerun_analysis(seed, check_api, monkeypatch):
     run_id = new_run()
     monkeypatch.setattr(mortis, "review", lambda *a, **k: ("completed", {}, [copy.deepcopy(COMMENT)]))

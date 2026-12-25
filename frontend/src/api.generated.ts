@@ -3188,6 +3188,11 @@ export interface components {
             pull_number?: number | null;
             /** Branch */
             branch?: string | null;
+            /**
+             * Locked
+             * @default false
+             */
+            locked: boolean;
             /** Turns */
             turns: components["schemas"]["ChatTurnOut"][];
         };
@@ -3408,6 +3413,11 @@ export interface components {
             pull_number?: number | null;
             /** Branch */
             branch?: string | null;
+            /**
+             * Locked
+             * @default false
+             */
+            locked: boolean;
         };
         /** ChatSummaryPage */
         ChatSummaryPage: {

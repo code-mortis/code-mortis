@@ -15,7 +15,8 @@ from code_mortis import jobs, main
 from code_mortis.core import telemetry
 from code_mortis.core.config import Settings, settings
 from code_mortis.core.db import now, transaction
-from code_mortis.integrations import github
+from code_mortis.core.errors import InferenceOutputError
+from code_mortis.integrations import github, llm
 from code_mortis.models import Job
 from code_mortis.reviews.service import enqueue
 
@@ -73,8 +74,10 @@ def test_captured_errors_keep_stacks_without_secrets(events):
     assert event["environment"] == "test" and event["tags"]["service"] == "api"
 
 
-@pytest.mark.parametrize("error,status", [(RuntimeError("private-provider-key"), 500), (github.GitHubError(503, "private-provider-key"), 502)])
-def test_api_failure_is_reported_once_with_request_reference(events, seed, client, monkeypatch, error, status):
+@pytest.mark.parametrize("error,status,reports", [
+    (RuntimeError("private-provider-key"), 500, 1), (github.GitHubError(503, "GitHub could not be reached."), 502, 0),
+])
+def test_api_reports_its_own_failures_but_not_github_outages(events, seed, client, monkeypatch, error, status, reports):
     def fail(*args):
         raise error
 
@@ -82,8 +85,8 @@ def test_api_failure_is_reported_once_with_request_reference(events, seed, clien
     with TestClient(main.app, raise_server_exceptions=False) as browser:
         browser.cookies.update(client.cookies)
         response = browser.get("/api/v1/repositories?token=private-provider-key")
-    assert response.status_code == status and len(events) == 1
-    assert events[0]["tags"]["request_id"] == response.headers["x-request-id"]
+    assert response.status_code == status and len(events) == reports
+    assert all(event["tags"]["request_id"] == response.headers["x-request-id"] for event in events)
     assert "private-provider-key" not in json.dumps(events)
 
 
@@ -121,6 +124,22 @@ def test_job_failure_is_persisted_and_reported_unless_it_retries(events, monkeyp
         job = db.get(Job, job_id)
         assert job.status == ("failed" if attempt == 3 else status) and job.attempts == attempt
         assert "private-provider-key" not in job.error
+
+
+def test_failed_provider_request_is_reported_with_its_code_and_status(events, monkeypatch):
+    def fail(*args):
+        try:
+            raise llm.InferenceError("rate_limit", "private-provider-key", status_code=429)
+        except llm.InferenceError as exc:
+            raise InferenceOutputError(str(exc), {"tokens": None}, code=exc.code) from exc
+
+    monkeypatch.setattr(jobs, "execute", fail)
+    with transaction() as db:
+        job_id = enqueue(db, "publish", {"run_id": "missing"}).id
+    jobs.execute_job(job_id)
+    event, = events
+    assert event["tags"]["inference_code"] == "rate_limit" and event["tags"]["provider_status"] == 429
+    assert "private-provider-key" not in json.dumps(event)
 
 
 def test_final_github_transport_failure_is_reported_with_its_cause(events, monkeypatch):

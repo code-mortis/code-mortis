@@ -46,10 +46,10 @@ def context(db, repository_id, user, response, *, fresh=False):
 @router.get("", response_model=list[ChatSummary])
 def chats(repository_id: int, db: DB, user: SESSION_USER, response: Response, offset: int = Query(0, ge=0)):
     repo, _ = context(db, repository_id, user, response)
-    rows = db.scalars(service.visible(db, repo, user).order_by(RepositoryChat.created_at.desc(), RepositoryChat.id)
+    rows = db.scalars(service.owned(db, repo, user).order_by(RepositoryChat.created_at.desc(), RepositoryChat.id)
                       .offset(offset).limit(25))
-    redact = source_redactor(db, user, repo)
-    return [service.summary(row, redact) for row in rows]
+    redact, digest = source_redactor(db, user, repo), service.policy(repo)
+    return [service.summary(row, redact, digest) for row in rows]
 
 
 @router.get("/{chat_id}", response_model=ChatDetail)
@@ -85,7 +85,7 @@ def delete(repository_id: int, chat_id: UUID, db: DB, user: SESSION_USER, respon
     repo, _ = context(db, repository_id, user, response, fresh=True)
     # Take the submission lock so a message sent at the same time is either cancelled here or refused.
     db.scalar(select(Repository).where(Repository.id == repo.id).with_for_update(key_share=True))
-    chat = service.chat_for(db, repo, user, str(chat_id))
+    chat = service.chat_for(db, repo, user, str(chat_id), locked=True)
     # Jobs, plans and usage stay for budget accounting; turns, answers and artifacts cascade with the chat.
     service.cancel_active_turns(db, repo.id, chat.id, "The chat was deleted.")
     db.delete(chat)
@@ -149,4 +149,5 @@ def search(repository_id: int, db: DB, user: SESSION_USER, response: Response,
     repo, _ = context(db, repository_id, user, response)
     redact = source_redactor(db, user, repo)
     rows, next_offset = service.search(db, repo, user, query.strip() or query, redact, offset)
-    return ChatSummaryPage(items=[service.summary(row, redact) for row in rows], next_offset=next_offset)
+    digest = service.policy(repo)
+    return ChatSummaryPage(items=[service.summary(row, redact, digest) for row in rows], next_offset=next_offset)

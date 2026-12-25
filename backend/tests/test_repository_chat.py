@@ -1061,6 +1061,44 @@ def test_chats_can_be_renamed_searched_and_deleted(chat_api, client, monkeypatch
     assert client.get(ROOT).json() == []
 
 
+def test_file_policy_change_locks_a_chat_until_the_policy_returns(chat_api, client):
+    path, body, _, _ = chat_api
+    chat_id = path.rsplit("/", 1)[-1]
+    turn = submit(client, path, {**body, "question": "Explain the retry flow"})
+    jobs.execute_job(turn)
+    assert client.patch(path, json={"title": "Release notes"}).status_code == 200
+
+    def found(query):
+        items = client.get("/api/v1/repositories/22/chat-search", params={"query": query}).json()["items"]
+        return [(row["id"], row["locked"]) for row in items]
+
+    def exclude(value):
+        with transaction() as db:
+            repo = db.get(Repository, 22)
+            repo.settings = {**repo.settings, "exclusions": value}
+
+    assert found("retry flow") == found("release") == [(chat_id, False)]
+    exclude("app.py")
+    listed = client.get(ROOT).json()
+    assert [(row["id"], row["title"], row["locked"]) for row in listed] == [(chat_id, "Release notes", True)]
+    # Only the title of a locked chat is available: its messages can quote files that are now excluded.
+    assert found("release") == [(chat_id, True)]
+    assert found("retry flow") == []
+    assert client.get(path).status_code == 404
+    assert client.get(path + "/revision").status_code == 404
+    assert client.get(f"{path}/turns/{turn}/events").status_code == 404
+    assert client.patch(path, json={"title": "Other"}).status_code == 404
+    assert client.post(path + "/turns", json={**body, "request_id": str(uuid4())}).status_code == 404
+    assert client.get("/api/v1/repositories/22/chat-artifacts").json()["items"] == []
+
+    exclude("")
+    assert client.get(ROOT).json()[0]["locked"] is False
+    assert client.get(path).json()["turns"][0]["status"] == "done"
+    exclude("app.py")
+    assert client.delete(path).status_code == 204
+    assert client.get(ROOT).json() == []
+
+
 def test_artifacts_page_lists_saved_artifacts_of_visible_chats(chat_api, client):
     path, body, _, _ = chat_api
     artifacts = "/api/v1/repositories/22/chat-artifacts"
@@ -1082,7 +1120,7 @@ def test_artifacts_page_lists_saved_artifacts_of_visible_chats(chat_api, client)
         saved.answer = {**saved.answer, "artifacts": [{"kind": "rules", "title": "Proposed rules", "rules": [RULE]}]}
     assert [(item["kind"], item["name"]) for item in client.get(artifacts, params={"kind": "rules"}).json()["items"]] == [
         ("rules", "Proposed rules")]
-    # A file policy change hides older chats and their artifacts.
+    # A file policy change locks older chats and hides their artifacts.
     with transaction() as db:
         db.get(RepositoryChat, chat_id).policy_digest = "0" * 64
     assert client.get(artifacts).json()["items"] == []

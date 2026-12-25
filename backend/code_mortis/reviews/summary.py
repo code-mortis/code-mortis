@@ -56,6 +56,7 @@ from code_mortis.reviews import planning, verification
 from code_mortis.reviews.assessment import merge_warning
 from code_mortis.schemas.common import RepoSettings, ReviewComment
 
+ACCESS_REMOVED = "The PR overview cannot be updated because GitHub installation access was removed."
 FOOTER = "<sub>Reviewed by [Code Mortis](https://codemortis.dev), a self-hosted pull request reviewer.</sub>"
 RUN_FIELDS = {"status", "publication", "summary"}
 FINDING_FIELDS = {"status", "desired_status", "last_seen_run_id", "github_url", "published_review_id", "sync_error"}
@@ -110,7 +111,7 @@ def enqueue_sync(db, pr):
     repo = db.get(Repository, pr.repository_id)
     if not repo.enabled or not repo.active or not db.get(Installation, repo.installation_id).active:
         # Retain recovery intent without recreating failed jobs on every reconciliation.
-        pr.summary_error = pr.summary_error or "The PR overview cannot be updated because GitHub installation access was removed."
+        pr.summary_error = pr.summary_error or ACCESS_REMOVED
         return
     run = latest_run(db, pr.id)
     attempt = completed_attempt(db, run) if run else None
@@ -608,13 +609,14 @@ def sync(pr_id):
         run = latest_run(db, pr.id)
         if not ready_to_sync(run):
             return
-        if sync_denied(db, pr, run):
-            return
         repo = db.get(Repository, pr.repository_id)
         if pr.ignored:
             return
         if not repo.enabled or not repo.active or not db.get(Installation, repo.installation_id).active:
-            raise ValueError("The PR overview cannot be updated because GitHub installation access was removed.")
+            pr.summary_error = ACCESS_REMOVED
+            return
+        if sync_denied(db, pr, run):
+            return
         app_token = github.app_token(db)
         expected = f"<!-- code-mortis:pr-summary:{pr.id} -->"
         bot = github.app_config(db).github_slug + "[bot]"
@@ -642,7 +644,8 @@ def sync(pr_id):
         if pr.ignored:
             return
         if not repo.enabled or not repo.active or not db.get(Installation, repo.installation_id).active:
-            raise ValueError("The PR overview cannot be updated because GitHub installation access was removed.")
+            pr.summary_error = ACCESS_REMOVED
+            return
         if (not ready_to_sync(current) or current.id != run.id or remote["state"] != "open" or pr.state != "open"
             or (current.head_sha, current.base_sha) != (remote["head"]["sha"], remote["base"]["sha"])
             or (current.head_sha, current.base_sha) != (pr.head_sha, pr.base_sha)):

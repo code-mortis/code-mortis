@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, ArrowUp, Braces, Check, ChevronDown, Copy, CopyPlus, Download, FileText, Files, Gauge, GitBranch, GitCommitHorizontal, GitPullRequest, Info, Link2, LoaderCircle, Maximize2, MessageSquareOff, MoreHorizontal, Network, PanelRightOpen, Pencil, RotateCcw, Search, Settings2, ShieldCheck, Square, SquarePen, Trash2, TriangleAlert, X } from "lucide-react";
+import { ArrowRight, ArrowUp, Braces, Check, ChevronDown, Copy, CopyPlus, Download, FileText, Files, Gauge, GitBranch, GitCommitHorizontal, GitPullRequest, Info, Link2, LoaderCircle, LockKeyhole, Maximize2, MessageSquareOff, MoreHorizontal, Network, PanelRightOpen, Pencil, RotateCcw, Search, Settings2, ShieldCheck, Square, SquarePen, Trash2, TriangleAlert, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
@@ -756,8 +756,9 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
   const scopeKind = chat ? (chat.pull_number != null ? "pr" : chat.branch ? "branch" : null)
     : requestedScope.pr ? "pr" : requestedScope.branch ? "branch" : null;
   const cannotEdit = Boolean(invalidChat || invalidFinding || selectedUnavailable || needsConnection || send.isPending);
-  const detailDenied = authError(detail.error) || live?.blocked;
-  const savedChats = history.error || detailDenied ? [] : history.data?.pages.flatMap((page) => page.items) ?? [];
+  // A 404 concerns only the selected chat, such as a locked one; the list has its own access check.
+  const listDenied = detail.error?.status !== 404 && (authError(detail.error) || live?.blocked);
+  const savedChats = history.error || listDenied ? [] : history.data?.pages.flatMap((page) => page.items) ?? [];
 
   // A copied message link opens at that message once; later answers scroll as usual.
   const linkedTurn = useRef(location.hash.startsWith("#chat-turn-") ? location.hash.slice(1) : "");
@@ -1075,12 +1076,12 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
             <ErrorNotice error={history.error} title="Could not load chats" />
             <Button type="button" size="sm" variant="outline" onClick={() => void history.refetch()}>Retry history</Button>
           </div>}
-          {!history.isPending && !history.error && savedChats.length === 0 && !detailDenied &&
+          {!history.isPending && !history.error && savedChats.length === 0 && !listDenied &&
             <p className="px-3 py-2 text-sm text-muted-foreground">{historyQuery ? "No chats match your search." : "Saved chats will appear here."}</p>}
           {savedChats.length > 0 && <ul className="min-h-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto">
             {savedChats.map((saved) => <li key={saved.id} className={"group/chat flex min-w-0 items-center gap-1 rounded-lg pr-1 transition-colors"
               // The row, not only the link, shows hover and selection, so the actions button sits inside the highlight.
-              + (renaming?.id === saved.id ? "" : " hover:bg-muted has-[a[aria-current=page]]:bg-accent has-[a[aria-current=page]]:text-accent-foreground")}>
+              + (renaming?.id === saved.id || saved.locked ? "" : " hover:bg-muted has-[a[aria-current=page]]:bg-accent has-[a[aria-current=page]]:text-accent-foreground")}>
               {renaming?.id === saved.id ? <form className="flex-1 px-1 py-1" onSubmit={(event) => {
                 event.preventDefault();
                 if (renaming.title.trim()) manage.mutate({ chatId: saved.id, title: renaming.title.trim() });
@@ -1089,7 +1090,16 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
                   onChange={(event) => setRenaming({ id: saved.id, title: event.target.value })}
                   onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setRenaming(null); manage.reset(); } }}
                   onBlur={() => { if (!manage.isPending) setRenaming(null); }} />
-              </form> : <Link to={{ pathname: location.pathname, search: "?" + new URLSearchParams({ chat: saved.id }) }}
+              </form> : saved.locked ? <div className="flex min-h-10 min-w-0 flex-1 items-center justify-between gap-3 px-3 py-2 text-sm text-muted-foreground">
+                <div className="min-w-0">
+                  <p className="flex min-w-0 items-center gap-1.5">
+                    <LockKeyhole aria-hidden="true" className="size-3.5 shrink-0" />
+                    <span className="min-w-0 truncate" title={saved.title}>{saved.title}</span>
+                  </p>
+                  <p className="text-xs">Locked because the file policy changed.</p>
+                </div>
+                <span className="shrink-0 whitespace-nowrap"><ListDate value={saved.created_at} /></span>
+              </div> : <Link to={{ pathname: location.pathname, search: "?" + new URLSearchParams({ chat: saved.id }) }}
                 state={location.state} aria-current={selected === saved.id ? "page" : undefined}
                 aria-disabled={send.isPending || undefined}
                 className="flex min-h-10 min-w-0 flex-1 items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:min-h-11"
@@ -1115,9 +1125,9 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem onSelect={() => { manage.reset(); setRenaming({ id: saved.id, title: saved.title }); }}>
+                  {!saved.locked && <DropdownMenuItem onSelect={() => { manage.reset(); setRenaming({ id: saved.id, title: saved.title }); }}>
                     <Pencil aria-hidden="true" />Rename
-                  </DropdownMenuItem>
+                  </DropdownMenuItem>}
                   <DropdownMenuItem variant="destructive" onSelect={() => { manage.reset(); setDeleting(saved); }}>
                     <Trash2 aria-hidden="true" />Delete
                   </DropdownMenuItem>
@@ -1125,7 +1135,7 @@ function ChatWorkspace({ repositoryId, admin }: { repositoryId: string; admin: b
               </DropdownMenu>}
             </li>)}
           </ul>}
-          {history.hasNextPage && !detailDenied && <Button type="button" size="sm" variant="ghost" className="justify-start"
+          {history.hasNextPage && !listDenied && <Button type="button" size="sm" variant="ghost" className="justify-start"
             disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>Load more chats</Button>}
         </nav>
       </SheetContent>

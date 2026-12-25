@@ -216,6 +216,8 @@ class ChatSummary(StrictModel):
     pr_id: str | None = None
     pull_number: int | None = None
     branch: str | None = None
+    # The file policy changed after this chat started, so only its title is shown and it can only be deleted.
+    locked: bool = False
 
 
 class ChatUsage(StrictModel):

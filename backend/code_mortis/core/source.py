@@ -2,6 +2,7 @@
 
 import base64
 import re
+import shutil
 import tempfile
 import time
 from contextlib import contextmanager
@@ -74,7 +75,6 @@ def review_snapshot(full_name, number, base_sha, head_sha, token, stopped, *, ti
     with tempfile.TemporaryDirectory(prefix="review-", dir=root) as temporary:
         directory = Path(temporary)
         repo = directory / "repo"
-        repo.mkdir()
         env = environment()
         # Fetch credentials stay in this process environment, scoped to GitHub.
         # Temporary workspaces are noexec; no credential helper is written there.
@@ -85,11 +85,20 @@ def review_snapshot(full_name, number, base_sha, head_sha, token, stopped, *, ti
             "GIT_CONFIG_KEY_0": "http.https://github.com/.extraHeader",
             "GIT_CONFIG_VALUE_0": f"Authorization: Basic {authorization}",
         }
-        git(repo, env, "init", "--quiet", stopped=stopped)
-        git(repo, env, "remote", "add", "origin", f"https://github.com/{full_name}.git", stopped=stopped)
         fetch_refs = [f"{base_sha}:refs/mortis/base", f"refs/pull/{number}/head:refs/mortis/head"]
-        git(repo, fetch_env, "fetch", "--no-tags", "--depth=500", "origin", *fetch_refs, stopped=stopped,
-            timeout=PR_FETCH_TIMEOUT_SECONDS)
+        for final in (False, True):
+            repo.mkdir()
+            git(repo, env, "init", "--quiet", stopped=stopped)
+            git(repo, env, "remote", "add", "origin", f"https://github.com/{full_name}.git", stopped=stopped)
+            try:
+                git(repo, fetch_env, "fetch", "--no-tags", "--depth=500", "origin", *fetch_refs, stopped=stopped,
+                    timeout=PR_FETCH_TIMEOUT_SECONDS)
+                break
+            except TimeoutError:
+                # The connection can stall. Try once more without the locks that the stopped fetch left behind.
+                if final:
+                    raise
+                shutil.rmtree(repo)
         fetched_head = git(repo, env, "rev-parse", "refs/mortis/head", stopped=stopped).strip()
         if fetched_head != head_sha:
             raise ReviewStopped("The pull request changed before its commits could be fetched.")

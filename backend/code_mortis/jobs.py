@@ -15,7 +15,7 @@ from code_mortis.core import organizations
 from code_mortis.core.analysis import cancel_tasks_in_transaction, fingerprint
 from code_mortis.core.config import settings
 from code_mortis.core.db import now, transaction
-from code_mortis.core.errors import ReviewStopped, RunnerBlocked
+from code_mortis.core.errors import InferenceOutputError, ReviewStopped, RunnerBlocked
 from code_mortis.core.security import unseal
 from code_mortis.core.telemetry import init_sentry
 from code_mortis.integrations import github, installations, llm
@@ -565,6 +565,11 @@ def execute_job(job_id: str):
             tags = {"job_id": job_id, "job_kind": kind, "job_attempt": attempt}
             if isinstance(exc, github.GitHubError):
                 tags["github_status"] = exc.status
+            # The message is redacted, so these are the only clues to a failed provider request.
+            if isinstance(exc, (InferenceOutputError, llm.InferenceError)):
+                tags["inference_code"] = exc.code
+                tags["provider_status"] = getattr(exc, "status_code", None) or getattr(exc.__cause__, "status_code", None)
+                tags = {key: value for key, value in tags.items() if value is not None}
             sentry_sdk.capture_exception(exc, tags=tags)
         # Provider exception bodies may contain credentials. Only explicitly safe messages are persisted.
         message = (

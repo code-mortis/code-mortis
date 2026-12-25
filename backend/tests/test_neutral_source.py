@@ -71,6 +71,31 @@ def test_review_snapshot_is_credential_scoped_checks_head_and_cleans_up(tmp_path
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("stalls", [1, 2])
+def test_review_snapshot_repeats_a_stalled_fetch_once_in_a_clean_repository(tmp_path, monkeypatch, stalls):
+    monkeypatch.setattr(settings(), "work_dir", tmp_path)
+    base, head = "a" * 40, "b" * 40
+    fetches = []
+
+    def git(repo, env, *args, **kwargs):
+        if args[0] == "fetch":
+            assert not (repo / "shallow.lock").exists()
+            fetches.append(args)
+            if len(fetches) <= stalls:
+                (repo / "shallow.lock").touch()
+                raise TimeoutError("stalled")
+        return head if args[0] == "rev-parse" else base
+
+    snapshot = source.review_snapshot("owner/repo", 7, base, head, "token", lambda: False, git=git)
+    if stalls == 1:
+        with snapshot as (repo, *_):
+            assert repo.is_dir()
+    else:
+        with pytest.raises(TimeoutError), snapshot:
+            pytest.fail("A second stall must end the review")
+    assert len(fetches) == 2 and not list(tmp_path.iterdir())
+
+
 def test_review_and_graph_exclusions_do_not_change_scanner_inventory(tmp_path, monkeypatch):
     root = tmp_path / "security"
     root.mkdir()

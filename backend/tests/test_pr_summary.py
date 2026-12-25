@@ -180,17 +180,21 @@ def test_summary_access_loss_stops_reconciliation_until_restored(seed, overview_
     reported = []
     monkeypatch.setattr(jobs.sentry_sdk, "capture_exception", lambda error, **kwargs: reported.append(error))
     target_id = 10 if model is Installation else 22
-    failed_job = None
+    queued_job = None
     identity = completed_run() if already_queued else ready_run()
     if already_queued:
         with transaction() as db:
-            failed_job = db.scalar(select(Job.id).where(Job.kind == "sync_summary"))
+            queued_job = db.scalar(select(Job.id).where(Job.kind == "sync_summary"))
     with transaction() as db:
         setattr(db.get(model, target_id), field, False)
     if already_queued:
-        jobs.execute_job(failed_job)
+        with monkeypatch.context() as patch:
+            # After access loss, GitHub can also refuse the permission check of the summary requester.
+            patch.setattr(pr_summary, "sync_denied", lambda *a: (_ for _ in ()).throw(github.GitHubError(404, "Not found")))
+            jobs.execute_job(queued_job)
         with transaction() as db:
-            assert db.get(Job, failed_job).status == "failed"
+            assert db.get(Job, queued_job).status == "done"
+            assert "access was removed" in db.get(PullRequest, "pr").summary_error
     else:
         with transaction() as db:
             run = db.get(ReviewRun, identity)
@@ -204,11 +208,11 @@ def test_summary_access_loss_stops_reconciliation_until_restored(seed, overview_
         db.get(ReviewRun, identity).publication = "published"
     with transaction() as db:
         overview_jobs = list(db.scalars(select(Job).where(Job.kind == "sync_summary")))
-        assert [job.id for job in overview_jobs] == ([failed_job] if already_queued else [])
+        assert [job.id for job in overview_jobs] == ([queued_job] if already_queued else [])
         assert "access was removed" in db.get(PullRequest, "pr").summary_error
         assert db.get(ReviewRun, identity).summary["result"] == RESULT
         setattr(db.get(model, target_id), field, True)
-    assert writes == [] and len(reported) == int(already_queued)
+    assert writes == [] and reported == []
 
     jobs.schedule_reconciliation()
     jobs.schedule_reconciliation()
@@ -221,10 +225,8 @@ def test_summary_access_loss_stops_reconciliation_until_restored(seed, overview_
         assert db.get(Job, recovered_job).status == "done"
         assert db.get(PullRequest, "pr").summary_error is None
         assert db.get(PullRequest, "pr").summary_comment_id is not None
-        if failed_job:
-            assert db.get(Job, failed_job).status == "failed"
     assert [method for method, _ in writes] == ["POST"]
-    assert len(reported) == int(already_queued)
+    assert reported == []
 
 
 @pytest.mark.parametrize("change", ["new_run", "revision", "disabled"])
@@ -247,12 +249,11 @@ def test_summary_rechecks_state_after_github_reads(seed, overview_api, monkeypat
         return result
 
     monkeypatch.setattr(github, "request", request)
-    if change == "disabled":
-        with pytest.raises(ValueError, match="access was removed"):
-            pr_summary.sync("pr")
-    else:
-        pr_summary.sync("pr")
+    pr_summary.sync("pr")
     assert writes == []
+    with transaction() as db:
+        error = db.get(PullRequest, "pr").summary_error
+        assert ("access was removed" in error) if change == "disabled" else error is None
 
 
 def test_overview_keeps_previous_summary_until_latest_revision_is_ready(seed, overview_api):
