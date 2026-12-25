@@ -446,3 +446,20 @@ def test_migration_preserves_history_and_enables_only_unfinished_work(seed):
         assert not historical.check_enabled and not historical.check_pending
         assert historical.report == {"message": "historical evidence"}
         assert active.check_enabled and active.check_pending
+
+
+def test_a_check_update_does_not_wait_for_a_lock_of_the_pull_request(seed, check_api):
+    """Cancel, publication and run creation lock the PR, then a run. A check that waited for the PR deadlocked them."""
+    identity = new_run()
+    with transaction() as db:
+        run = db.get(ReviewRun, identity)
+        # The check saves the verification totals, then its own result: the second update checks the PR key again.
+        run.status, run.progress = "completed", {"verification_prepared": True}
+    other = new_run()
+    with ThreadPoolExecutor(1) as pool:
+        with transaction() as db:
+            reviews.lock_run(db, other)
+            worker = pool.submit(checks.sync_check, identity)
+            worker.result(10)
+    with transaction() as db:
+        assert db.get(ReviewRun, identity).check_id

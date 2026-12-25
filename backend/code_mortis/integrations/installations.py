@@ -181,7 +181,7 @@ def deactivate_repositories(db, repositories, reason):
     # Share create_run's PR-before-run lock order so concurrent requests cannot escape cancellation.
     db.execute(select(PullRequest.id).where(PullRequest.repository_id.in_(ids)).order_by(
         PullRequest.id,
-    ).with_for_update()).all()
+    ).with_for_update(key_share=True)).all()
     for run in db.scalars(select(ReviewRun).join(PullRequest).where(
         PullRequest.repository_id.in_(ids),
         or_(ReviewRun.status.in_({"queued", "running", "blocked"}),

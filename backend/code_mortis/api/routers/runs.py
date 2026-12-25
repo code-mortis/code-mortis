@@ -223,7 +223,7 @@ def cancel_repository_run(db, run, repository_id):
     """Cancel a run after the caller has checked write access to its repository."""
     pr_id = db.scalar(select(PullRequest.id).where(
         PullRequest.id == run.pr_id, PullRequest.repository_id == repository_id,
-    ).with_for_update())
+    ).with_for_update(key_share=True))
     if pr_id is None:
         raise HTTPException(404, "Review run not found.")
     db.refresh(run, with_for_update=True)

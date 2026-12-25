@@ -115,7 +115,7 @@ def pull_detail(pr_id: str, db: DB, user: USER):
 @router.put("/pulls/{pr_id}/ignore", response_model=PullRequestOut)
 def ignore_pull(pr_id: str, body: IgnorePullInput, db: DB, user: USER):
     pr_access(db, user, pr_id, write=True)
-    pr = db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update()
+    pr = db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update(key_share=True)
                    .execution_options(populate_existing=True))
     pr.ignored = body.ignored
     if body.ignored:
@@ -149,7 +149,7 @@ def ignore_pull(pr_id: str, body: IgnorePullInput, db: DB, user: USER):
 @router.post("/pulls/{pr_id}/cancel", response_model=list[RunOut])
 def cancel_pull_reviews(pr_id: str, db: DB, user: USER):
     pr_access(db, user, pr_id, write=True)
-    pr = db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update())
+    pr = db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update(key_share=True))
     runs = cancel_pr_reviews(db, pr)
     if not runs:
         raise HTTPException(409, "This pull request has no reviews left to stop.")

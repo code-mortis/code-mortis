@@ -658,7 +658,7 @@ def sync(pr_id):
     elif existing.get("body") != body:
         github.request("PATCH", f"/repos/{repo.full_name}/issues/comments/{existing['id']}", token, json={"body": body})
     with transaction() as db:
-        pr = db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update())
+        pr = db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update(key_share=True))
         pr.summary_comment_id, pr.summary_url = existing["id"], existing["html_url"]
         pr.summary_hash, pr.summary_synced_at = digest(body), now()
         pr.summary_error = None

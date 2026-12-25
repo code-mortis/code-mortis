@@ -391,7 +391,7 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
     def prepare():
         with transaction() as db:
             run = db.get(ReviewRun, run_id)
-            db.scalar(select(PullRequest).where(PullRequest.id == run.pr_id).with_for_update())
+            db.scalar(select(PullRequest).where(PullRequest.id == run.pr_id).with_for_update(key_share=True))
             run = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update().execution_options(populate_existing=True))
             if not owns(run):
                 return None
@@ -556,7 +556,7 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim, *
         secrets = (credentials.get("api_key", ""), *credentials.get("extra_headers", {}).values())
         with transaction() as db:
             run = db.get(ReviewRun, run_id)
-            db.scalar(select(PullRequest).where(PullRequest.id == run.pr_id).with_for_update())
+            db.scalar(select(PullRequest).where(PullRequest.id == run.pr_id).with_for_update(key_share=True))
             run = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update().execution_options(populate_existing=True))
             if not owns(run):
                 return False

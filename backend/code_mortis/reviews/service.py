@@ -156,7 +156,7 @@ def create_run(
     original_rules_from: ReviewRun | None = None,
 ) -> ReviewRun:
     # Serialize run creation per PR; automatic delivery and button retries can race.
-    db.scalar(select(PullRequest).where(PullRequest.id == pr.id).with_for_update()
+    db.scalar(select(PullRequest).where(PullRequest.id == pr.id).with_for_update(key_share=True)
               .execution_options(populate_existing=True))
     db.refresh(repo)
     if pr.ignored:
@@ -324,7 +324,7 @@ def review_anyway(db: Session, body: dict, delivery_id: str):
     github.authorize_repo(db, actor, repo.full_name, write=True)
     pr = db.scalar(select(PullRequest).where(
         PullRequest.repository_id == repo.id, PullRequest.number == issue["number"],
-    ).with_for_update())
+    ).with_for_update(key_share=True))
     if not pr:
         raise ValueError("This revision has no review skipped because of the file limit.")
     token = github.installation_token(db, repo.installation_id)
@@ -371,8 +371,10 @@ def upsert_pr(db: Session, repo: Repository, data: dict) -> PullRequest:
         created_at = datetime.fromisoformat(created_at)
         if created_at.utcoffset() is None:
             raise ValueError("GitHub PR creation time must include a timezone.")
+    # The PR before its runs: create_run locks the PR later in the same transaction.
     pr = db.scalar(
         select(PullRequest).where(PullRequest.repository_id == repo.id, PullRequest.number == data["number"])
+        .with_for_update(key_share=True).execution_options(populate_existing=True)
     )
     if pr is None:
         pr = PullRequest(id=uid(), repository_id=repo.id, number=data["number"])
@@ -437,11 +439,17 @@ def review_stopped(run_id: str, claim: str | None = None, *, stage=None) -> bool
 
 
 def lock_run(db, run_id):
-    """Lock the run's PR, then the run, like run creation. The reverse order deadlocks with a new review."""
+    """Lock the run's PR, then the run, like run creation. The reverse order deadlocks with a new review.
+
+    Every lock of a PR is FOR NO KEY UPDATE (key_share=True). The second update of a run in one transaction checks its
+    foreign key again, which waits for a FOR UPDATE lock of the PR while the owner of that lock waits for the run."""
     pr_id = db.scalar(select(ReviewRun.pr_id).where(ReviewRun.id == run_id))
     if pr_id:
-        db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update())
-    return db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
+        db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update(key_share=True))
+    return db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update()
+                     .execution_options(populate_existing=True))
+
+
 
 
 def perform_review(run_id: str, claim: str):
@@ -814,9 +822,10 @@ def comment_body(finding_id: str, snapshot: dict, *, with_prompt=False, sanitize
     return body + section + suffix
 
 
-def reconcile_threads(db: Session, pr: PullRequest, repo: Repository, token: str):
+def reconcile_threads(db: Session, pr: PullRequest, repo: Repository, token: str, threads: list[dict] | None = None):
     bot = github.app_config(db).github_slug + "[bot]"
-    threads = github.threads(token, repo.full_name, pr.number)
+    if threads is None:
+        threads = github.threads(token, repo.full_name, pr.number)
     by_id = {finding.id: finding for finding in db.scalars(
         select(Finding).where(Finding.pr_id == pr.id).with_for_update().execution_options(populate_existing=True)
     )}
@@ -1021,7 +1030,7 @@ def publish_run(run_id: str):
         candidate = db.get(ReviewRun, run_id)
         if not candidate:
             return
-        db.scalar(select(PullRequest).where(PullRequest.id == candidate.pr_id).with_for_update())
+        db.scalar(select(PullRequest).where(PullRequest.id == candidate.pr_id).with_for_update(key_share=True))
         run = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update()
                         .execution_options(populate_existing=True))
         if (not run or run.cancel_requested or assessment.assessment_only(run) or run.progress.get("publication_stopped")
@@ -1058,7 +1067,7 @@ def publish_run(run_id: str):
         run.publication, run.publication_error = "publishing", None
     for index in range(len(run.publication_plan)):
         with transaction() as db:
-            db.scalar(select(PullRequest).where(PullRequest.id == run.pr_id).with_for_update())
+            db.scalar(select(PullRequest).where(PullRequest.id == run.pr_id).with_for_update(key_share=True))
             run = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
             pr = db.get(PullRequest, run.pr_id)
             repo = db.get(Repository, pr.repository_id)
@@ -1139,7 +1148,7 @@ def publish_run(run_id: str):
                 finding.published_review_id = existing["id"]
             assessment.record_summary(db, run)
     with transaction() as db:
-        db.scalar(select(PullRequest).where(PullRequest.id == run.pr_id).with_for_update())
+        db.scalar(select(PullRequest).where(PullRequest.id == run.pr_id).with_for_update(key_share=True))
         run = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
         pr = db.get(PullRequest, run.pr_id)
         repo = db.get(Repository, pr.repository_id)

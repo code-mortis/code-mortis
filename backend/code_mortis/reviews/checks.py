@@ -311,7 +311,7 @@ def rerequest(db: Session, body: dict, delivery_id: str):
     if not run or check.get("external_id") != run.id or check.get("head_sha") != run.head_sha:
         raise ValueError("GitHub Re-run does not match a recorded Code Mortis check.")
     # Match create_run's PR-before-run lock order when requests race with new commits.
-    pr = db.scalar(select(PullRequest).where(PullRequest.id == run.pr_id).with_for_update())
+    pr = db.scalar(select(PullRequest).where(PullRequest.id == run.pr_id).with_for_update(key_share=True))
     run = db.scalar(select(ReviewRun).where(ReviewRun.id == run.id).with_for_update().execution_options(populate_existing=True))
     repo = db.get(Repository, pr.repository_id)
     if repo.id != (body.get("repository") or {}).get("id") or repo.installation_id != (
