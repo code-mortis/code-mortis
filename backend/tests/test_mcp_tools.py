@@ -325,3 +325,14 @@ def test_a_connection_created_without_a_key_waits_for_the_administrator(seed, cl
     assert client.put(path, json=body).status_code == 422
     completed = client.put(path, json={**body, "api_key": "added-in-browser"})
     assert completed.status_code == 200 and completed.json()["has_key"] and completed.json()["last_test"] is None
+
+
+def test_security_findings_reject_an_ordering_of_the_other_list(seed):
+    scan_id = seed_security_finding(seed)["scan_id"]
+    listing = mcp_tools.SecurityFindingsInput
+    for params in ({"repository_id": 22, "ordering": "position"}, {"scan_id": scan_id, "ordering": "created_at"}):
+        with pytest.raises(HTTPException) as error:
+            mcp_tools.security_list_findings(listing(**params))
+        assert error.value.status_code == 422 and "-severity" in error.value.detail
+    assert mcp_tools.security_list_findings(listing(repository_id=22, ordering="created_at"))["total"] == 1
+    assert "items" in mcp_tools.security_list_findings(listing(scan_id=scan_id, ordering="position"))

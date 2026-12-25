@@ -703,7 +703,7 @@ def register_client(body: McpRegistrationInput, request: Request, db: DB):
     config = mcp_settings(db)
     if not enabled_groups(config):
         raise HTTPException(403, "MCP access is disabled.")
-    if db.scalar(select(func.count()).select_from(McpClient)) >= 1000:
+    if db.scalar(select(func.count()).select_from(McpClient).where(McpClient.revoked_at.is_(None))) >= 1000:
         raise HTTPException(429, "The instance has reached its OAuth client registration limit. Ask an administrator to register the client.")
     for uri in body.redirect_uris:
         if urlsplit(uri).hostname not in {"localhost", "127.0.0.1", "::1", *config["allowed_client_domains"]}:

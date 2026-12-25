@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import httpx2
 import pytest
 from fastapi import HTTPException, Request
-from sqlalchemy import event, select
+from sqlalchemy import event, select, update
 
 from code_mortis.core.access import effective_repository_ids
 from code_mortis.core.db import engine, get_db, mcp_engine, now, transaction
@@ -905,3 +905,14 @@ def test_scan_request_keys_are_isolated_between_mcp_grants(enabled, client, monk
         assert len({row.request_key for row in rows}) == 2
         assert all(row.config["limits"] == saved_limits for row in rows)
         assert len({row.progress["mcp"]["grant_id"] for row in rows}) == 2
+
+
+def test_removed_clients_do_not_count_toward_the_registration_limit(enabled, client):
+    body = {"client_name": "New client", "redirect_uris": [CALLBACK], "token_endpoint_auth_method": "none"}
+    with transaction() as db:
+        db.add_all(McpClient(client_id=f"removed-{i}", client_name="Removed", redirect_uris=[CALLBACK], revoked_at=now())
+                   for i in range(1000))
+    assert client.post("/oauth/register", json=body).status_code == 201
+    with transaction() as db:
+        db.execute(update(McpClient).values(revoked_at=None))
+    assert client.post("/oauth/register", json=body).status_code == 429
