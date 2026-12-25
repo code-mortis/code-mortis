@@ -454,14 +454,19 @@ def lock_run(db, run_id):
                      .execution_options(populate_existing=True))
 
 
+def stop_publication(run, message, *, resumed):
+    """End a publication. A resumed one has a saved plan, so an earlier attempt can have sent an unsaved comment."""
+    ambiguous = resumed and not run.review_ids
+    run.publication = "partially_published" if run.review_ids or ambiguous else "not_applicable"
+    run.publication_error = f"{message} {AMBIGUOUS_PUBLICATION}" if ambiguous else message
+
+
 def stop_publications(db, run_ids, message):
     """Settle reviews whose publish job ended because its access was revoked. No other job would settle them."""
     for run_id in list(db.scalars(select(ReviewRun.id).where(ReviewRun.id.in_(run_ids)).order_by(ReviewRun.pr_id, ReviewRun.id))):
         run = lock_run(db, run_id)
         if can_publish(run) and run.publication in {"pending", "publishing"}:
-            ambiguous = run.publication == "publishing" and not run.review_ids
-            run.publication = "partially_published" if run.review_ids or ambiguous else "not_applicable"
-            run.publication_error = f"{message} {AMBIGUOUS_PUBLICATION}" if ambiguous else message
+            stop_publication(run, message, resumed=bool(run.publication_plan))
 
 
 def github_denial(run_id, actor_id):
@@ -1086,16 +1091,15 @@ def publish_run(run_id: str):
         if (not run or run.cancel_requested or assessment.assessment_only(run) or run.progress.get("publication_stopped")
             or not can_publish(run) or run.publication in {"published", "no_new_comments"}):
             return
+        resumed = bool(run.publication_plan)
         from code_mortis.api_tokens import provenance as _pat
         from code_mortis.mcp import provenance as _mcp
 
         if _mcp.run_revoked(db, run, repository_id=db.get(PullRequest, run.pr_id).repository_id):
-            run.publication = "partially_published" if run.review_ids else "not_applicable"
-            run.publication_error = _mcp.REVOKED_MESSAGE
+            stop_publication(run, _mcp.REVOKED_MESSAGE, resumed=resumed)
             return
         if _pat.run_revoked(db, run, repository_id=db.get(PullRequest, run.pr_id).repository_id):
-            run.publication = "partially_published" if run.review_ids else "not_applicable"
-            run.publication_error = _pat.REVOKED_MESSAGE
+            stop_publication(run, _pat.REVOKED_MESSAGE, resumed=resumed)
             return
         pr = db.get(PullRequest, run.pr_id)
         repo = db.get(Repository, pr.repository_id)
@@ -1107,7 +1111,13 @@ def publish_run(run_id: str):
         reconcile_threads(db, pr, repo, token)
         if assessment.enabled(run):
             bot = github.app_config(db).github_slug + "[bot]"
-            reconcile_publications(db, run, list(github.pages(f"/repos/{repo.full_name}/pulls/{pr.number}/reviews", token)), bot)
+            remote_reviews = list(github.pages(f"/repos/{repo.full_name}/pulls/{pr.number}/reviews", token))
+            reconcile_publications(db, run, remote_reviews, bot)
+            # GitHub lists what an interrupted attempt sent.
+            run.review_ids = list(dict.fromkeys([*run.review_ids, *(
+                item["id"] for item in remote_reviews if item.get("user", {}).get("login") == bot
+                and f"<!-- code-mortis:run:{run.id}:" in (item.get("body") or ""))]))
+            resumed = False
         if run.publication_plan is None:
             run.publication_plan = publication_plan(db, run)
         if not run.publication_plan:
@@ -1124,19 +1134,16 @@ def publish_run(run_id: str):
             if run.progress.get("publication_stopped"):
                 return
             if pr.ignored or run.cancel_requested or not repo.active or not repo.enabled or not db.get(Installation, repo.installation_id).active:
-                run.publication = "partially_published" if run.review_ids else "not_applicable"
-                run.publication_error = "GitHub access was removed or publication was cancelled."
+                stop_publication(run, "GitHub access was removed or publication was cancelled.", resumed=resumed)
                 return
             from code_mortis.api_tokens import provenance as _pat
             from code_mortis.mcp import provenance as _mcp
 
             if _mcp.run_revoked(db, run, repository_id=repo.id):
-                run.publication = "partially_published" if run.review_ids else "not_applicable"
-                run.publication_error = _mcp.REVOKED_MESSAGE
+                stop_publication(run, _mcp.REVOKED_MESSAGE, resumed=resumed)
                 return
             if _pat.run_revoked(db, run, repository_id=repo.id):
-                run.publication = "partially_published" if run.review_ids else "not_applicable"
-                run.publication_error = _pat.REVOKED_MESSAGE
+                stop_publication(run, _pat.REVOKED_MESSAGE, resumed=resumed)
                 return
             token = github.installation_token(db, repo.installation_id)
             current = github.request("GET", f"/repos/{repo.full_name}/pulls/{pr.number}", token)
@@ -1146,8 +1153,7 @@ def publish_run(run_id: str):
                 or current["base"]["sha"] != run.base_sha
                 or current["state"] != "open"
             ):
-                run.publication = "partially_published" if run.review_ids else "not_applicable"
-                run.publication_error = "The PR changed or closed; remaining comments were not published."
+                stop_publication(run, "The PR changed or closed; remaining comments were not published.", resumed=resumed)
                 run.failure_reason = "superseded"
                 return
             expected = marker("run", f"{run.id}:{index}")

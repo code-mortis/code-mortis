@@ -262,12 +262,16 @@ def test_job_context_setup_failure_cleans_context_and_claim(seed, mcp_setup, git
         assert db.get(Job, plain_id).status == "done"
 
 
-def test_publish_blocked_after_revocation_without_github(seed, mcp_setup, monkeypatch):
+@pytest.mark.parametrize("publication", ["new", "publishing", "failed", "pending"])
+def test_publish_blocked_after_revocation_without_github(seed, mcp_setup, monkeypatch, publication):
     monkeypatch.setattr(github, "request", lambda *a, **k: pytest.fail("no GitHub after revocation"))
     monkeypatch.setattr(github, "pages", lambda *a, **k: pytest.fail("no GitHub after revocation"))
     with transaction() as db:
         run = saved_run(db, seed, status="completed", provenance=mcp_setup["reviews"])
-        run.publication_plan = [{"commit_id": "a" * 40, "event": "COMMENT", "comments": [], "body": "saved"}]
+        # An earlier attempt saves the plan before it sends the first comment.
+        interrupted = publication != "new"
+        run.publication_plan = [{"commit_id": "a" * 40, "event": "COMMENT", "comments": [], "body": "saved"}] if interrupted else None
+        run.publication = publication if interrupted else "pending"
         run_id = run.id
         grant = db.scalar(select(McpGrant).where(McpGrant.id == mcp_setup["reviews"]["grant_id"]))
         grant.revoked_at = now()
@@ -275,7 +279,8 @@ def test_publish_blocked_after_revocation_without_github(seed, mcp_setup, monkey
     with transaction() as db:
         run = db.get(ReviewRun, run_id)
         assert run.review_ids == []
-        assert run.publication in {"partially_published", "not_applicable"}
+        assert run.publication == ("partially_published" if interrupted else "not_applicable")
+        assert (reviews.AMBIGUOUS_PUBLICATION in run.publication_error) == interrupted
 
 
 def test_security_revoke_cancels_scan_and_intents_preserves_unrelated(seed, mcp_setup, monkeypatch):
@@ -404,6 +409,8 @@ def test_a_revoked_publication_does_not_stay_pending(seed, mcp_setup, monkeypatc
     with transaction() as db:
         run = saved_run(db, seed, status="completed", provenance=mcp_setup["reviews"])
         run.review_ids, run.publication = [5] if posted else [], publication
+        if publication == "publishing":
+            run.publication_plan = [{"comments": [], "body": "saved"}]
         job = reviews.enqueue(db, "publish", {"run_id": run.id})
         job.status = job_status
         run_id, job_id = run.id, job.id

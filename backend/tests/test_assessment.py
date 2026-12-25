@@ -996,6 +996,29 @@ def test_unacknowledged_owner_keeps_frozen_plan_until_retry(pipeline, publicatio
     assert len(pipeline["reviews"]) == 1
 
 
+@pytest.mark.parametrize("sent", [False, True])
+def test_github_decides_what_an_interrupted_publication_sent(pipeline, sent):
+    first = new_run(assessed=True)
+    perform_review(first)
+    if sent:
+        pipeline["lost_response"] = True
+        with pytest.raises(github.GitHubError):
+            reviews.publish_run(first)
+    else:
+        with transaction() as db:
+            run = db.get(ReviewRun, first)
+            run.publication_plan, run.publication = reviews.publication_plan(db, run), "publishing"
+    pipeline["head"] = "c" * 40
+    reviews.publish_run(first)
+    with transaction() as db:
+        run = db.get(ReviewRun, first)
+        assert (run.publication, run.review_ids) == (("partially_published", [1]) if sent else ("not_applicable", []))
+        assert run.publication_error == "The PR changed or closed; remaining comments were not published."
+    pipeline["head"] = "a" * 40
+    run_and_publish()  # A later review sends the finding only if GitHub does not have it.
+    assert len(pipeline["reviews"]) == 1
+
+
 def test_concurrent_history_change_invalidates_new_identity(pipeline):
     def change():
         with transaction() as db:
