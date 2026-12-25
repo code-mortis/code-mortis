@@ -260,8 +260,9 @@ def test_new_manual_run_retries_unsuccessful_verification_with_current_settings(
         run = reviews.create_run(db, db.get(PullRequest, "pr"), repo, "manual", db.get(User, 7))
         db.flush()
         identity = run.id
-        verification.prepare(db, run, repo, verification.read_threads(db, run.id, "token"))
-        verification.prepare(db, run, repo, verification.read_threads(db, run.id, "token"))
+        answers = verification.read_threads(db, run.id, "token")
+        verification.prepare(db, run, repo, answers)
+        verification.prepare(db, run, repo, answers)
         db.flush()
         attempts = list(db.scalars(select(FindingVerification).where(FindingVerification.run_id == identity)))
         assert len(attempts) == (1 if previous_status in {"failed", "skipped"} else 0)
