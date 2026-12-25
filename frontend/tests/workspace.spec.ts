@@ -4543,7 +4543,8 @@ for (const editing of [false, true]) {
       await page.getByRole("button", { name: "Add connection", exact: true }).click();
     }
     await page.getByLabel("Connection name").fill("Custom reviews");
-    const key = page.getByLabel(editing ? "Replace API key (optional)" : "API key", { exact: true });
+    // The replacement stops being optional when the connection moves to another endpoint.
+    const key = page.getByLabel(/^(Replace API key \(optional\)|API key)$/);
     if (editing) await page.getByRole("tab", { name: "Connection", exact: true }).click();
     await key.fill("draft-key");
     if (editing) await page.getByRole("tab", { name: "Advanced", exact: true }).click();

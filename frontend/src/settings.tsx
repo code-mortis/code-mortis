@@ -903,6 +903,8 @@ function ConnectionForm({
   const context = JSON.stringify([kind, provider, protocol, url, key, headers, options]);
   const initialContext = useRef(context);
   const customEndpoint = provider === "custom";
+  // The server never sends a stored key or header to a different endpoint.
+  const moved = !!connection && protocol !== "anthropic-bedrock" && url.replace(/\/+$/, "") !== connection.base_url.replace(/\/+$/, "");
   function promptTokenCeiling() {
     const ceiling = Number(promptCeiling);
     if (!Number.isInteger(ceiling) || ceiling < 4096 || ceiling > 2000000) {
@@ -962,17 +964,19 @@ function ConnectionForm({
         })} />}
     </Field>
     {(customEndpoint || tabbed) && endpointFields}
-    <Field label={connection?.has_key ? "Replace API key (optional)" : "API key"}
+    <Field label={connection?.has_key && !moved ? "Replace API key (optional)" : "API key"}
       hint={protocol === "anthropic-bedrock"
         ? "Bedrock can use the worker’s AWS credentials. If you enter a key, it needs at least 8 characters."
-        : connection?.has_key
+        : connection?.has_key && moved
+          ? "Enter the key again. The stored key belongs to the previous endpoint and is not sent to a different one."
+          : connection?.has_key
           ? "Leave blank to keep the stored key. A new key needs at least 8 characters. Keys are encrypted and never returned to the browser."
           : customEndpoint
             ? "For a trusted local endpoint without authentication, enter a placeholder of at least 8 characters."
             : "Enter at least 8 characters. Keys are encrypted and never returned to the browser."}
     >
       {(id) => <Input id={id} type="password" autoComplete="new-password" minLength={8}
-        required={!connection?.has_key && protocol !== "anthropic-bedrock"}
+        required={(!connection?.has_key || moved) && protocol !== "anthropic-bedrock"}
         value={key} onChange={(event) => setKey(event.target.value)} />}
     </Field>
   </section>;
@@ -989,7 +993,7 @@ function ConnectionForm({
     {!tabbed && ceilingField}
     <Field label="Extra headers JSON"
       hint={connection?.header_names?.length
-        ? `Stored headers: ${connection.header_names!.join(", ")}. Leave blank to keep them; use {} to clear. Each new value needs at least 8 characters.`
+        ? `Stored headers: ${connection.header_names!.join(", ")}. ${moved ? "Enter them again for the new endpoint, or use {} to clear." : "Leave blank to keep them; use {} to clear."} Each new value needs at least 8 characters.`
         : "Values are encrypted alongside the API key. Each value needs at least 8 characters."}
     >
       {(id) => <Textarea id={id} rows={3} className="font-mono text-xs" value={headers}

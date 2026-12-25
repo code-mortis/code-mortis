@@ -7,9 +7,10 @@ import pytest
 from mortis_engine import discovery
 from sqlalchemy import select
 
+from code_mortis.api.routers import connections
 from code_mortis.core.config import settings
 from code_mortis.core.db import transaction
-from code_mortis.core.security import seal
+from code_mortis.core.security import seal, unseal
 from code_mortis.integrations import model_discovery
 from code_mortis.models import (
     Connection,
@@ -275,3 +276,27 @@ def test_discovery_shares_the_dotenv_endpoint_policy_with_the_engine_transport(m
 def test_extra_header_names_cannot_be_empty_or_repeated_after_trimming(headers):
     with pytest.raises(ValueError, match="must not be empty or repeat"):
         ModelDiscoveryInput(**draft(extra_headers=headers))
+
+
+def test_saved_key_does_not_follow_a_connection_to_another_endpoint(seed, client, monkeypatch):
+    monkeypatch.setattr(connections, "safe_endpoint", lambda url: url)
+    with transaction() as db:
+        db.get(Connection, "connection").secret = seal(
+            json.dumps({"api_key": "saved-key", "extra_headers": {"X-Private": "saved-header"}}))
+    path = "/api/v1/connections/connection"
+
+    def saved():
+        with transaction() as db:
+            row = db.get(Connection, "connection")
+            return row.base_url, json.loads(unseal(row.secret))
+
+    before = saved()
+    body = {**draft(), "name": "Shared", "model": "test-model", "base_url": before[0]}
+    assert client.put(path, json={**body, "name": "Renamed"}).status_code == 200
+    assert saved() == before
+    moved = {**body, "base_url": "https://different.example/v1"}
+    for change in ({}, {"api_key": "replacement"}, {"extra_headers": {}}):
+        assert client.put(path, json={**moved, **change}).status_code == 422
+    assert saved() == before
+    assert client.put(path, json={**moved, "api_key": "replacement", "extra_headers": {}}).status_code == 200
+    assert saved() == ("https://different.example/v1", {"api_key": "replacement", "extra_headers": {}})
