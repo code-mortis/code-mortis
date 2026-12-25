@@ -225,7 +225,10 @@ def sync_check(run_id: str):
         pr = db.get(PullRequest, run.pr_id)
         repo = db.get(Repository, pr.repository_id)
         if not repo.active or not db.get(Installation, repo.installation_id).active:
-            raise ValueError("GitHub check cannot be updated because installation access was removed.")
+            # Expected after access loss. Keep the check pending, so reconciliation tries again later.
+            run.check_pending = True
+            run.check_error = "GitHub check cannot be updated because installation access was removed."
+            return
         from code_mortis.api_tokens import provenance as _pat
 
         pat_closeout = False
