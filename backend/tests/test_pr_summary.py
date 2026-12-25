@@ -188,9 +188,13 @@ def test_summary_access_loss_stops_reconciliation_until_restored(seed, overview_
     with transaction() as db:
         setattr(db.get(model, target_id), field, False)
     if already_queued:
-        jobs.execute_job(queued_job)
+        with monkeypatch.context() as patch:
+            # After access loss, GitHub can also refuse the permission check of the summary requester.
+            patch.setattr(pr_summary, "sync_denied", lambda *a: (_ for _ in ()).throw(github.GitHubError(404, "Not found")))
+            jobs.execute_job(queued_job)
         with transaction() as db:
             assert db.get(Job, queued_job).status == "done"
+            assert "access was removed" in db.get(PullRequest, "pr").summary_error
     else:
         with transaction() as db:
             run = db.get(ReviewRun, identity)

@@ -609,13 +609,13 @@ def sync(pr_id):
         run = latest_run(db, pr.id)
         if not ready_to_sync(run):
             return
-        if sync_denied(db, pr, run):
-            return
         repo = db.get(Repository, pr.repository_id)
         if pr.ignored:
             return
         if not repo.enabled or not repo.active or not db.get(Installation, repo.installation_id).active:
             pr.summary_error = ACCESS_REMOVED
+            return
+        if sync_denied(db, pr, run):
             return
         app_token = github.app_token(db)
         expected = f"<!-- code-mortis:pr-summary:{pr.id} -->"
