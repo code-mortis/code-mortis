@@ -394,7 +394,15 @@ def save_tokens(user: User, tokens: dict):
     user.token_expires = now() + timedelta(seconds=tokens["expires_in"]) if tokens.get("expires_in") else None
 
 
-def user_token(db: Session, user: User) -> str:
+def user_token(db: Session | None, user: User) -> str:
+    # Every request needs this token. A second pooled connection for each one exhausts the pool: with as many
+    # simultaneous requests as connections, all of them wait for each other. Only a refresh needs its own transaction.
+    # shortcut: a refresh still uses a second connection, give it a separate pool if many requests meet an expired token.
+    if db is not None:  # A caller without an open transaction holds no connection.
+        with db.no_autoflush:
+            saved = db.execute(select(User.enabled, User.access_token, User.token_expires).where(User.id == user.id)).first()
+        if saved and saved.enabled and not (saved.token_expires and saved.token_expires.timestamp() < time.time() + 90):
+            return unseal(saved.access_token)
     # GitHub rotates refresh tokens immediately. Persist them even if the caller's
     # later GitHub request fails and its application transaction rolls back.
     with transaction() as token_db:

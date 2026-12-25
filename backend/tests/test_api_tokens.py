@@ -428,7 +428,8 @@ def test_a_saved_row_of_the_user_does_not_block_the_github_token(fresh_session, 
     user_id = fresh_session["user"].id
     with transaction() as db:
         user = db.get(User, user_id)
-        user.access_token, user.token_expires = seal("github-token"), None
+        user.access_token, user.refresh_token, user.token_expires = seal("old-token"), seal("refresh"), now()
+    monkeypatch.setattr(github, "oauth_request", lambda *a: {"access_token": "github-token", "expires_in": 3600})
     monkeypatch.setattr(github, "transaction", bounded)
     with transaction() as db:
         # The foreign key check of this row, or of a run that is updated twice, holds a key share lock on the user.
@@ -801,3 +802,23 @@ def test_last_use_commits_before_handler_network_work(pat_client, monkeypatch):
     headers = {"Authorization": f"Bearer {raw}"}
     assert client.get("/api/v1/repositories", headers=headers).status_code == 200
     assert client.get("/api/v1/auth/token", headers=headers).status_code == 401
+
+
+def test_a_valid_github_token_needs_no_second_database_connection(fresh_session, monkeypatch):
+    from code_mortis.integrations import github
+
+    user_id = fresh_session["user"].id
+    with transaction() as db:
+        user = db.get(User, user_id)
+        user.access_token, user.token_expires = seal("github-token"), now() + timedelta(hours=1)
+    # A second connection per request leaves every request waiting when all pooled connections are in use.
+    monkeypatch.setattr(github, "transaction", lambda: pytest.fail("The token must be read with the caller's connection"))
+    with transaction() as db:
+        user = db.get(User, user_id)
+        assert github.user_token(db, user) == "github-token"
+    monkeypatch.undo()
+    with transaction() as db:
+        db.get(User, user_id).enabled = False
+        db.flush()
+    with transaction() as db, pytest.raises(github.GitHubError, match="no longer allowed"):
+        github.user_token(db, db.get(User, user_id))
