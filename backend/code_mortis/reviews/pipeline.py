@@ -157,6 +157,7 @@ def perform(payload):
     from code_mortis.reviews.service import (
         authorize_connection,
         execution_identity,
+        lock_run,
         review_stopped,
     )
 
@@ -166,11 +167,23 @@ def perform(payload):
         if not job or job.status != "running" or claim != f"{job.id}:{job.attempts}" or job.lease_until <= now():
             return
         stage = KINDS[job.kind]
-        run = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
-        if not run or run.cancel_requested or run.status in {"cancelled", "superseded", "completed", "partial", "failed", "skipped"} or run.stages.get(stage, {}).get("status") in TERMINAL:
+
+        def startable(run):
+            return bool(run and not run.cancel_requested
+                        and run.status not in {"cancelled", "superseded", "completed", "partial", "failed", "skipped"}
+                        and run.stages.get(stage, {}).get("status") not in TERMINAL)
+
+        def fail(message):
+            if startable(locked := lock_run(db, run_id)):
+                fail_stage(db, locked, stage, message)
+
+        # GitHub answers before the locks below: a slow answer must not block Cancel or the other stages.
+        run = db.get(ReviewRun, run_id)
+        if not startable(run):
             return
         if not is_shared(run.config.get("connection", {})):
-            cancel_retired_review(db, run)
+            if startable(run := lock_run(db, run_id)):
+                cancel_retired_review(db, run)
             return
         require_execution_engine(run.config)
         from code_mortis.api_tokens import provenance as _pat
@@ -178,11 +191,11 @@ def perform(payload):
 
         if _mcp.revoked(db, _mcp.provenance_from_payload(payload) or _mcp.provenance_from_run(run),
                         repository_id=db.get(PullRequest, run.pr_id).repository_id):
-            fail_stage(db, run, stage, _mcp.REVOKED_MESSAGE)
+            fail(_mcp.REVOKED_MESSAGE)
             return
         if _pat.revoked(db, _pat.origin_for(payload, run),
                         repository_id=db.get(PullRequest, run.pr_id).repository_id):
-            fail_stage(db, run, stage, _pat.REVOKED_MESSAGE)
+            fail(_pat.REVOKED_MESSAGE)
             return
         if run.status != "running":
             raise RunnerBlocked("busy")
@@ -193,7 +206,7 @@ def perform(payload):
             if previous_job and previous_job.status == "running" and str(previous_job.attempts) == previous_attempt and previous_job.lease_until > now():
                 return
             if stage == "summary":
-                fail_stage(db, run, stage, "The worker stopped during this stage. Unknown usage will not be spent again automatically.")
+                fail("The worker stopped during this stage. Unknown usage will not be spent again automatically.")
                 return
         connection = db.get(Connection, run.connection_id)
         snapshot = run.config["connection"]
@@ -217,6 +230,14 @@ def perform(payload):
         from code_mortis.reviews.context import execution_credentials
 
         credentials = execution_credentials(db, repo.id, json.loads(unseal(connection.secret)), token)
+        run = lock_run(db, run_id)
+        if not startable(run):
+            return
+        if run.status != "running":
+            raise RunnerBlocked("busy")
+        current = run.stages.get(stage, {})
+        if current.get("status") == "running" and current.get("execution") != previous.get("execution"):
+            return  # Another worker claimed the stage while GitHub answered.
         update(run, stage, "running", execution=claim, started_at=now().isoformat(), error=None, waiting_for=None)
         options = dict(run.config["settings"])
         if stage == "summary":

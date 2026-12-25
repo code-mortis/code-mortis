@@ -464,6 +464,18 @@ def stop_publications(db, run_ids, message):
             run.publication_error = f"{message} {AMBIGUOUS_PUBLICATION}" if ambiguous else message
 
 
+def github_denial(run_id, actor_id):
+    """The error that denies the requester, or None. Ask before the locks: a slow GitHub answer must not block Cancel or
+    the other workers. The caller raises it where it checks the member again under its locks."""
+    with transaction() as db:
+        actor = db.get(User, actor_id) if actor_id else None
+        if not actor or not actor.enabled or not db.get(Membership, actor.id):
+            return ValueError("The requesting user no longer has access.")
+        repo = db.get(Repository, db.get(PullRequest, db.get(ReviewRun, run_id).pr_id).repository_id)
+        try:
+            github.authorize_repo(db, actor, repo.full_name, write=True)
+        except Exception as exc:
+            return exc
 
 
 def perform_review(run_id: str, claim: str):

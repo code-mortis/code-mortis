@@ -345,7 +345,12 @@ def generate(run_id, repo_path, env, connection, credentials, claim, *, retry_jo
     if config is not None:
         require_execution_engine(config)
     from code_mortis.reviews import pipeline
-    from code_mortis.reviews.service import authorize_connection, execution_identity, review_stopped
+    from code_mortis.reviews.service import (
+        authorize_connection,
+        execution_identity,
+        github_denial,
+        review_stopped,
+    )
 
     with transaction() as db:
         if retry_job_id:
@@ -412,6 +417,8 @@ def generate(run_id, repo_path, env, connection, credentials, claim, *, retry_jo
                 base_sha=run.base_sha, head_sha=run.head_sha)
             report = {"manifest": {"coverage": {"selected": [{"path": path} for path in sorted(paths)]}}}
         def authorize():
+            requester_id = actor_id if retry_job_id else execution_identity(run)[0]
+            denial = github_denial(run_id, requester_id) if requester_id else None
             with transaction() as db:
                 if retry_job_id:
                     db.scalar(select(Job).where(Job.id == retry_job_id).with_for_update()
@@ -433,7 +440,8 @@ def generate(run_id, repo_path, env, connection, credentials, claim, *, retry_jo
                 if request_actor_id:
                     if not actor or not actor.enabled or not db.get(Membership, actor.id):
                         raise SummaryUnavailable("The requesting user no longer has access.")
-                    github.authorize_repo(db, actor, repo.full_name, write=True)
+                    if denial:
+                        raise denial
                 authorize_connection(db, selected, repo, trigger, actor)
                 if selected.kind != "api" and selected.auth_status != "connected":
                     raise RunnerBlocked("authentication")

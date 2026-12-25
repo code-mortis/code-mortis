@@ -253,7 +253,7 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim):
     require_shared(connection)
     from code_mortis.core.engine_session import DurableSession
     from code_mortis.reviews import graph_context, pipeline, planning
-    from code_mortis.reviews.service import authorize_connection, review_stopped
+    from code_mortis.reviews.service import authorize_connection, github_denial, review_stopped
 
     with transaction() as db:
         run = db.get(ReviewRun, run_id)
@@ -262,6 +262,7 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim):
             FindingVerification.run_id == run_id,
         ).order_by(FindingVerification.created_at, FindingVerification.id)))
         separate = pipeline.enabled(run)
+        manual, requester_id = run.trigger == "manual", run.actor_id
         options = dict(run.config["settings"])
         if separate:
             options["token_budget"] = options["verification_token_budget"]
@@ -295,6 +296,7 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim):
             return not enabled(current, current_repo)
 
     def verify_one(identity, budget_demand=None):
+        denial = github_denial(run_id, requester_id) if manual and not stop_workers.is_set() else None
         with transaction() as db:
             run = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
             if not owns(run):
@@ -351,7 +353,8 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim):
                 if run.trigger == "manual":
                     if not actor or not actor.enabled or not db.get(Membership, actor.id):
                         raise ValueError("The requesting user no longer has access.")
-                    github.authorize_repo(db, actor, repo.full_name, write=True)
+                    if denial:
+                        raise denial
                 authorize_connection(db, current_connection, repo, run.trigger, actor)
                 if current_connection.kind != "api" and current_connection.auth_status != "connected":
                     raise RunnerBlocked("authentication")
@@ -388,6 +391,7 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim):
             check()
             if reason := limit_error(options, None if budget is None else budget - session.tokens, remaining, True):
                 raise ReviewStopped(reason + " Fix verification stopped.")
+            denial = github_denial(run_id, requester_id) if requests and manual else None
             with transaction() as db:
                 current = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
                 saved = db.scalar(select(FindingVerification).where(FindingVerification.id == identity).with_for_update())
@@ -407,7 +411,8 @@ def perform(run_id, repo_path, env, fetch_env, connection, credentials, claim):
                     if current.trigger == "manual":
                         if not actor or not actor.enabled or not db.get(Membership, actor.id):
                             raise ValueError("The requesting user no longer has access.")
-                        github.authorize_repo(db, actor, repo.full_name, write=True)
+                        if denial:
+                            raise denial
                     authorize_connection(db, selected, repo, current.trigger, actor)
                     if selected.kind != "api" and selected.auth_status != "connected":
                         raise ValueError("The selected personal connection is no longer authenticated.")
