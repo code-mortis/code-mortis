@@ -647,7 +647,7 @@ def test_summary_publishes_before_finalization_and_refreshes_coverage(seed, over
         assert db.scalar(select(Job.id).where(Job.kind == "publish", Job.payload["run_id"].as_string() == identity))
 
 
-@pytest.mark.parametrize("reason", ["cancel", "revision", "disabled"])
+@pytest.mark.parametrize("reason", ["cancel", "cancel_requested", "revision", "disabled"])
 def test_finalizer_does_not_publish_cancelled_or_stale_work(seed, reason):
     identity = new_run(assessed=True, overview=True, parallel=True)
     with transaction() as db:
@@ -658,6 +658,8 @@ def test_finalizer_does_not_publish_cancelled_or_stale_work(seed, reason):
             pipeline.update(run, stage, "completed", tokens=10)
         if reason == "cancel":
             run.status, run.cancel_requested = "cancelled", True
+        elif reason == "cancel_requested":
+            run.cancel_requested = True
         elif reason == "revision":
             db.get(PullRequest, "pr").head_sha = "e" * 40
         else:
@@ -666,6 +668,7 @@ def test_finalizer_does_not_publish_cancelled_or_stale_work(seed, reason):
     with transaction() as db:
         run = db.get(ReviewRun, identity)
         assert run.status in {"cancelled", "superseded"}
+        assert reason == "cancel" or run.publication == "not_applicable" and run.finished_at
         assert not db.scalar(select(Job.id).where(Job.kind == "publish"))
 
 

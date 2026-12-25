@@ -47,6 +47,7 @@ from code_mortis.reviews.service import (
     publish_run,
     reconcile_threads,
     review_anyway,
+    stop_publications,
     synchronize_finding,
     upsert_pr,
 )
@@ -471,6 +472,10 @@ def execute_job(job_id: str):
                     _pat.cancel_origin(db, job)
                     if job.kind == "generate_summary":
                         pr_summary.fail_retry(db, job, job.error)
+                    elif job.kind == "publish":
+                        stop_publications(db, [job.payload["run_id"]], job.error)
+                    elif job.kind == "resolve":
+                        verification.sync_failed(db, job.payload, job.error)
                 return
         if job.kind in {"security_issue_publish", "security_issue_sync"}:
             db.scalar(select(SecurityFinding).where(SecurityFinding.id == job.payload["finding_id"]).with_for_update())

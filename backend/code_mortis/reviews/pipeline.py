@@ -258,17 +258,18 @@ def perform(payload):
 
 
 def finalize(run_id):
-    from code_mortis.reviews.service import complete_saved_review, enqueue
+    from code_mortis.reviews.service import ACTIVE, complete_saved_review, enqueue, lock_run
 
     with transaction() as db:
-        run = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
+        run = lock_run(db, run_id)
         if not run or not enabled(run) or run.progress.get("pipeline_finalized") or run.progress.get("assessment_retry"):
             return
         pr = db.get(PullRequest, run.pr_id)
         repo = db.get(Repository, pr.repository_id)
         if (pr.head_sha, pr.base_sha) != (run.head_sha, run.base_sha) or pr.state != "open":
             run.status, run.cancel_requested, run.publication, run.finished_at = "superseded", True, "not_applicable", now()
-        elif pr.ignored or not repo.active or not repo.enabled or not db.get(Installation, repo.installation_id).active:
+        elif (pr.ignored or not repo.active or not repo.enabled or not db.get(Installation, repo.installation_id).active
+              or (run.cancel_requested and run.status in ACTIVE)):
             run.status, run.cancel_requested, run.publication, run.finished_at = "cancelled", True, "not_applicable", now()
         if run.cancel_requested or run.status in {"cancelled", "superseded"}:
             assessment.withhold_pending(db, run, "Assessment stopped because the review was cancelled or replaced by a newer run. Check the latest review.")

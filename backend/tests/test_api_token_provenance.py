@@ -426,16 +426,14 @@ def test_explicit_adoption_replaces_and_session_clears(seed, pat_setup):
     live = {"token_id": pat_setup["token"].id, "user_id": seed["user"].id, "scope": "reviews:write"}
     with pat_provenance.scoped(live):
         assert pat_provenance.adopt_intent({"pat": dead, "version": 1}) == {"version": 1, "pat": live}
-        assert pat_provenance.adopt_progress({"pat": dead}) == {"pat": live}
     with pat_provenance.scoped(None):
         assert pat_provenance.adopt_intent({"pat": dead, "version": 1}) == {"version": 1}
-        assert pat_provenance.adopt_progress({"pat": dead}) == {}
     # An explicit session retry of dead PAT work clears the origin so gates pass as system work.
     with transaction() as db:
         run = saved_run(db, seed, status="blocked", provenance=dead)
         assert pat_provenance.run_revoked(db, run) is True
         with pat_provenance.scoped(None):
-            run.progress = pat_provenance.adopt_progress(run.progress)
+            run.progress = pat_provenance.adopt_intent(run.progress)
         assert "pat" not in run.progress
         assert pat_provenance.run_revoked(db, run) is False
 

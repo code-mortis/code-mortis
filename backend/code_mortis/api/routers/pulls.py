@@ -5,9 +5,9 @@ from sqlalchemy import func, select
 
 from code_mortis.api.dependencies import DB, SESSION_ADMIN, SESSION_USER, USER, pr_access, review_pr_access
 from code_mortis.api.presenters import pr_out, repo_out
-from code_mortis.api_tokens import provenance as pat_provenance
 from code_mortis.code_graph import explorer
 from code_mortis.integrations import github
+from code_mortis.mcp import provenance as mcp_provenance
 from code_mortis.models import Finding, FindingVerification, PullRequest, ReviewRun
 from code_mortis.reviews import code as pr_code
 from code_mortis.reviews import findings as finding_list
@@ -203,6 +203,8 @@ def retry_summary_sync(pr_id: str, db: DB, user: USER) -> dict:
     # Explicit retry adopts the initiating session (or its PAT) for the stored origin.
     run = db.scalar(select(ReviewRun).where(ReviewRun.id == run.id).with_for_update()
                     .execution_options(populate_existing=True))
-    run.progress = pat_provenance.adopt_progress(run.progress)
+    # A review that still runs keeps its own origin: the end of this access must not cancel it.
+    if run.status not in ACTIVE:
+        run.progress = mcp_provenance.adopt(run.progress)
     pr_summary.enqueue_sync(db, pr)
     return {"status": "pending"}

@@ -18,8 +18,8 @@ Differences from MCP provenance (all deliberate):
   revocation, membership, scopes, repository selection and current GitHub
   permission are all rechecked at every gate, with run/write scopes implying
   push revalidation and job families restricted to initiating scopes;
-- explicit user retries adopt the initiating session via ``adopt_intent`` /
-  ``adopt_progress``; background retries preserve the stored origin;
+- explicit user retries adopt the initiating session via ``adopt_intent``;
+  background retries preserve the stored origin;
 - ``bind_intent`` only replaces from ambient PAT context and is kept for
   background-compatible paths.
 """
@@ -182,17 +182,6 @@ def adopt_intent(intent: dict) -> dict:
         return intent
     intent[PROVENANCE_KEY] = current
     return intent
-
-
-def adopt_progress(progress: Any) -> dict:
-    """Explicit user retry adopts the stored run/scan origin like adopt_intent."""
-    progress = dict(progress or {})
-    current = current_provenance()
-    if current is None:
-        progress.pop(PROVENANCE_KEY, None)
-        return progress
-    progress[PROVENANCE_KEY] = current
-    return progress
 
 
 def provenance_from_payload(payload: Any) -> dict | None:
@@ -508,6 +497,7 @@ def revoke_work(db, token_id: str) -> dict:
     from code_mortis.models import Finding, Job, ReviewRun, SecurityFinding, SecurityScan
 
     counts = {"runs": 0, "scans": 0, "jobs": 0, "findings": 0, "issues": 0}
+    publications, summaries = [], []
     if not isinstance(token_id, str) or not token_id:
         return counts
     # sync_check jobs are never failed here: a cancelled run's closeout may
@@ -524,10 +514,18 @@ def revoke_work(db, token_id: str) -> dict:
         job.status, job.error, job.lease_until, job.dispatched_at = "failed", REVOKED_MESSAGE, None, None
         job.available_at = now()
         if job.kind == "generate_summary":
-            from code_mortis.reviews.summary import fail_retry
-
-            fail_retry(db, job, REVOKED_MESSAGE)
+            summaries.append(job)
+        elif job.kind == "publish":
+            publications.append(job.payload["run_id"])
         counts["jobs"] += 1
+    if publications:
+        from code_mortis.reviews.service import stop_publications
+
+        stop_publications(db, publications, REVOKED_MESSAGE)
+    for job in summaries:  # Each locks its run, so only after the PR locks above.
+        from code_mortis.reviews.summary import fail_retry
+
+        fail_retry(db, job, REVOKED_MESSAGE)
     for run in db.scalars(
         select(ReviewRun)
         .where(ReviewRun.status.in_(["queued", "running", "blocked"]),

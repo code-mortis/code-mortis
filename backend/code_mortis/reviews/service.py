@@ -57,6 +57,7 @@ from code_mortis.reviews import summary as pr_summary
 from code_mortis.schemas.common import RepoSettings
 
 ACTIVE = {"queued", "running", "blocked"}
+AMBIGUOUS_PUBLICATION = "GitHub may have accepted a comment before cancellation. Reconcile the saved publication before sending any comments again."
 CODE_LANGUAGES = {
     ".py": "python", ".pyi": "python",
     ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "jsx",
@@ -94,7 +95,7 @@ def cancel_review(db: Session, run: ReviewRun):
     ambiguous = run.publication in {"publishing", "uncertain"} and not run.review_ids
     publication = "partially_published" if run.review_ids or run.publication in {"partially_published", "publishing", "uncertain"} else "not_applicable"
     if ambiguous:
-        run.publication_error = "GitHub may have accepted a comment before cancellation. Reconcile the saved publication before sending any comments again."
+        run.publication_error = AMBIGUOUS_PUBLICATION
     stop_review(db, run, "cancelled", "The run was cancelled.",
                 publication=publication)
 
@@ -411,7 +412,10 @@ def review_stopped(run_id: str, claim: str | None = None, *, stage=None) -> bool
         from code_mortis.mcp import provenance as mcp_provenance
 
         if mcp_provenance.run_revoked(db, run) or pat_provenance.run_revoked(db, run, network=False):
-            run.cancel_requested = True
+            # An expired grant starts no cleanup, so end the run here; the finalizer has the same expired origin.
+            run = lock_run(db, run_id)
+            if run.status in ACTIVE and not run.cancel_requested:
+                cancel_review(db, run)
             return True
         if claim and (not pipeline.owns(run, stage, claim) if stage else run.progress.get("execution") != claim):
             return True
@@ -448,6 +452,16 @@ def lock_run(db, run_id):
         db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update(key_share=True))
     return db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update()
                      .execution_options(populate_existing=True))
+
+
+def stop_publications(db, run_ids, message):
+    """Settle reviews whose publish job ended because its access was revoked. No other job would settle them."""
+    for run_id in list(db.scalars(select(ReviewRun.id).where(ReviewRun.id.in_(run_ids)).order_by(ReviewRun.pr_id, ReviewRun.id))):
+        run = lock_run(db, run_id)
+        if can_publish(run) and run.publication in {"pending", "publishing"}:
+            ambiguous = run.publication == "publishing" and not run.review_ids
+            run.publication = "partially_published" if run.review_ids or ambiguous else "not_applicable"
+            run.publication_error = f"{message} {AMBIGUOUS_PUBLICATION}" if ambiguous else message
 
 
 

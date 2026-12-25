@@ -5,11 +5,11 @@ from sqlalchemy import func, select
 
 from code_mortis.api.dependencies import DB, USER, pr_access, review_pr_access
 from code_mortis.api.presenters import pr_out, repo_out
-from code_mortis.api_tokens import provenance as pat_provenance
 from code_mortis.core.analysis import require_execution_engine
 from code_mortis.core.ordering import RunFindingOrdering, list_order
 from code_mortis.core.shared_execution import RETIRED_MESSAGE
 from code_mortis.integrations import github
+from code_mortis.mcp import provenance as mcp_provenance
 from code_mortis.models import (
     Connection,
     Finding,
@@ -196,7 +196,7 @@ def retry_assessment(run_id: str, candidate_id: str, db: DB, user: USER):
     candidate.failure_reason = None
     candidate.context, candidate.usage = ({"assessment_only": True} if assessment_only else {}), {}
     # Explicit retry adopts the initiating session (or its PAT) for the stored origin.
-    run.progress = pat_provenance.adopt_progress({**run.progress, "assessment_retry": {
+    run.progress = mcp_provenance.adopt({**run.progress, "assessment_retry": {
         "candidate_id": candidate.id, "actor_id": user.id, "assessment_only": assessment_only,
     }})
     if assessment_only:
@@ -258,7 +258,7 @@ def retry_review(run_id: str, db: DB, user: USER):
     run.status, run.error, run.blocked_reason = "queued", None, None
     run.failure_reason = None
     # Explicit resume adopts the initiating session (or its PAT) for the stored origin.
-    run.progress = pat_provenance.adopt_progress(run.progress)
+    run.progress = mcp_provenance.adopt(run.progress)
     enqueue(db, "review", {"run_id": run.id})
     return RunOut.model_validate(run)
 
@@ -276,7 +276,7 @@ def retry_publication(run_id: str, db: DB, user: USER) -> dict:
     run.publication, run.publication_error = "pending", None
     run.progress = {key: value for key, value in run.progress.items() if key != "publication_stopped"}
     # Explicit retry adopts the initiating session (or its PAT) for the stored origin.
-    run.progress = pat_provenance.adopt_progress(run.progress)
+    run.progress = mcp_provenance.adopt(run.progress)
     job = enqueue(db, "publish", {"run_id": run.id})
     return {"job_id": job.id}
 

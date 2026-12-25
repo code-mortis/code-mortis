@@ -226,10 +226,10 @@ def retry_generation(db, run, repo, actor):
     require_available_engine(config)
     config["connection"]["model"] = config["settings"]["model"] or connection.model
     # Explicit retry adopts the initiating session (or its PAT) for the stored origin.
-    from code_mortis.api_tokens import provenance as _pat
+    from code_mortis.mcp import provenance as _mcp
 
     if is_shared(run.config.get("connection", {})):
-        run.progress = _pat.adopt_progress(run.progress)
+        run.progress = _mcp.adopt(run.progress)
     job = enqueue(db, "generate_summary", {"run_id": run.id, "actor_id": actor.id,
                   "connection_id": connection.id, "config": config, "previous_summary": run.summary,
                   "summary_attempt_version": 1})
