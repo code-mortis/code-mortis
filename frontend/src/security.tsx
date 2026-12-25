@@ -246,7 +246,7 @@ export function ScanDialog({ repositoryId, onClose, retry, returnTo }: { reposit
         ? "This saved scan used a retired engine. Start a new Mortis scan with Rescan repository."
         : "Retry with the original scan limits. Completed work is reused when its inputs match."
       : "Scan the full default branch with Mortis and Trivy. This uses the repository’s scan limits and the selected AI connection."}</DialogDescription></DialogHeader>
-    <ErrorNotice error={repo.error || connections.error} />
+    <ErrorNotice error={[repo.error, connections.error].find(accessLost) || repo.error || connections.error} />
     {repo.isPending || connections.isPending ? <Loading /> : repo.data && connections.data && !accessLost(repo.error) && !accessLost(connections.error) &&
       <ScanForm repository={repo.data} connections={connections.data.filter((connection) => connection.kind === "api")} onClose={onClose} retry={retry} />}
   </DialogContent></Dialog>;

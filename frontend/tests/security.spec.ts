@@ -1620,6 +1620,13 @@ test("a failed refresh keeps the choices in the scan dialog", async ({ page }) =
   await page.clock.fastForward(5000);
   await expect(dialog.getByText("GitHub is unavailable", { exact: true })).toBeVisible();
   await expect(submit).toBeVisible();
+  // The error that hides the form is the one to show.
+  await page.route("**/api/v1/connections?repository_id=22", (route) =>
+    route.fulfill({ status: 403, json: { detail: "Repository access revoked" } }));
+  await page.clock.fastForward(16000);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
+  await expect(dialog.getByText("Repository access revoked", { exact: true })).toBeVisible();
+  await expect(submit).toHaveCount(0);
 });
 
 test("a failed scan refresh keeps the loaded scan", async ({ page }) => {
