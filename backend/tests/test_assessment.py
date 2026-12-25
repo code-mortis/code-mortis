@@ -351,6 +351,32 @@ def test_completed_withheld_assessment_cannot_be_retried(pipeline, client, decis
         assert candidate.attempts == [] and candidate.result["verdict"] == decision
 
 
+@pytest.mark.parametrize("changed", [False, True])
+def test_assessment_retry_asks_github_without_a_lock_and_checks_the_review_again(pipeline, client, monkeypatch, changed):
+    pipeline["decision"] = {"evidence": [{"revision": "current", "path": COMMENT["path"],
+        "start_line": 7, "end_line": 7, "quote": "invented"}]}
+    identity = run_and_publish()
+    with transaction() as db:
+        candidate_id = db.scalar(select(ReviewCandidate.id))
+    answer, asked = github.request, []
+
+    def slow_answer(method, path, *args, **kwargs):
+        if "/pulls/" in path:
+            asked.append(path)
+            with transaction() as db:
+                run = db.scalar(select(ReviewRun).where(ReviewRun.id == identity).with_for_update(nowait=True))
+                db.scalar(select(PullRequest).where(PullRequest.id == run.pr_id).with_for_update(nowait=True))
+                if changed:
+                    db.get(ReviewCandidate, candidate_id).status = "queued"
+        return answer(method, path, *args, **kwargs)
+
+    monkeypatch.setattr(github, "request", slow_answer)
+    response = client.post(f"/api/v1/runs/{identity}/candidates/{candidate_id}/retry")
+    assert asked and response.status_code == (409 if changed else 202), response.text
+    with transaction() as db:
+        assert db.get(ReviewRun, identity).status == ("completed" if changed else "queued")
+
+
 @pytest.mark.parametrize("merged", [False, True])
 def test_assessment_retry_waits_for_previous_worker_to_release_its_claim(pipeline, client, merged):
     pipeline["decision"] = {"evidence": [{"revision": "current", "path": COMMENT["path"],

@@ -84,12 +84,27 @@ def owned_thread(db, finding, threads):
     return None
 
 
-def prepare(db, run, repo, token):
+def read_threads(db, run_id, token):
+    """The GitHub answers that prepare needs, read without a lock: the threads and why they cannot be resolved."""
+    run = db.get(ReviewRun, run_id)
+    pr = db.get(PullRequest, run.pr_id)
+    repo = db.get(Repository, pr.repository_id)
+    if run.progress.get("assessment_retry") or not enabled(run, repo) or run.progress.get("verification_prepared"):
+        return None
+    threads = github.threads(token, repo.full_name, pr.number)
+    try:
+        github.installation_token(db, repo.installation_id, resolve=True)
+    except github.GitHubError as exc:
+        return threads, str(exc)
+    return threads, None
+
+
+def prepare(db, run, repo, answers):
     """Freeze candidates before this run changes last_seen or creates new findings."""
-    if not enabled(run, repo) or run.progress.get("verification_prepared"):
+    if answers is None or not enabled(run, repo) or run.progress.get("verification_prepared"):
         return
     pr = db.get(PullRequest, run.pr_id)
-    threads = github.threads(token, repo.full_name, pr.number)
+    threads, denial = answers
     for finding in db.scalars(select(Finding).where(
         Finding.pr_id == pr.id, Finding.status == "open", Finding.desired_status.is_(None)
     ).order_by(Finding.id).with_for_update()):
@@ -117,12 +132,10 @@ def prepare(db, run, repo, token):
             head_sha=run.head_sha, finding_version=finding.sync_version, thread_snapshot=snapshot,
         ))
     run.progress = {**run.progress, "verification_prepared": True}
-    try:
-        github.installation_token(db, repo.installation_id, resolve=True)
-    except github.GitHubError as exc:
+    if denial:
         # Missing synchronization access must not spend the remaining AI allowance.
         db.flush()
-        skip_pending(db, run, str(exc))
+        skip_pending(db, run, denial)
 
 
 def read_source(repo, env, sha, path, stopped):

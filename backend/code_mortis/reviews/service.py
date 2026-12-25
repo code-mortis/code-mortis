@@ -478,56 +478,82 @@ def github_denial(run_id, actor_id):
             return exc
 
 
+def lock_startable(db, run_id, claim, *, revoked=False):
+    """Lock a run that this job may start and return it with its PR, repository, trigger and requester, or None.
+
+    It asks GitHub nothing. The caller checks the API token there and passes the result in `revoked`."""
+    run = lock_run(db, run_id)
+    if not run or run.status not in ACTIVE or run.cancel_requested:
+        return None
+    from code_mortis.api_tokens import provenance as pat_provenance
+    from code_mortis.mcp import provenance as mcp_provenance
+
+    repository_id = db.get(PullRequest, run.pr_id).repository_id
+    if (revoked or mcp_provenance.run_revoked(db, run, repository_id=repository_id)
+            or pat_provenance.run_revoked(db, run, repository_id=repository_id, network=False)):
+        cancel_review(db, run)
+        return None
+    if not is_shared(run.config.get("connection", {})):
+        cancel_retired_review(db, run)
+        return None
+    require_execution_engine(run.config)
+    if run.config.get("planner_version") != planning.VERSION and not run.progress.get("analysis_saved"):
+        # The analysis of an earlier review workflow has other task keys and requests; it cannot continue.
+        cancel_retired_review(db, run, planning.EARLIER_FLOW_MESSAGE)
+        return None
+    prior_claim = run.progress.get("execution", "")
+    if prior_claim and prior_claim != claim and ":" in prior_claim:
+        job_id, attempt = prior_claim.rsplit(":", 1)
+        prior_job = db.get(Job, job_id)
+        if prior_job and prior_job.status == "running" and str(prior_job.attempts) == attempt and prior_job.lease_until > now():
+            if run.progress.get("assessment_retry"):
+                raise RunnerBlocked("busy")
+            return None
+    if not pipeline.enabled(run) and run.summary.get("status") == "running":
+        pr_summary.interrupt(run)
+    pr = db.get(PullRequest, run.pr_id)
+    repo = db.get(Repository, pr.repository_id)
+    installation = db.get(Installation, repo.installation_id)
+    if pr.ignored or not repo.active or not repo.enabled or not installation.active:
+        raise ValueError("The repository or GitHub installation has been disabled.")
+    actor_id, trigger = execution_identity(run)
+    actor = db.get(User, actor_id) if actor_id else None
+    if actor_id and (not actor or not actor.enabled or not db.get(Membership, actor.id)):
+        raise ValueError("The user who requested this run no longer has access.")
+    return run, pr, repo, trigger, actor
+
+
 def perform_review(run_id: str, claim: str):
     if not isinstance(claim, str) or not re.fullmatch(r"[^:]+:[1-9][0-9]*", claim):
         raise ValueError("Mortis analysis requires a durable job attempt")
     with transaction() as db:
-        run = lock_run(db, run_id)
-        if not run or run.status not in ACTIVE or run.cancel_requested:
+        if not (started := lock_startable(db, run_id, claim)):
             return
-        from code_mortis.api_tokens import provenance as pat_provenance
-        from code_mortis.mcp import provenance as mcp_provenance
+        _, pr, repo, _, actor = started
+        actor_id, full_name, number, installation_id = actor and actor.id, repo.full_name, pr.number, repo.installation_id
+        repository_id = repo.id
+    # GitHub answers without a lock: a slow answer must not block Cancel or the other workers.
+    from code_mortis.api_tokens import provenance as pat_provenance
 
-        if mcp_provenance.run_revoked(
-            db, run, repository_id=db.get(PullRequest, run.pr_id).repository_id
-        ) or pat_provenance.run_revoked(
-            db, run, repository_id=db.get(PullRequest, run.pr_id).repository_id
-        ):
-            cancel_review(db, run)
+    with transaction() as db:
+        revoked = pat_provenance.run_revoked(db, db.get(ReviewRun, run_id), repository_id=repository_id)
+    if revoked:
+        with transaction() as db:
+            lock_startable(db, run_id, claim, revoked=True)
+        return
+    if actor_id and (denial := github_denial(run_id, actor_id)):
+        raise denial
+    with transaction() as db:
+        token = github.installation_token(db, installation_id)
+    current = github.request("GET", f"/repos/{full_name}/pulls/{number}", token)
+    remote_state = "merged" if current["state"] == "closed" and current.get("merged") is True else current["state"]
+    with transaction() as db:
+        threads = verification.read_threads(db, run_id, token)
+    with transaction() as db:
+        if not (started := lock_startable(db, run_id, claim)):
             return
-        if not is_shared(run.config.get("connection", {})):
-            cancel_retired_review(db, run)
-            return
-        require_execution_engine(run.config)
-        if run.config.get("planner_version") != planning.VERSION and not run.progress.get("analysis_saved"):
-            # The analysis of an earlier review workflow has other task keys and requests; it cannot continue.
-            cancel_retired_review(db, run, planning.EARLIER_FLOW_MESSAGE)
-            return
-        prior_claim = run.progress.get("execution", "")
-        if prior_claim and prior_claim != claim and ":" in prior_claim:
-            job_id, attempt = prior_claim.rsplit(":", 1)
-            prior_job = db.get(Job, job_id)
-            if prior_job and prior_job.status == "running" and str(prior_job.attempts) == attempt and prior_job.lease_until > now():
-                if run.progress.get("assessment_retry"):
-                    raise RunnerBlocked("busy")
-                return
-        if not pipeline.enabled(run) and run.summary.get("status") == "running":
-            pr_summary.interrupt(run)
-        pr = db.get(PullRequest, run.pr_id)
-        repo = db.get(Repository, pr.repository_id)
-        installation = db.get(Installation, repo.installation_id)
-        if pr.ignored or not repo.active or not repo.enabled or not installation.active:
-            raise ValueError("The repository or GitHub installation has been disabled.")
-        actor_id, trigger = execution_identity(run)
+        run, pr, repo, trigger, actor = started
         retry = run.progress.get("assessment_retry")
-        if actor_id:
-            actor = db.get(User, actor_id)
-            if not actor or not actor.enabled or not db.get(Membership, actor.id):
-                raise ValueError("The user who requested this run no longer has access.")
-            github.authorize_repo(db, actor, repo.full_name, write=True)
-        token = github.installation_token(db, repo.installation_id)
-        current = github.request("GET", f"/repos/{repo.full_name}/pulls/{pr.number}", token)
-        remote_state = "merged" if current["state"] == "closed" and current.get("merged") is True else current["state"]
         if not target_matches(run, current["head"]["sha"], current["base"]["sha"], remote_state):
             stop_review(db, run, "superseded", "The PR changed before this review could resume.")
             return
@@ -541,9 +567,7 @@ def perform_review(run_id: str, claim: str):
             raise ValueError(
                 "The AI connection endpoint changed after this run was queued. Start a new review."
             )
-        authorize_connection(
-            db, connection, repo, trigger, db.get(User, actor_id) if actor_id else None
-        )
+        authorize_connection(db, connection, repo, trigger, actor)
         if connection.kind != "api":
             # Serialize ownership claims across workers without holding a transaction during inference.
             db.scalar(select(Connection).where(Connection.id == connection.id).with_for_update())
@@ -566,7 +590,7 @@ def perform_review(run_id: str, claim: str):
                 raise RunnerBlocked("authentication")
         credentials = json.loads(unseal(connection.secret))
         if not retry:
-            verification.prepare(db, run, repo, token)
+            verification.prepare(db, run, repo, threads)
         elif not retry.get("started_at"):
             retry = {**retry, "started_at": now().isoformat()}
             run.progress = {**run.progress, "assessment_retry": retry}

@@ -274,7 +274,7 @@ def test_three_workers_overlap_and_join_without_early_resolution(verification_sc
         assert len(list(db.scalars(select(Job).where(Job.kind == "publish", Job.payload["run_id"].as_string() == identity)))) == 1
 
 
-def test_the_stage_workers_ask_github_without_a_lock_of_the_run(verification_scenario, monkeypatch):  # noqa: F811
+def test_the_review_and_its_stage_workers_ask_github_without_a_lock_of_the_run(verification_scenario, monkeypatch):  # noqa: F811
     """A slow GitHub answer must not block Cancel or the other stages."""
     identity = verification_scenario["run"]
     enable_parallel(identity)
@@ -304,9 +304,11 @@ def test_the_stage_workers_ask_github_without_a_lock_of_the_run(verification_sce
     monkeypatch.setattr(mortis, "review", engine)
     route_requests(monkeypatch, lambda *args, **kwargs: (copy.deepcopy(RESULT), {"tokens": 321})
                    if kwargs["stage"] == "summary" else (copy.deepcopy(FIXED), {"tokens": 50}))
+    for name in ("authorize_repo", "request", "threads", "installation_token"):
+        unlocked(name)
     perform_review(identity)
-    unlocked("authorize_repo")
-    unlocked("request")
+    assert set(asked) >= {"authorize_repo", "request", "threads", "installation_token"}
+    asked.clear()
     with transaction() as db:
         auxiliary = list(db.scalars(select(Job.id).where(Job.kind.in_(pipeline.KINDS))))
     for job_id in auxiliary:
@@ -828,7 +830,7 @@ def test_verification_stage_preserves_skip_reason_for_resolved_finding(verificat
         run = db.get(ReviewRun, identity)
         run.status, run.started_at = "running", now()
         run.progress = {"file_limit_checked": True}
-        verification.prepare(db, run, db.get(Repository, 22), "token")
+        verification.prepare(db, run, db.get(Repository, 22), verification.read_threads(db, run.id, "token"))
         pipeline.start(db, run, "main")
         job_id = db.scalar(select(Job.id).where(Job.kind == "verify_fixes"))
         db.get(Finding, verification_scenario["finding"]).status = "resolved"
@@ -861,7 +863,7 @@ def test_verification_keeps_unknown_usage_separate_from_its_reservation(verifica
         run.config = {key: value for key, value in run.config.items() if key != "budget_schedule"}
         run.status, run.started_at = "running", now()
         run.progress = {"file_limit_checked": True}
-        verification.prepare(db, run, db.get(Repository, 22), "token")
+        verification.prepare(db, run, db.get(Repository, 22), verification.read_threads(db, run.id, "token"))
         pipeline.start(db, run, "main")
         job_id = db.scalar(select(Job.id).where(Job.kind == "verify_fixes"))
 

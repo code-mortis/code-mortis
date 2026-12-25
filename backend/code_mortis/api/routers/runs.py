@@ -139,23 +139,19 @@ def candidate_detail(run_id: str, candidate_id: str, db: DB, user: USER):
     return CandidateDetail.model_validate(candidate).model_copy(update={"revision": revision})
 
 
-@router.post("/runs/{run_id}/candidates/{candidate_id}/retry", response_model=CandidateOut, status_code=202)
-def retry_assessment(run_id: str, candidate_id: str, db: DB, user: USER):
-    from code_mortis.reviews.service import ACTIVE, authorize_connection, execution_identity
+def retryable_candidate(db, run, pr, repo, candidate_id, user):
+    """Return the candidate if its assessment can be retried now; otherwise raise the reason."""
+    from code_mortis.reviews.service import ACTIVE, authorize_connection
 
-    run = db.get(ReviewRun, run_id)
-    if not run:
-        raise HTTPException(404, "Review run not found.")
-    pr, repo, _ = review_pr_access(db, user, run.pr_id)
-    run = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update()
-                    .execution_options(populate_existing=True))
+    if pr.ignored:
+        raise HTTPException(409, "Restore this pull request before reviewing it.")
     if run.config.get("connection", {}).get("kind") != "api":
         raise HTTPException(410, RETIRED_MESSAGE)
     try:
         require_execution_engine(run.config)
     except ValueError as exc:
         raise HTTPException(410, str(exc)) from exc
-    candidate = db.get(ReviewCandidate, candidate_id)
+    candidate = db.get(ReviewCandidate, candidate_id, populate_existing=True)
     if not candidate or candidate.run_id != run.id:
         raise HTTPException(404, "Assessment candidate not found.")
     if not CandidateOut.model_validate(candidate).retryable:
@@ -168,7 +164,7 @@ def retry_assessment(run_id: str, candidate_id: str, db: DB, user: USER):
     if db.scalar(select(ReviewRun.id).where(ReviewRun.pr_id == pr.id, ReviewRun.id != run.id,
                                          ReviewRun.status.in_(ACTIVE)).limit(1)):
         raise HTTPException(409, "Another review is active for this pull request. Wait for it to finish.")
-    connection = db.get(Connection, run.connection_id) if run.connection_id else None
+    connection = db.get(Connection, run.connection_id, populate_existing=True) if run.connection_id else None
     if not connection or any(run.config["connection"][key] != getattr(connection, key)
         for key in ("id", "kind", "owner_id", "provider", "protocol", "base_url")):
         raise HTTPException(409, "The original AI connection changed or is no longer available. Start a new review.")
@@ -178,8 +174,25 @@ def retry_assessment(run_id: str, candidate_id: str, db: DB, user: USER):
         authorize_connection(db, connection, repo, "manual", user)
     except ValueError as exc:
         raise HTTPException(403, str(exc)) from exc
+    return candidate
+
+
+@router.post("/runs/{run_id}/candidates/{candidate_id}/retry", response_model=CandidateOut, status_code=202)
+def retry_assessment(run_id: str, candidate_id: str, db: DB, user: USER):
+    from code_mortis.reviews.service import execution_identity, lock_run
+
+    run = db.get(ReviewRun, run_id)
+    if not run:
+        raise HTTPException(404, "Review run not found.")
+    pr, repo, _ = pr_access(db, user, run.pr_id, write=True)
+    retryable_candidate(db, run, pr, repo, candidate_id, user)
+    # GitHub answers before the locks: a slow answer must not block Cancel. Then check the saved state again.
     current = github.request("GET", f"/repos/{repo.full_name}/pulls/{pr.number}",
                              github.installation_token(db, repo.installation_id))
+    run = lock_run(db, run_id)
+    db.refresh(pr)
+    db.refresh(repo)
+    candidate = retryable_candidate(db, run, pr, repo, candidate_id, user)
     assessment_only = current["state"] == "closed" and current.get("merged") is True
     if (current["state"] != "open" and not assessment_only) or current["head"]["sha"] != run.head_sha or current["base"]["sha"] != run.base_sha:
         raise HTTPException(409, "The pull request changed or closed. Start a review of the current commit.")

@@ -249,7 +249,7 @@ def test_manual_reviews_verify_and_resolve_without_automatic_review_grant(scenar
 def test_new_manual_run_retries_unsuccessful_verification_with_current_settings(scenario, monkeypatch, previous_status):
     with transaction() as db:
         old, repo = db.get(ReviewRun, scenario["run"]), db.get(Repository, 22)
-        verification.prepare(db, old, repo, "token")
+        verification.prepare(db, old, repo, verification.read_threads(db, old.id, "token"))
         db.flush()
         previous = db.scalar(select(FindingVerification))
         previous.status, previous.error, previous.usage = previous_status, "Previous attempt", {"tokens": 19}
@@ -260,8 +260,8 @@ def test_new_manual_run_retries_unsuccessful_verification_with_current_settings(
         run = reviews.create_run(db, db.get(PullRequest, "pr"), repo, "manual", db.get(User, 7))
         db.flush()
         identity = run.id
-        verification.prepare(db, run, repo, "token")
-        verification.prepare(db, run, repo, "token")
+        verification.prepare(db, run, repo, verification.read_threads(db, run.id, "token"))
+        verification.prepare(db, run, repo, verification.read_threads(db, run.id, "token"))
         db.flush()
         attempts = list(db.scalars(select(FindingVerification).where(FindingVerification.run_id == identity)))
         assert len(attempts) == (1 if previous_status in {"failed", "skipped"} else 0)
@@ -294,7 +294,7 @@ def test_new_manual_run_retries_unsuccessful_verification_with_current_settings(
 def test_retry_migration_preserves_previous_attempt(scenario):
     with transaction() as db:
         run = db.get(ReviewRun, scenario["run"])
-        verification.prepare(db, run, db.get(Repository, 22), "token")
+        verification.prepare(db, run, db.get(Repository, 22), verification.read_threads(db, run.id, "token"))
         db.flush()
         row = db.scalar(select(FindingVerification))
         row.status, row.error, row.usage = "failed", "Original failure", {"tokens": None, "reserved_tokens": 200000}
@@ -723,7 +723,7 @@ def test_reopen_and_same_commit_review_cannot_reuse_verdict(scenario, client):
     with transaction() as db:
         run = db.get(ReviewRun, scenario["run"])
         run.progress = {**run.progress, "verification_prepared": False}
-        verification.prepare(db, run, db.get(Repository, 22), "token")
+        verification.prepare(db, run, db.get(Repository, 22), verification.read_threads(db, run.id, "token"))
         assert db.scalar(select(func.count()).select_from(FindingVerification)) == 1
 
 
@@ -763,7 +763,7 @@ def test_interrupted_verification_reservation_is_not_reissued(scenario, monkeypa
             run.config = {**run.config, "pipeline_version": 2,
                           "settings": {**run.config["settings"], "max_files": None}}
             run.stages = {stage: {"status": "pending", "tokens": 0} for stage in pipeline.STAGES}
-        verification.prepare(db, run, db.get(Repository, 22), "token")
+        verification.prepare(db, run, db.get(Repository, 22), verification.read_threads(db, run.id, "token"))
         db.flush()
         row = db.scalar(select(FindingVerification))
         if not parallel:

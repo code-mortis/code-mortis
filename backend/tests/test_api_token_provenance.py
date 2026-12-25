@@ -5,7 +5,7 @@ from datetime import timedelta
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
-from test_review_flow import perform_review, remote
+from test_review_flow import new_run, perform_review, remote
 
 from code_mortis import jobs
 from code_mortis.api_tokens import provenance as pat_provenance
@@ -204,6 +204,25 @@ def test_execute_job_blocks_revoked_without_side_effects(seed, pat_setup, monkey
     with transaction() as db:
         assert db.get(Job, job_id).status == "failed"
         assert db.get(ReviewRun, run_id).status == "cancelled"
+
+
+def test_a_review_checks_its_token_on_github_without_a_lock(seed, github_stub, pat_setup, monkeypatch):
+    run_id = new_run()
+    with transaction() as db:
+        run = db.get(ReviewRun, run_id)
+        run.progress = {**run.progress, "pat": pat_setup["record"]}
+    asked = []
+
+    def denied(*args, **kwargs):
+        with transaction() as probe:
+            probe.scalar(select(ReviewRun.id).where(ReviewRun.id == run_id).with_for_update(nowait=True))
+        asked.append(1)
+        raise github.GitHubError(403, "Repository access denied.")
+
+    monkeypatch.setattr(github, "authorize_repo", denied)
+    perform_review(run_id)
+    with transaction() as db:
+        assert asked and db.get(ReviewRun, run_id).status == "cancelled"
 
 
 def test_publish_blocked_after_revocation_without_github(seed, pat_setup, monkeypatch):
