@@ -31,7 +31,9 @@ function useNavigation() {
   const idleCode = detailPath?.startsWith("/pulls/") && (tab === "code" || tab === "impact")
     && !detail.error && ["closed", "merged"].includes(detail.data?.pull_request.state ?? "") && !detail.data?.has_active_run;
   const directory = useApi<Repository[]>("/repositories", (data) => idleCode && !data?.some(hasActivity) ? 60000 : 5000);
-  const repositories = [...(directory.error ? [] : directory.data ?? [])].sort((a, b) => a.full_name.localeCompare(b.full_name));
+  const loadedRepositories = [...(directory.data ?? [])].sort((a, b) => a.full_name.localeCompare(b.full_name));
+  // Navigation never uses a list that failed to refresh.
+  const repositories = directory.error ? [] : loadedRepositories;
   const repositoryId = (repositoryRoute ?? settingsRoute ?? customRulesRoute ?? overviewRoute ?? analyticsRoute ?? codeGraphRoute ?? chatRoute ?? graphFileRoute ?? securityRoute)?.params.repositoryId
     ?? (detailPath && !detail.error ? detail.data?.repository.id : undefined)
     ?? (scanRoute && !scan.error ? scan.data?.repository.id : undefined);
@@ -47,7 +49,7 @@ function useNavigation() {
   const requestedSection = organizationRoute?.params.section;
   // Unknown sections are not organization pages; they render "Page not found" without organization navigation.
   const organizationSection = !repository && organization && isOrganizationSection(requestedSection) ? requestedSection : undefined;
-  return { directory, repositories, organizations, organization, organizationSection, repository, section, sync };
+  return { directory, loadedRepositories, repositories, organizations, organization, organizationSection, repository, section, sync };
 }
 
 const WorkspaceNavigation = createContext<ReturnType<typeof useNavigation> | null>(null);

@@ -542,6 +542,23 @@ test("custom dates validate before requesting and keyboard switches tabs", async
   expect(requests.at(-1)?.searchParams.get("to_at")).toContain("2026-10-19");
 });
 
+test("a failed refresh keeps loaded analytics until a retry succeeds", async ({ page }) => {
+  await mock(page);
+  await page.goto("/repositories/22/analytics?tab=findings");
+  const totals = page.locator("#analytics-panel dl > div > dd:first-of-type");
+  await expect(totals).toHaveText(["31", "10", "19", "2"]);
+  let failing = true;
+  await page.route("**/api/v1/analytics/findings?**", (route) => failing
+    ? route.fulfill({ status: 503, json: { detail: "Temporary failure" } }) : route.fallback());
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("Temporary failure");
+  await expect(totals).toHaveText(["31", "10", "19", "2"]);
+  await expect(page.getByRole("group", { name: "Finding filters", exact: true })).toBeVisible();
+  failing = false;
+  await page.getByRole("button", { name: "Retry analytics", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
 for (const tab of ["usage", "security"]) test(`permission loss hides cached ${tab} analytics and offers recovery`, async ({ page }) => {
   await mock(page);
   const heading = tab === "usage" ? "Usage by model" : "Security activity";
