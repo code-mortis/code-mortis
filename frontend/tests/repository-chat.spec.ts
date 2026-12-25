@@ -38,7 +38,7 @@ const sources: Schema["ChatSource"][] = [
 ];
 
 function summary(id: string, title: string): Schema["ChatSummary"] {
-  return { id, title, commit_sha: revision, created_at: createdAt };
+  return { id, title, commit_sha: revision, created_at: createdAt, locked: false };
 }
 
 function turn(question: string, status = "queued", output: Schema["ChatTurnOut"]["output"] = "auto"): Schema["ChatTurnOut"] {
@@ -103,7 +103,7 @@ async function mockRepository(page: Page, chatSettings?: Partial<Schema["ChatSet
       const offset = Number(url.searchParams.get("offset") ?? "0");
       const query = url.searchParams.get("query")?.toLowerCase();
       const rows = [...saved.values()].filter(({ title }) => !query || title.toLowerCase().includes(query));
-      return route.fulfill({ json: rows.slice(offset, offset + 25).map(({ id, title, pull_number, branch }) => ({ ...summary(id, title), pull_number, branch })) });
+      return route.fulfill({ json: rows.slice(offset, offset + 25).map(({ id, title, pull_number, branch, locked }) => ({ ...summary(id, title), pull_number, branch, locked })) });
     }
     if (path === "/pulls/pr-12") {
       return route.fulfill({ json: { pull_request: { id: "pr-12", number: 12, title: "Retry failed reviews" } } });
@@ -111,7 +111,7 @@ async function mockRepository(page: Page, chatSettings?: Partial<Schema["ChatSet
     if (path === repository + "/chat-search") {
       const query = url.searchParams.get("query")!.toLowerCase();
       const items = [...saved.values()].filter(({ title }) => title.toLowerCase().includes(query))
-        .map(({ id, title, pull_number, branch }) => ({ ...summary(id, title), pull_number, branch }));
+        .map(({ id, title, pull_number, branch, locked }) => ({ ...summary(id, title), pull_number, branch, locked }));
       return route.fulfill({ json: { items, next_offset: null } satisfies Schema["ChatSummaryPage"] });
     }
     if (path === "/pulls") {
@@ -149,7 +149,7 @@ async function mockRepository(page: Page, chatSettings?: Partial<Schema["ChatSet
     if (!action) {
       state.detailReads.push(chatId);
       const chat = saved.get(chatId);
-      return chat ? route.fulfill({ json: chat }) : route.fulfill({ status: 404, json: { detail: "Chat unavailable." } });
+      return chat && !chat.locked ? route.fulfill({ json: chat }) : route.fulfill({ status: 404, json: { detail: "Chat unavailable." } });
     }
     if (request.method() === "POST" && action === "turns" && !target) {
       const body = request.postDataJSON() as Schema["ChatInput"];
@@ -868,6 +868,27 @@ test("search, rename, and delete saved chats", async ({ page }) => {
   await expect(confirm).toHaveCount(0);
   await expect(history.getByRole("link", { name: "Flow walkthrough" })).toHaveCount(0);
   await expect(page).toHaveURL(new RegExp(chatPage + "$"));
+  expect(server.saved.has(savedId)).toBe(false);
+});
+
+test("show a locked chat with the reason and allow only its deletion", async ({ page }) => {
+  const server = await mockRepository(page);
+  server.saved.set(savedId, { ...summary(savedId, "Flow walkthrough"), locked: true, turns: [] });
+  server.saved.set(otherId, { ...summary(otherId, "Feature options"), turns: [turn("List design choices.", "done")] });
+  // A link to the locked chat fails, but the list must still show it and the other chats.
+  await page.goto(chatPage + "?chat=" + savedId);
+  await expect(page.getByText("Chat unavailable.")).toBeVisible();
+  await page.getByRole("button", { name: "Previous chats" }).click();
+  const history = page.getByRole("navigation", { name: "Previous chats" });
+  await expect(history.getByRole("link", { name: "Feature options" })).toBeVisible();
+  const locked = history.getByRole("listitem").filter({ hasText: "Flow walkthrough" });
+  await expect(locked).toContainText("Locked because the file policy changed.");
+  await expect(locked.getByRole("link")).toHaveCount(0);
+  await locked.getByRole("button", { name: "Actions for Flow walkthrough" }).click();
+  await expect(page.getByRole("menuitem", { name: "Rename" })).toHaveCount(0);
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  await page.getByRole("dialog", { name: "Delete this chat?" }).getByRole("button", { name: "Delete chat" }).click();
+  await expect(locked).toHaveCount(0);
   expect(server.saved.has(savedId)).toBe(false);
 });
 

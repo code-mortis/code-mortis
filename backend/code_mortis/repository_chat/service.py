@@ -59,11 +59,16 @@ SEARCH_PAGE = 25
 
 
 def search(db, repo, actor, query, redact, offset):
-    """Owner chats whose title or a question contains the query after current masking, with the next SQL offset."""
+    """Owner chats whose title or a question contains the query after current masking, with the next SQL offset.
+
+    A locked chat matches by its title only.
+    """
+    digest = policy(repo)
     pattern = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     asked = select(RepositoryChatTurn.job_id).where(RepositoryChatTurn.chat_id == RepositoryChat.id,
+                                                    RepositoryChat.policy_digest == digest,
                                                     RepositoryChatTurn.question.ilike(pattern, escape="\\"))
-    matching = (visible(db, repo, actor).where(RepositoryChat.title.ilike(pattern, escape="\\") | asked.exists())
+    matching = (owned(db, repo, actor).where(RepositoryChat.title.ilike(pattern, escape="\\") | asked.exists())
                 .order_by(RepositoryChat.created_at.desc(), RepositoryChat.id))
     needle = query.casefold()
     found = []
@@ -73,7 +78,8 @@ def search(db, repo, actor, query, redact, offset):
         rows = db.scalars(matching.offset(offset).limit(SEARCH_PAGE)).all()
         questions = {}
         for chat_id, question in db.execute(select(RepositoryChatTurn.chat_id, RepositoryChatTurn.question)
-                                            .where(RepositoryChatTurn.chat_id.in_([row.id for row in rows]))):
+                                            .where(RepositoryChatTurn.chat_id.in_(
+                                                [row.id for row in rows if row.policy_digest == digest]))):
             questions.setdefault(chat_id, []).append(question)
         for index, row in enumerate(rows):
             offset += 1
@@ -94,13 +100,17 @@ def policy(repo):
     return analysis.fingerprint([store.policy(repo), file_policy.policy(repo.scan_settings)])
 
 
-def visible(db, repo, actor):
+def owned(db, repo, actor):
+    """Chats of this person, including those locked by a file policy change. Show only the title of a locked chat."""
     config = db.get(CodeGraphRepository, repo.id)
-    conditions = [RepositoryChat.repository_id == repo.id, RepositoryChat.actor_id == actor.id,
-                  RepositoryChat.policy_digest == policy(repo)]
+    conditions = [RepositoryChat.repository_id == repo.id, RepositoryChat.actor_id == actor.id]
     if not config or not config.enabled:
         conditions.append(RepositoryChat.graph_enabled.is_(False))
     return select(RepositoryChat).where(*conditions)
+
+
+def visible(db, repo, actor):
+    return owned(db, repo, actor).where(RepositoryChat.policy_digest == policy(repo))
 
 
 def access(db, repository_id, actor_id, *, fresh=True):
@@ -187,9 +197,9 @@ def changes(db, repo, remote, body):
             "branch": body.branch}
 
 
-def chat_for(db, repo, actor, chat_id):
+def chat_for(db, repo, actor, chat_id, *, locked=False):
     require_enabled(repo)
-    row = db.scalar(visible(db, repo, actor).where(RepositoryChat.id == chat_id))
+    row = db.scalar((owned if locked else visible)(db, repo, actor).where(RepositoryChat.id == chat_id))
     if not row:
         raise HTTPException(404, "Chat unavailable under the current repository permissions or file policy.")
     return row
@@ -216,8 +226,10 @@ def turns(db, chat_id):
             .where(RepositoryChatTurn.chat_id == chat_id))
 
 
-def summary(row, redact):
+def summary(row, redact, digest=None):
+    """Pass the current policy digest when the row can come from a locked chat."""
     result = ChatSummary.model_validate(row, from_attributes=True)
+    result.locked = digest is not None and row.policy_digest != digest
     result.title = redact(result.title)
     result.branch = redact(result.branch) if result.branch else None
     return result
