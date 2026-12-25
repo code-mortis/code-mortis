@@ -43,7 +43,11 @@ install_mcp(app)
 @app.exception_handler(GitHubError)
 def github_error(request: Request, exc: GitHubError):
     if exc.status >= 500:
-        sentry_sdk.capture_exception(exc, tags={"request_id": getattr(request.state, "request_id", "unavailable")})
+        # A GitHub outage is not an App error. Jobs still report one that outlasts their retries.
+        cause = exc.__cause__ or exc.__context__
+        logging.getLogger(__name__).warning("Request %s failed: github_status=%s cause=%s",
+                                            getattr(request.state, "request_id", "unavailable"), exc.status,
+                                            type(cause).__name__ if cause else None)
     return JSONResponse({"detail": str(exc)}, status_code=exc.status if exc.status < 500 else 502)
 
 

@@ -31,6 +31,7 @@
 - **Provider options JSON** follows the Engine rules when you save a connection. `extra_body` can no longer set fields that Code Mortis controls, such as `tool_choice`, `store`, `prompt_cache_key` or a dotted key such as `messages.0`. Before, these values were saved and the review failed later. A saved connection continues to work until you edit it.
 - Security scans withhold a request when a nested path or identifier in its context contains credential material. Before, only top-level values were checked.
 - Reviews lose fewer results when a model answers incorrectly (`final-repair/v1`). An invalid answer already got a repair request while the review effort still permitted more rounds. Now it also gets one repair request, without source tools, when the model used all rounds to read source. An answer that is not readable JSON now gets the same repair requests. Before, all files and findings in these answers were lost.
+- Backend Sentry reports contain fewer false errors. A job is reported only when it does not run again. A GitHub outage during a page request goes to the API log instead, and a summary or check that waits for removed GitHub access is not an error. A report of a failed AI request now has the error code and the HTTP status of the provider as tags.
 
 ### Upgrade
 
