@@ -3,6 +3,7 @@
 import copy
 import json
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from datetime import timedelta
@@ -441,3 +442,38 @@ def test_trivy_name_is_looked_up_in_path(monkeypatch, tmp_path):
     monkeypatch.setattr(security_engine.scanner, "trivy", lambda item, timeout, stopped, **kwargs: sent.update(kwargs))
     security_engine.trivy(None, 300, lambda: False)
     assert sent["binary"] == str(installed)
+
+
+def test_the_scanner_settlement_does_not_wait_for_its_own_lease_renewal(case, monkeypatch):
+    """The cancellation check renews a short lease in another transaction; under the job lock it waited forever."""
+    from code_mortis.core.db import engine
+
+    case["trivy"]["findings"] = [{
+        "kind": "infrastructure", "fingerprint": digest("fixture"), "title": "Shell call", "path": "app.py",
+        "severity": "medium", "rule_id": "FIXTURE-1", "resource": "", "source_sha": case["sha"],
+        "source_hash": digest(SOURCE["app.py"]), "sources": ["trivy"]}]
+    perform(start(case))
+    identity = start(case)  # The saved finding is compared with the renamed files, which checks for cancellation.
+    trivy = security_engine.trivy
+
+    def slow_trivy(*args):
+        result = trivy(*args)
+        time.sleep(1.1)  # The check asks the database at most once a second.
+        with transaction() as db:
+            db.scalar(select(Job).where(Job.payload["scan_id"].as_string() == identity)).lease_until = now() + timedelta(minutes=4)
+        return result
+
+    monkeypatch.setattr(security_engine, "trivy", slow_trivy)
+    with engine().connect() as admin:
+        admin.exec_driver_sql("ALTER DATABASE mortis_test SET lock_timeout = '3s'")
+        admin.commit()
+        engine().dispose()
+        try:
+            perform(identity)
+        finally:
+            admin.exec_driver_sql("ALTER DATABASE mortis_test RESET lock_timeout")
+            admin.commit()
+            engine().dispose()
+    with transaction() as db:
+        scan = db.get(SecurityScan, identity)
+        assert scan.status == "completed", scan.error
