@@ -5696,6 +5696,18 @@ test("finding sheet keeps actions visible and preserves its active tab through p
   await expect(trigger).toBeFocused();
 });
 
+test("an unused dismissal reason is not sent with another status", async ({ page }) => {
+  const requests = await mock(page);
+  await page.goto("/pulls/pr?tab=findings");
+  await page.getByRole("button", { name: /retry loop has no upper bound/ }).click();
+  const sheet = page.getByRole("dialog", { name: "Finding details" });
+  await sheet.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await sheet.getByRole("textbox", { name: "Why dismiss this finding?" }).fill("Draft reason");
+  await sheet.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await sheet.getByRole("button", { name: "Resolve finding", exact: true }).click();
+  await expect.poll(() => requests.at(-1)).toMatchObject({ path: "/findings/finding", method: "PATCH", body: { status: "resolved", reason: "" } });
+});
+
 test("saved finding evidence remains readable when current status cannot be loaded", async ({ page }) => {
   await mock(page);
   await page.route("**/api/v1/findings/finding", (route) => route.fulfill({ status: 503, json: { detail: "Current finding unavailable" } }));
