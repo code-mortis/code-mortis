@@ -5,7 +5,7 @@ import { usePagedList } from "./hooks/use-paged-list";
 import { useActivityRead } from "./hooks/use-activity-read";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowUpRight, ChevronDown, ChevronRight, Circle, CircleCheck, CircleDot, CircleSlash, CircleX, ClipboardCheck, Download, Github, FileCode2, ListPlus, Square, RotateCcw, GitBranch, GitCommitHorizontal, Globe, History, LockKeyhole, MoreHorizontal, Pause, Play, RefreshCw, Settings2, Shield, ShieldCheck, TriangleAlert } from "lucide-react";
-import { api, ApiError, useAction, useApi, type Connection, type Schema } from "./api";
+import { accessLost, api, ApiError, useAction, useApi, type Connection, type Schema } from "./api";
 import { FindingsBoard, LayoutToggle, useFindingsLayout, type BoardReason } from "./components/findings-board";
 import { Code } from "./components/code";
 import { CoverageGroup } from "./components/coverage-group";
@@ -247,7 +247,7 @@ export function ScanDialog({ repositoryId, onClose, retry, returnTo }: { reposit
         : "Retry with the original scan limits. Completed work is reused when its inputs match."
       : "Scan the full default branch with Mortis and Trivy. This uses the repository’s scan limits and the selected AI connection."}</DialogDescription></DialogHeader>
     <ErrorNotice error={repo.error || connections.error} />
-    {repo.isPending || connections.isPending ? <Loading /> : repo.data && connections.data && !repo.error && !connections.error &&
+    {repo.isPending || connections.isPending ? <Loading /> : repo.data && connections.data && !accessLost(repo.error) && !accessLost(connections.error) &&
       <ScanForm repository={repo.data} connections={connections.data.filter((connection) => connection.kind === "api")} onClose={onClose} retry={retry} />}
   </DialogContent></Dialog>;
 }
@@ -327,13 +327,14 @@ export function SecurityRepository({ user }: { user: User }) {
   const [queuedIssues, setQueuedIssues] = useState(0);
   const [params, setParams] = useSearchParams();
   if (query.isPending) return <Loading />;
-  if (query.error || !query.data) return <ErrorNotice error={query.error || "Repository unavailable."} />;
+  if (!query.data || accessLost(query.error)) return <ErrorNotice error={query.error || "Repository unavailable."} />;
   const { repository: repo, summary } = query.data;
   const stateCounts = query.data.finding_state_counts;
   const hasScan = Boolean(summary.latest_scan_id);
   const freshness = securityFreshness[summary.freshness ?? "unavailable"];
   const currentHead = hasScan ? summary.head_sha : null;
   return <>
+    {query.error && <div className="mb-4"><ErrorNotice error={query.error} /></div>}
     {/* Title with page links, then the status strip; repository identity lives on the Overview. */}
     <header data-slot="page-title" className="mb-6 min-w-0">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
@@ -572,7 +573,8 @@ export function SecurityScan({ user }: { user: User }) {
   const assessmentTrigger = useRef<HTMLButtonElement | null>(null);
   const assessmentTab = useRef<HTMLButtonElement | null>(null);
   if (query.isPending) return <Loading />;
-  if (query.error || !query.data) return <div className="space-y-3"><ErrorNotice error={query.error || "Security scan unavailable."} /><Button variant="outline" size="sm" disabled={query.isFetching} onClick={() => query.refetch()}>Reload scan</Button></div>;
+  const failure = (query.error || !query.data) && <div className="space-y-3"><ErrorNotice error={query.error || "Security scan unavailable."} /><Button variant="outline" size="sm" disabled={query.isFetching} onClick={() => query.refetch()}>Reload scan</Button></div>;
+  if (!query.data || accessLost(query.error)) return failure;
   const { scan, repository: repo, can_write: canWrite } = query.data;
   const retiredEngine = scan.config.analysis_engine !== "mortis";
   const scanError = scan.status === "cancelled" && scan.error === "Security scan cancelled." ? null : scan.error;
@@ -587,6 +589,7 @@ export function SecurityScan({ user }: { user: User }) {
     .filter((problem) => problem && problem !== scan.error)
     .map(engineDiagnostic);
   return <>
+    {failure && <div className="mb-4">{failure}</div>}
     {/* Same quiet title as the review run page: context line, title with its badges, then the stages. */}
     <header data-slot="page-title" className="mb-6 min-w-0">
       <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
@@ -861,11 +864,14 @@ export function FindingSheet({ id, onClose, scanId, headSha, branch }: {
   const focus = useReturnFocus();
   const query = useApi<Schema["SecurityFindingDetail"]>(`/security/findings/${id}`, true, !!id);
   const saved = useApi<Schema["SecurityReportPage"]>(`/security/scans/${scanId}/report/findings?finding_id=${encodeURIComponent(id ?? "")}`, false, !!id && !!scanId);
-  const error = query.error || (scanId ? saved.error : null);
+  const savedError = scanId ? saved.error : null;
+  const lost = [query.error, savedError].find(accessLost);
+  const error = lost || query.error || savedError;
   return <Sheet open={!!id} onOpenChange={(open) => { if (!open) onClose(); }}><SheetContent {...focus} className="w-full gap-0 overflow-hidden sm:max-w-2xl">
     <SheetHeader className="shrink-0 px-6 pb-4 pt-5"><SheetTitle>Finding details</SheetTitle><SheetDescription className="sr-only">Inspect security evidence, current status, and resolution history.</SheetDescription></SheetHeader>
-    {error ? <div className="px-6"><ErrorNotice error={error} /></div> : query.isPending || (scanId && saved.isPending) ? <div className="px-6"><Loading /></div> : query.data && <FindingContents key={id}
-      detail={query.data} snapshot={saved.data?.items[0]} scanId={scanId} headSha={headSha} branch={branch} />}
+    {error && <div className="shrink-0 px-6 pb-4"><ErrorNotice error={error} /></div>}
+    {lost ? null : query.data && (!scanId || saved.data) ? <FindingContents key={id}
+      detail={query.data} snapshot={saved.data?.items[0]} scanId={scanId} headSha={headSha} branch={branch} /> : !error && <div className="px-6"><Loading /></div>}
   </SheetContent></Sheet>;
 }
 
@@ -1053,7 +1059,7 @@ function IssueDialog({ findingId, onClose }: { findingId: string; onClose: () =>
   const focus = useReturnFocus();
   const query = useApi<Schema["SecurityIssuePreview"]>(`/security/findings/${findingId}/github-issue`);
   return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}><DialogContent {...focus} className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{query.data?.recovery_token ? "Retry GitHub issue creation" : "Create GitHub issue"}</DialogTitle><DialogDescription>Review the exact issue before publishing this finding.</DialogDescription></DialogHeader>
-    <ErrorNotice error={query.error} />{query.isPending ? <Loading /> : query.data && !query.error && <IssueForm key={`${query.data.version}:${query.data.recovery_token ?? ""}`} preview={query.data} findingId={findingId} onClose={onClose} />}
+    <ErrorNotice error={query.error} />{query.isPending ? <Loading /> : query.data && !accessLost(query.error) && <IssueForm key={`${query.data.version}:${query.data.recovery_token ?? ""}`} preview={query.data} findingId={findingId} onClose={onClose} />}
   </DialogContent></Dialog>;
 }
 

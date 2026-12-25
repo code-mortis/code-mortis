@@ -3,7 +3,7 @@ import { Navigate, useLocation, useParams, useSearchParams } from "react-router-
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { FolderGit2, Gauge, GitPullRequest, Plug, Shield, Sparkles } from "lucide-react";
 import { toast } from "sonner";
-import { api, ApiError, useApi, type Connection, type Schema } from "../api";
+import { accessLost, api, ApiError, useApi, type Connection, type Schema } from "../api";
 import { ExecutionLimitField, languages, reviewSensitivities, secondPassHint, secondPassOptions, type SecondPass } from "../settings";
 import { ErrorNotice, Field, Loading, PageTitle } from "./common";
 import { useUnsavedChangesGuard } from "./context-generation-guard";
@@ -60,9 +60,10 @@ export function OrganizationSettings({ admin }: { admin: boolean }) {
   const saved = useApi<Saved>(endpoint, false, admin);
   if (!admin) return <Navigate to={`/organizations/${encodeURIComponent(owner)}/repositories`} replace />;
   if (saved.isPending) return <Loading />;
-  if (saved.error) return <div className="space-y-3"><ErrorNotice error={saved.error} />
+  const failure = saved.error && <div className="mb-4 space-y-3"><ErrorNotice error={saved.error} />
     <Button variant="outline" onClick={() => saved.refetch()}>Retry organization settings</Button></div>;
-  return <OrganizationSettingsForm key={owner.toLowerCase()} endpoint={endpoint} saved={saved.data} />;
+  if (!saved.data || accessLost(saved.error)) return failure;
+  return <>{failure}<OrganizationSettingsForm key={owner.toLowerCase()} endpoint={endpoint} saved={saved.data} /></>;
 }
 
 function OrganizationSettingsForm({ endpoint, saved }: { endpoint: string; saved: Saved }) {

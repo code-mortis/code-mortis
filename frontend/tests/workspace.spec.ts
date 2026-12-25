@@ -10027,6 +10027,22 @@ test("organization settings save templates and apply them after a preview", asyn
   await noOverflow(page);
 });
 
+test("a failed refresh keeps unsaved organization settings", async ({ page }) => {
+  await page.clock.install();
+  await mock(page);
+  let failing = false;
+  await page.route("**/api/v1/organizations/acme/settings", (route) => failing
+    ? route.fulfill({ status: 503, json: { detail: "Settings are unavailable" } }) : route.fulfill({ json: organizationDefaults }));
+  await page.goto("/organizations/acme/settings?tab=context");
+  const background = page.getByRole("form", { name: "Organization settings" }).getByLabel("Organization context", { exact: true });
+  await background.fill("Unsaved draft.");
+  failing = true;
+  await page.clock.fastForward(16000);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
+  await expect(page.getByText("Settings are unavailable", { exact: true })).toBeVisible();
+  await expect(background).toHaveValue("Unsaved draft.");
+});
+
 test("organization context saves on the organization page and shows on repository settings", async ({ page }) => {
   await mock(page);
   let saved = organizationDefaults;
