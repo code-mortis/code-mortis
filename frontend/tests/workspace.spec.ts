@@ -8693,6 +8693,19 @@ test("review feedback shows recorded usage and the configured token limit", asyn
   await expect(page.getByRole("region", { name: "Review outcome" })).toContainText("5,232,697 / 5,000,000 tokens used.");
 });
 
+test("a connection that moves to Bedrock does not promise to keep the stored key", async ({ page }) => {
+  await mock(page);
+  await page.goto("/settings");
+  await page.getByRole("button", { name: "Actions for Team reviews" }).click();
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("tab", { name: "Connection", exact: true }).click();
+  await expect(dialog.getByLabel("Replace API key (optional)")).toBeVisible();
+  await chooseOption(page, dialog.getByLabel("API protocol", { exact: true }), "anthropic-bedrock");
+  await expect(dialog.getByLabel("API key", { exact: true })).toBeVisible();
+  await expect(dialog.getByLabel("API key", { exact: true })).not.toHaveAttribute("required");
+});
+
 test("connection form errors preserve edits and omit unchanged secrets", async ({ page }, info) => {
   const requests = await mock(page);
   let fail = true;

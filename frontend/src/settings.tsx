@@ -904,7 +904,7 @@ function ConnectionForm({
   const initialContext = useRef(context);
   const customEndpoint = provider === "custom";
   // The server never sends a stored key or header to a different endpoint.
-  const moved = !!connection && protocol !== "anthropic-bedrock" && url.replace(/\/+$/, "") !== connection.base_url.replace(/\/+$/, "");
+  const moved = !!connection && (protocol === "anthropic-bedrock" ? "" : url.replace(/\/+$/, "")) !== connection.base_url.replace(/\/+$/, "");
   function promptTokenCeiling() {
     const ceiling = Number(promptCeiling);
     if (!Number.isInteger(ceiling) || ceiling < 4096 || ceiling > 2000000) {

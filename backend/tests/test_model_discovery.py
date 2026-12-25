@@ -300,3 +300,5 @@ def test_saved_key_does_not_follow_a_connection_to_another_endpoint(seed, client
     assert saved() == before
     assert client.put(path, json={**moved, "api_key": "replacement", "extra_headers": {}}).status_code == 200
     assert saved() == ("https://different.example/v1", {"api_key": "replacement", "extra_headers": {}})
+    assert client.put(path, json={**body, "protocol": "anthropic-bedrock"}).status_code == 200
+    assert saved() == ("", {"api_key": "", "extra_headers": {}})
