@@ -847,6 +847,11 @@ def schedule_reconciliation():
         with transaction() as db:
             schedule_refresh(db, identity)
 
+    # A closed PR gets no more overview updates; its saved error would queue the same work again forever.
+    with transaction() as db:
+        db.execute(update(PullRequest).where(PullRequest.state != "open", PullRequest.summary_error.is_not(None))
+                   .values(summary_error=None))
+
     with transaction() as db:
         if (db.scalar(select(CodeGraphRepository.repository_id).limit(1))
             or db.scalar(select(Job.id).where(Job.kind == "code_graph").limit(1))):

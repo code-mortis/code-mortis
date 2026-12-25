@@ -1164,3 +1164,26 @@ def test_summary_context_uses_the_ceiling_of_runs_with_execution_limits(seed, ge
     monkeypatch.setattr(engine_summary, "build_context", build)
     generate(identity)
     assert ceilings and set(ceilings) == {128000}  # The Engine default is 58888.
+
+
+def test_a_closed_pull_request_stops_the_overview_retries(seed, overview_api):
+    _, writes, _ = overview_api
+    completed_run()
+    with transaction() as db:
+        for job in db.scalars(select(Job)):
+            db.delete(job)
+        pr = db.get(PullRequest, "pr")
+        pr.state, pr.summary_error = "merged", "GitHub refused the update."
+        pr_summary.enqueue_sync(db, pr)
+    for _ in range(2):
+        jobs.schedule_reconciliation()
+    pr_summary.sync("pr")
+    with transaction() as db:
+        assert db.get(PullRequest, "pr").summary_error is None
+        assert not db.scalar(select(Job.id).where(Job.kind == "sync_summary"))
+        assert writes == []
+        # A reopened pull request gets its overview again.
+        db.get(PullRequest, "pr").state = "open"
+        pr_summary.enqueue_sync(db, db.get(PullRequest, "pr"))
+    with transaction() as db:
+        assert db.scalar(select(Job.id).where(Job.kind == "sync_summary"))

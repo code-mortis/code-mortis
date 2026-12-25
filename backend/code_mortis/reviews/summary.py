@@ -106,7 +106,7 @@ def sync_denied(db, pr, run):
 
 
 def enqueue_sync(db, pr):
-    if pr.ignored:
+    if pr.ignored or pr.state != "open":
         return
     repo = db.get(Repository, pr.repository_id)
     if not repo.enabled or not repo.active or not db.get(Installation, repo.installation_id).active:
@@ -610,7 +610,7 @@ def sync(pr_id):
         if not ready_to_sync(run):
             return
         repo = db.get(Repository, pr.repository_id)
-        if pr.ignored:
+        if pr.ignored or pr.state != "open":
             return
         if not repo.enabled or not repo.active or not db.get(Installation, repo.installation_id).active:
             pr.summary_error = ACCESS_REMOVED
