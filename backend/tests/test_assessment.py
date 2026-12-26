@@ -351,6 +351,32 @@ def test_completed_withheld_assessment_cannot_be_retried(pipeline, client, decis
         assert candidate.attempts == [] and candidate.result["verdict"] == decision
 
 
+@pytest.mark.parametrize("changed", [False, True])
+def test_assessment_retry_asks_github_without_a_lock_and_checks_the_review_again(pipeline, client, monkeypatch, changed):
+    pipeline["decision"] = {"evidence": [{"revision": "current", "path": COMMENT["path"],
+        "start_line": 7, "end_line": 7, "quote": "invented"}]}
+    identity = run_and_publish()
+    with transaction() as db:
+        candidate_id = db.scalar(select(ReviewCandidate.id))
+    answer, asked = github.request, []
+
+    def slow_answer(method, path, *args, **kwargs):
+        if "/pulls/" in path:
+            asked.append(path)
+            with transaction() as db:
+                run = db.scalar(select(ReviewRun).where(ReviewRun.id == identity).with_for_update(nowait=True))
+                db.scalar(select(PullRequest).where(PullRequest.id == run.pr_id).with_for_update(nowait=True))
+                if changed:
+                    db.get(ReviewCandidate, candidate_id).status = "queued"
+        return answer(method, path, *args, **kwargs)
+
+    monkeypatch.setattr(github, "request", slow_answer)
+    response = client.post(f"/api/v1/runs/{identity}/candidates/{candidate_id}/retry")
+    assert asked and response.status_code == (409 if changed else 202), response.text
+    with transaction() as db:
+        assert db.get(ReviewRun, identity).status == ("completed" if changed else "queued")
+
+
 @pytest.mark.parametrize("merged", [False, True])
 def test_assessment_retry_waits_for_previous_worker_to_release_its_claim(pipeline, client, merged):
     pipeline["decision"] = {"evidence": [{"revision": "current", "path": COMMENT["path"],
@@ -967,6 +993,29 @@ def test_unacknowledged_owner_keeps_frozen_plan_until_retry(pipeline, publicatio
         assert db.get(ReviewRun, second).publication == "no_new_comments"
         assert db.get(ReviewRun, first).publication_plan == saved_plan
         assert db.scalar(select(Finding)).published_review_id == 1
+    assert len(pipeline["reviews"]) == 1
+
+
+@pytest.mark.parametrize("sent", [False, True])
+def test_github_decides_what_an_interrupted_publication_sent(pipeline, sent):
+    first = new_run(assessed=True)
+    perform_review(first)
+    if sent:
+        pipeline["lost_response"] = True
+        with pytest.raises(github.GitHubError):
+            reviews.publish_run(first)
+    else:
+        with transaction() as db:
+            run = db.get(ReviewRun, first)
+            run.publication_plan, run.publication = reviews.publication_plan(db, run), "publishing"
+    pipeline["head"] = "c" * 40
+    reviews.publish_run(first)
+    with transaction() as db:
+        run = db.get(ReviewRun, first)
+        assert (run.publication, run.review_ids) == (("partially_published", [1]) if sent else ("not_applicable", []))
+        assert run.publication_error == "The PR changed or closed; remaining comments were not published."
+    pipeline["head"] = "a" * 40
+    run_and_publish()  # A later review sends the finding only if GitHub does not have it.
     assert len(pipeline["reviews"]) == 1
 
 

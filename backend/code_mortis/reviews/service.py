@@ -57,6 +57,7 @@ from code_mortis.reviews import summary as pr_summary
 from code_mortis.schemas.common import RepoSettings
 
 ACTIVE = {"queued", "running", "blocked"}
+AMBIGUOUS_PUBLICATION = "GitHub may have accepted a comment before cancellation. Reconcile the saved publication before sending any comments again."
 CODE_LANGUAGES = {
     ".py": "python", ".pyi": "python",
     ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "jsx",
@@ -94,7 +95,7 @@ def cancel_review(db: Session, run: ReviewRun):
     ambiguous = run.publication in {"publishing", "uncertain"} and not run.review_ids
     publication = "partially_published" if run.review_ids or run.publication in {"partially_published", "publishing", "uncertain"} else "not_applicable"
     if ambiguous:
-        run.publication_error = "GitHub may have accepted a comment before cancellation. Reconcile the saved publication before sending any comments again."
+        run.publication_error = AMBIGUOUS_PUBLICATION
     stop_review(db, run, "cancelled", "The run was cancelled.",
                 publication=publication)
 
@@ -156,7 +157,7 @@ def create_run(
     original_rules_from: ReviewRun | None = None,
 ) -> ReviewRun:
     # Serialize run creation per PR; automatic delivery and button retries can race.
-    db.scalar(select(PullRequest).where(PullRequest.id == pr.id).with_for_update()
+    db.scalar(select(PullRequest).where(PullRequest.id == pr.id).with_for_update(key_share=True)
               .execution_options(populate_existing=True))
     db.refresh(repo)
     if pr.ignored:
@@ -324,7 +325,7 @@ def review_anyway(db: Session, body: dict, delivery_id: str):
     github.authorize_repo(db, actor, repo.full_name, write=True)
     pr = db.scalar(select(PullRequest).where(
         PullRequest.repository_id == repo.id, PullRequest.number == issue["number"],
-    ).with_for_update())
+    ).with_for_update(key_share=True))
     if not pr:
         raise ValueError("This revision has no review skipped because of the file limit.")
     token = github.installation_token(db, repo.installation_id)
@@ -371,8 +372,10 @@ def upsert_pr(db: Session, repo: Repository, data: dict) -> PullRequest:
         created_at = datetime.fromisoformat(created_at)
         if created_at.utcoffset() is None:
             raise ValueError("GitHub PR creation time must include a timezone.")
+    # The PR before its runs: create_run locks the PR later in the same transaction.
     pr = db.scalar(
         select(PullRequest).where(PullRequest.repository_id == repo.id, PullRequest.number == data["number"])
+        .with_for_update(key_share=True).execution_options(populate_existing=True)
     )
     if pr is None:
         pr = PullRequest(id=uid(), repository_id=repo.id, number=data["number"])
@@ -409,7 +412,10 @@ def review_stopped(run_id: str, claim: str | None = None, *, stage=None) -> bool
         from code_mortis.mcp import provenance as mcp_provenance
 
         if mcp_provenance.run_revoked(db, run) or pat_provenance.run_revoked(db, run, network=False):
-            run.cancel_requested = True
+            # An expired grant starts no cleanup, so end the run here; the finalizer has the same expired origin.
+            run = lock_run(db, run_id)
+            if run.status in ACTIVE and not run.cancel_requested:
+                cancel_review(db, run)
             return True
         if claim and (not pipeline.owns(run, stage, claim) if stage else run.progress.get("execution") != claim):
             return True
@@ -437,63 +443,122 @@ def review_stopped(run_id: str, claim: str | None = None, *, stage=None) -> bool
 
 
 def lock_run(db, run_id):
-    """Lock the run's PR, then the run, like run creation. The reverse order deadlocks with a new review."""
+    """Lock the run's PR, then the run, like run creation. The reverse order deadlocks with a new review.
+
+    Every lock of a PR is FOR NO KEY UPDATE (key_share=True). The second update of a run in one transaction checks its
+    foreign key again, which waits for a FOR UPDATE lock of the PR while the owner of that lock waits for the run."""
     pr_id = db.scalar(select(ReviewRun.pr_id).where(ReviewRun.id == run_id))
     if pr_id:
-        db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update())
-    return db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
+        db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update(key_share=True))
+    return db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update()
+                     .execution_options(populate_existing=True))
+
+
+def stop_publication(run, message, *, resumed):
+    """End a publication. A resumed one has a saved plan, so an earlier attempt can have sent an unsaved comment."""
+    ambiguous = resumed and not run.review_ids
+    run.publication = "partially_published" if run.review_ids or ambiguous else "not_applicable"
+    run.publication_error = f"{message} {AMBIGUOUS_PUBLICATION}" if ambiguous else message
+
+
+def stop_publications(db, run_ids, message):
+    """Settle reviews whose publish job ended because its access was revoked. No other job would settle them."""
+    for run_id in list(db.scalars(select(ReviewRun.id).where(ReviewRun.id.in_(run_ids)).order_by(ReviewRun.pr_id, ReviewRun.id))):
+        run = lock_run(db, run_id)
+        if can_publish(run) and run.publication in {"pending", "publishing"}:
+            stop_publication(run, message, resumed=bool(run.publication_plan))
+
+
+def github_denial(run_id, actor_id):
+    """The error that denies the requester, or None. Ask before the locks: a slow GitHub answer must not block Cancel or
+    the other workers. The caller raises it where it checks the member again under its locks."""
+    with transaction() as db:
+        actor = db.get(User, actor_id) if actor_id else None
+        if not actor or not actor.enabled or not db.get(Membership, actor.id):
+            return ValueError("The requesting user no longer has access.")
+        repo = db.get(Repository, db.get(PullRequest, db.get(ReviewRun, run_id).pr_id).repository_id)
+        try:
+            github.authorize_repo(db, actor, repo.full_name, write=True)
+        except Exception as exc:
+            return exc
+
+
+def lock_startable(db, run_id, claim, *, revoked=False):
+    """Lock a run that this job may start and return it with its PR, repository, trigger and requester, or None.
+
+    It asks GitHub nothing. The caller checks the API token there and passes the result in `revoked`."""
+    run = lock_run(db, run_id)
+    if not run or run.status not in ACTIVE or run.cancel_requested:
+        return None
+    from code_mortis.api_tokens import provenance as pat_provenance
+    from code_mortis.mcp import provenance as mcp_provenance
+
+    repository_id = db.get(PullRequest, run.pr_id).repository_id
+    if (revoked or mcp_provenance.run_revoked(db, run, repository_id=repository_id)
+            or pat_provenance.run_revoked(db, run, repository_id=repository_id, network=False)):
+        cancel_review(db, run)
+        return None
+    if not is_shared(run.config.get("connection", {})):
+        cancel_retired_review(db, run)
+        return None
+    require_execution_engine(run.config)
+    if run.config.get("planner_version") != planning.VERSION and not run.progress.get("analysis_saved"):
+        # The analysis of an earlier review workflow has other task keys and requests; it cannot continue.
+        cancel_retired_review(db, run, planning.EARLIER_FLOW_MESSAGE)
+        return None
+    prior_claim = run.progress.get("execution", "")
+    if prior_claim and prior_claim != claim and ":" in prior_claim:
+        job_id, attempt = prior_claim.rsplit(":", 1)
+        prior_job = db.get(Job, job_id)
+        if prior_job and prior_job.status == "running" and str(prior_job.attempts) == attempt and prior_job.lease_until > now():
+            if run.progress.get("assessment_retry"):
+                raise RunnerBlocked("busy")
+            return None
+    if not pipeline.enabled(run) and run.summary.get("status") == "running":
+        pr_summary.interrupt(run)
+    pr = db.get(PullRequest, run.pr_id)
+    repo = db.get(Repository, pr.repository_id)
+    installation = db.get(Installation, repo.installation_id)
+    if pr.ignored or not repo.active or not repo.enabled or not installation.active:
+        raise ValueError("The repository or GitHub installation has been disabled.")
+    actor_id, trigger = execution_identity(run)
+    actor = db.get(User, actor_id) if actor_id else None
+    if actor_id and (not actor or not actor.enabled or not db.get(Membership, actor.id)):
+        raise ValueError("The user who requested this run no longer has access.")
+    return run, pr, repo, trigger, actor
 
 
 def perform_review(run_id: str, claim: str):
     if not isinstance(claim, str) or not re.fullmatch(r"[^:]+:[1-9][0-9]*", claim):
         raise ValueError("Mortis analysis requires a durable job attempt")
     with transaction() as db:
-        run = lock_run(db, run_id)
-        if not run or run.status not in ACTIVE or run.cancel_requested:
+        if not (started := lock_startable(db, run_id, claim)):
             return
-        from code_mortis.api_tokens import provenance as pat_provenance
-        from code_mortis.mcp import provenance as mcp_provenance
+        _, pr, repo, _, actor = started
+        actor_id, full_name, number, installation_id = actor and actor.id, repo.full_name, pr.number, repo.installation_id
+        repository_id = repo.id
+    # GitHub answers without a lock: a slow answer must not block Cancel or the other workers.
+    from code_mortis.api_tokens import provenance as pat_provenance
 
-        if mcp_provenance.run_revoked(
-            db, run, repository_id=db.get(PullRequest, run.pr_id).repository_id
-        ) or pat_provenance.run_revoked(
-            db, run, repository_id=db.get(PullRequest, run.pr_id).repository_id
-        ):
-            cancel_review(db, run)
+    with transaction() as db:
+        revoked = pat_provenance.run_revoked(db, db.get(ReviewRun, run_id), repository_id=repository_id)
+    if revoked:
+        with transaction() as db:
+            lock_startable(db, run_id, claim, revoked=True)
+        return
+    if actor_id and (denial := github_denial(run_id, actor_id)):
+        raise denial
+    with transaction() as db:
+        token = github.installation_token(db, installation_id)
+    current = github.request("GET", f"/repos/{full_name}/pulls/{number}", token)
+    remote_state = "merged" if current["state"] == "closed" and current.get("merged") is True else current["state"]
+    with transaction() as db:
+        threads = verification.read_threads(db, run_id, token)
+    with transaction() as db:
+        if not (started := lock_startable(db, run_id, claim)):
             return
-        if not is_shared(run.config.get("connection", {})):
-            cancel_retired_review(db, run)
-            return
-        require_execution_engine(run.config)
-        if run.config.get("planner_version") != planning.VERSION and not run.progress.get("analysis_saved"):
-            # The analysis of an earlier review workflow has other task keys and requests; it cannot continue.
-            cancel_retired_review(db, run, planning.EARLIER_FLOW_MESSAGE)
-            return
-        prior_claim = run.progress.get("execution", "")
-        if prior_claim and prior_claim != claim and ":" in prior_claim:
-            job_id, attempt = prior_claim.rsplit(":", 1)
-            prior_job = db.get(Job, job_id)
-            if prior_job and prior_job.status == "running" and str(prior_job.attempts) == attempt and prior_job.lease_until > now():
-                if run.progress.get("assessment_retry"):
-                    raise RunnerBlocked("busy")
-                return
-        if not pipeline.enabled(run) and run.summary.get("status") == "running":
-            pr_summary.interrupt(run)
-        pr = db.get(PullRequest, run.pr_id)
-        repo = db.get(Repository, pr.repository_id)
-        installation = db.get(Installation, repo.installation_id)
-        if pr.ignored or not repo.active or not repo.enabled or not installation.active:
-            raise ValueError("The repository or GitHub installation has been disabled.")
-        actor_id, trigger = execution_identity(run)
+        run, pr, repo, trigger, actor = started
         retry = run.progress.get("assessment_retry")
-        if actor_id:
-            actor = db.get(User, actor_id)
-            if not actor or not actor.enabled or not db.get(Membership, actor.id):
-                raise ValueError("The user who requested this run no longer has access.")
-            github.authorize_repo(db, actor, repo.full_name, write=True)
-        token = github.installation_token(db, repo.installation_id)
-        current = github.request("GET", f"/repos/{repo.full_name}/pulls/{pr.number}", token)
-        remote_state = "merged" if current["state"] == "closed" and current.get("merged") is True else current["state"]
         if not target_matches(run, current["head"]["sha"], current["base"]["sha"], remote_state):
             stop_review(db, run, "superseded", "The PR changed before this review could resume.")
             return
@@ -507,9 +572,7 @@ def perform_review(run_id: str, claim: str):
             raise ValueError(
                 "The AI connection endpoint changed after this run was queued. Start a new review."
             )
-        authorize_connection(
-            db, connection, repo, trigger, db.get(User, actor_id) if actor_id else None
-        )
+        authorize_connection(db, connection, repo, trigger, actor)
         if connection.kind != "api":
             # Serialize ownership claims across workers without holding a transaction during inference.
             db.scalar(select(Connection).where(Connection.id == connection.id).with_for_update())
@@ -532,7 +595,7 @@ def perform_review(run_id: str, claim: str):
                 raise RunnerBlocked("authentication")
         credentials = json.loads(unseal(connection.secret))
         if not retry:
-            verification.prepare(db, run, repo, token)
+            verification.prepare(db, run, repo, threads)
         elif not retry.get("started_at"):
             retry = {**retry, "started_at": now().isoformat()}
             run.progress = {**run.progress, "assessment_retry": retry}
@@ -814,9 +877,10 @@ def comment_body(finding_id: str, snapshot: dict, *, with_prompt=False, sanitize
     return body + section + suffix
 
 
-def reconcile_threads(db: Session, pr: PullRequest, repo: Repository, token: str):
+def reconcile_threads(db: Session, pr: PullRequest, repo: Repository, token: str, threads: list[dict] | None = None):
     bot = github.app_config(db).github_slug + "[bot]"
-    threads = github.threads(token, repo.full_name, pr.number)
+    if threads is None:
+        threads = github.threads(token, repo.full_name, pr.number)
     by_id = {finding.id: finding for finding in db.scalars(
         select(Finding).where(Finding.pr_id == pr.id).with_for_update().execution_options(populate_existing=True)
     )}
@@ -1021,22 +1085,21 @@ def publish_run(run_id: str):
         candidate = db.get(ReviewRun, run_id)
         if not candidate:
             return
-        db.scalar(select(PullRequest).where(PullRequest.id == candidate.pr_id).with_for_update())
+        db.scalar(select(PullRequest).where(PullRequest.id == candidate.pr_id).with_for_update(key_share=True))
         run = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update()
                         .execution_options(populate_existing=True))
         if (not run or run.cancel_requested or assessment.assessment_only(run) or run.progress.get("publication_stopped")
             or not can_publish(run) or run.publication in {"published", "no_new_comments"}):
             return
+        resumed = bool(run.publication_plan)
         from code_mortis.api_tokens import provenance as _pat
         from code_mortis.mcp import provenance as _mcp
 
         if _mcp.run_revoked(db, run, repository_id=db.get(PullRequest, run.pr_id).repository_id):
-            run.publication = "partially_published" if run.review_ids else "not_applicable"
-            run.publication_error = _mcp.REVOKED_MESSAGE
+            stop_publication(run, _mcp.REVOKED_MESSAGE, resumed=resumed)
             return
         if _pat.run_revoked(db, run, repository_id=db.get(PullRequest, run.pr_id).repository_id):
-            run.publication = "partially_published" if run.review_ids else "not_applicable"
-            run.publication_error = _pat.REVOKED_MESSAGE
+            stop_publication(run, _pat.REVOKED_MESSAGE, resumed=resumed)
             return
         pr = db.get(PullRequest, run.pr_id)
         repo = db.get(Repository, pr.repository_id)
@@ -1048,7 +1111,13 @@ def publish_run(run_id: str):
         reconcile_threads(db, pr, repo, token)
         if assessment.enabled(run):
             bot = github.app_config(db).github_slug + "[bot]"
-            reconcile_publications(db, run, list(github.pages(f"/repos/{repo.full_name}/pulls/{pr.number}/reviews", token)), bot)
+            remote_reviews = list(github.pages(f"/repos/{repo.full_name}/pulls/{pr.number}/reviews", token))
+            reconcile_publications(db, run, remote_reviews, bot)
+            # GitHub lists what an interrupted attempt sent.
+            run.review_ids = list(dict.fromkeys([*run.review_ids, *(
+                item["id"] for item in remote_reviews if item.get("user", {}).get("login") == bot
+                and f"<!-- code-mortis:run:{run.id}:" in (item.get("body") or ""))]))
+            resumed = False
         if run.publication_plan is None:
             run.publication_plan = publication_plan(db, run)
         if not run.publication_plan:
@@ -1058,26 +1127,23 @@ def publish_run(run_id: str):
         run.publication, run.publication_error = "publishing", None
     for index in range(len(run.publication_plan)):
         with transaction() as db:
-            db.scalar(select(PullRequest).where(PullRequest.id == run.pr_id).with_for_update())
+            db.scalar(select(PullRequest).where(PullRequest.id == run.pr_id).with_for_update(key_share=True))
             run = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
             pr = db.get(PullRequest, run.pr_id)
             repo = db.get(Repository, pr.repository_id)
             if run.progress.get("publication_stopped"):
                 return
             if pr.ignored or run.cancel_requested or not repo.active or not repo.enabled or not db.get(Installation, repo.installation_id).active:
-                run.publication = "partially_published" if run.review_ids else "not_applicable"
-                run.publication_error = "GitHub access was removed or publication was cancelled."
+                stop_publication(run, "GitHub access was removed or publication was cancelled.", resumed=resumed)
                 return
             from code_mortis.api_tokens import provenance as _pat
             from code_mortis.mcp import provenance as _mcp
 
             if _mcp.run_revoked(db, run, repository_id=repo.id):
-                run.publication = "partially_published" if run.review_ids else "not_applicable"
-                run.publication_error = _mcp.REVOKED_MESSAGE
+                stop_publication(run, _mcp.REVOKED_MESSAGE, resumed=resumed)
                 return
             if _pat.run_revoked(db, run, repository_id=repo.id):
-                run.publication = "partially_published" if run.review_ids else "not_applicable"
-                run.publication_error = _pat.REVOKED_MESSAGE
+                stop_publication(run, _pat.REVOKED_MESSAGE, resumed=resumed)
                 return
             token = github.installation_token(db, repo.installation_id)
             current = github.request("GET", f"/repos/{repo.full_name}/pulls/{pr.number}", token)
@@ -1087,8 +1153,7 @@ def publish_run(run_id: str):
                 or current["base"]["sha"] != run.base_sha
                 or current["state"] != "open"
             ):
-                run.publication = "partially_published" if run.review_ids else "not_applicable"
-                run.publication_error = "The PR changed or closed; remaining comments were not published."
+                stop_publication(run, "The PR changed or closed; remaining comments were not published.", resumed=resumed)
                 run.failure_reason = "superseded"
                 return
             expected = marker("run", f"{run.id}:{index}")
@@ -1139,7 +1204,7 @@ def publish_run(run_id: str):
                 finding.published_review_id = existing["id"]
             assessment.record_summary(db, run)
     with transaction() as db:
-        db.scalar(select(PullRequest).where(PullRequest.id == run.pr_id).with_for_update())
+        db.scalar(select(PullRequest).where(PullRequest.id == run.pr_id).with_for_update(key_share=True))
         run = db.scalar(select(ReviewRun).where(ReviewRun.id == run_id).with_for_update())
         pr = db.get(PullRequest, run.pr_id)
         repo = db.get(Repository, pr.repository_id)

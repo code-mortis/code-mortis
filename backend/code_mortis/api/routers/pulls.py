@@ -5,9 +5,9 @@ from sqlalchemy import func, select
 
 from code_mortis.api.dependencies import DB, SESSION_ADMIN, SESSION_USER, USER, pr_access, review_pr_access
 from code_mortis.api.presenters import pr_out, repo_out
-from code_mortis.api_tokens import provenance as pat_provenance
 from code_mortis.code_graph import explorer
 from code_mortis.integrations import github
+from code_mortis.mcp import provenance as mcp_provenance
 from code_mortis.models import Finding, FindingVerification, PullRequest, ReviewRun
 from code_mortis.reviews import code as pr_code
 from code_mortis.reviews import findings as finding_list
@@ -115,7 +115,7 @@ def pull_detail(pr_id: str, db: DB, user: USER):
 @router.put("/pulls/{pr_id}/ignore", response_model=PullRequestOut)
 def ignore_pull(pr_id: str, body: IgnorePullInput, db: DB, user: USER):
     pr_access(db, user, pr_id, write=True)
-    pr = db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update()
+    pr = db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update(key_share=True)
                    .execution_options(populate_existing=True))
     pr.ignored = body.ignored
     if body.ignored:
@@ -149,7 +149,7 @@ def ignore_pull(pr_id: str, body: IgnorePullInput, db: DB, user: USER):
 @router.post("/pulls/{pr_id}/cancel", response_model=list[RunOut])
 def cancel_pull_reviews(pr_id: str, db: DB, user: USER):
     pr_access(db, user, pr_id, write=True)
-    pr = db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update())
+    pr = db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update(key_share=True))
     runs = cancel_pr_reviews(db, pr)
     if not runs:
         raise HTTPException(409, "This pull request has no reviews left to stop.")
@@ -203,6 +203,8 @@ def retry_summary_sync(pr_id: str, db: DB, user: USER) -> dict:
     # Explicit retry adopts the initiating session (or its PAT) for the stored origin.
     run = db.scalar(select(ReviewRun).where(ReviewRun.id == run.id).with_for_update()
                     .execution_options(populate_existing=True))
-    run.progress = pat_provenance.adopt_progress(run.progress)
+    # A review that still runs keeps its own origin: the end of this access must not cancel it.
+    if run.status not in ACTIVE:
+        run.progress = mcp_provenance.adopt(run.progress)
     pr_summary.enqueue_sync(db, pr)
     return {"status": "pending"}

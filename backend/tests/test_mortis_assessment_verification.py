@@ -123,7 +123,7 @@ def test_mortis_verification_retains_resolution_evidence_or_interrupted_reservat
             **run.config["settings"], "analysis_engine": "mortis"}}
         run.progress = {"execution": claim, "analysis_status": "completed"}
         run.report = {"summary": {"total_tokens": 50}}
-        verification.prepare(db, run, db.get(Repository, 22), "synthetic-github-token")
+        verification.prepare(db, run, db.get(Repository, 22), verification.read_threads(db, run.id, "synthetic-github-token"))
         db.flush()
         row = db.scalar(select(FindingVerification))
         assert row is not None

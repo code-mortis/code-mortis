@@ -1306,6 +1306,56 @@ test("repository status line shows successful GitHub checks and the reviewed PR 
   await expect(page.getByRole("heading", { name: "Pull request reviews", exact: true })).toBeVisible();
 });
 
+test("a failed refresh keeps the repository list and the PR overview, and lost access hides them", async ({ page }) => {
+  await mock(page);
+  await page.clock.install();
+  let status = 200;
+  for (const path of ["repositories", "pulls/pr/overview"]) await page.route(`**/api/v1/${path}`, (route) => status === 200
+    ? route.fallback() : route.fulfill({ status, json: { detail: "The refresh failed." } }));
+  for (const [url, retry, content] of [
+    ["/repositories", "Retry directory", page.getByRole("table", { name: "Repositories", exact: true })],
+    ["/pulls/pr?tab=overview", "Retry Overview", page.getByText("No Mortis summary available for this revision.")],
+  ] as const) {
+    status = 200;
+    await page.goto(url);
+    await expect(content).toBeVisible();
+    status = 503;
+    await page.clock.fastForward(31000);
+    const button = page.getByRole("button", { name: retry, exact: true });
+    await expect(button).toBeVisible();
+    await expect(content).toBeVisible();
+    status = 403;
+    await button.click();
+    await expect(content).toHaveCount(0);
+    await expect(button).toBeVisible();
+    // A temporary error after the lost access does not show the content again.
+    status = 503;
+    const retried = page.waitForResponse((response) => response.status() === 503);
+    await button.click();
+    await retried;
+    await page.clock.runFor(1000);
+    await expect(content).toHaveCount(0);
+    status = 200;
+    await button.click();
+    await expect(content).toBeVisible();
+  }
+});
+
+test("a PR overview of another commit keeps its error and retry when the refresh fails", async ({ page }) => {
+  await mock(page);
+  await page.clock.install();
+  let failing = false;
+  await page.route("**/api/v1/pulls/pr/overview", (route) => route.fulfill(failing
+    ? { status: 503, json: { detail: "The refresh failed." } }
+    : { json: { base_sha: "0".repeat(40), head_sha: "1".repeat(40), description: null, summary: null } }));
+  const loaded = page.waitForResponse("**/api/v1/pulls/pr/overview");
+  await page.goto("/pulls/pr?tab=overview");
+  await loaded;
+  failing = true;
+  await page.clock.fastForward(31000);
+  await expect(page.getByRole("button", { name: "Retry Overview", exact: true })).toBeVisible();
+});
+
 test("repository settings retain drafts while directory polling fails and recovers", async ({ page }) => {
   await mock(page);
   await page.clock.install();
@@ -4543,7 +4593,8 @@ for (const editing of [false, true]) {
       await page.getByRole("button", { name: "Add connection", exact: true }).click();
     }
     await page.getByLabel("Connection name").fill("Custom reviews");
-    const key = page.getByLabel(editing ? "Replace API key (optional)" : "API key", { exact: true });
+    // The replacement stops being optional when the connection moves to another endpoint.
+    const key = page.getByLabel(/^(Replace API key \(optional\)|API key)$/);
     if (editing) await page.getByRole("tab", { name: "Connection", exact: true }).click();
     await key.fill("draft-key");
     if (editing) await page.getByRole("tab", { name: "Advanced", exact: true }).click();
@@ -5693,6 +5744,18 @@ test("finding sheet keeps actions visible and preserves its active tab through p
   expect(requests.at(-1)).toMatchObject({ path: "/findings/finding", method: "PATCH", body: { status: "dismissed", reason: "This behavior is intentional and covered by tests." } });
   await page.keyboard.press("Escape");
   await expect(trigger).toBeFocused();
+});
+
+test("an unused dismissal reason is not sent with another status", async ({ page }) => {
+  const requests = await mock(page);
+  await page.goto("/pulls/pr?tab=findings");
+  await page.getByRole("button", { name: /retry loop has no upper bound/ }).click();
+  const sheet = page.getByRole("dialog", { name: "Finding details" });
+  await sheet.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await sheet.getByRole("textbox", { name: "Why dismiss this finding?" }).fill("Draft reason");
+  await sheet.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await sheet.getByRole("button", { name: "Resolve finding", exact: true }).click();
+  await expect.poll(() => requests.at(-1)).toMatchObject({ path: "/findings/finding", method: "PATCH", body: { status: "resolved", reason: "" } });
 });
 
 test("saved finding evidence remains readable when current status cannot be loaded", async ({ page }) => {
@@ -8630,6 +8693,19 @@ test("review feedback shows recorded usage and the configured token limit", asyn
   await expect(page.getByRole("region", { name: "Review outcome" })).toContainText("5,232,697 / 5,000,000 tokens used.");
 });
 
+test("a connection that moves to Bedrock does not promise to keep the stored key", async ({ page }) => {
+  await mock(page);
+  await page.goto("/settings");
+  await page.getByRole("button", { name: "Actions for Team reviews" }).click();
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("tab", { name: "Connection", exact: true }).click();
+  await expect(dialog.getByLabel("Replace API key (optional)")).toBeVisible();
+  await chooseOption(page, dialog.getByLabel("API protocol", { exact: true }), "anthropic-bedrock");
+  await expect(dialog.getByLabel("API key", { exact: true })).toBeVisible();
+  await expect(dialog.getByLabel("API key", { exact: true })).not.toHaveAttribute("required");
+});
+
 test("connection form errors preserve edits and omit unchanged secrets", async ({ page }, info) => {
   const requests = await mock(page);
   let fail = true;
@@ -10026,6 +10102,22 @@ test("organization settings save templates and apply them after a preview", asyn
   await noOverflow(page);
 });
 
+test("a failed refresh keeps unsaved organization settings", async ({ page }) => {
+  await page.clock.install();
+  await mock(page);
+  let failing = false;
+  await page.route("**/api/v1/organizations/acme/settings", (route) => failing
+    ? route.fulfill({ status: 503, json: { detail: "Settings are unavailable" } }) : route.fulfill({ json: organizationDefaults }));
+  await page.goto("/organizations/acme/settings?tab=context");
+  const background = page.getByRole("form", { name: "Organization settings" }).getByLabel("Organization context", { exact: true });
+  await background.fill("Unsaved draft.");
+  failing = true;
+  await page.clock.fastForward(16000);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
+  await expect(page.getByText("Settings are unavailable", { exact: true })).toBeVisible();
+  await expect(background).toHaveValue("Unsaved draft.");
+});
+
 test("organization context saves on the organization page and shows on repository settings", async ({ page }) => {
   await mock(page);
   let saved = organizationDefaults;
@@ -10138,6 +10230,31 @@ test("organization settings keep a draft on conflict and keep the form after sav
   // Saving keeps the same form, so the selected section and keyboard context survive.
   expect(await formElement!.evaluate((element) => element.isConnected)).toBe(true);
   await expect(form.getByRole("status")).toHaveText("");
+});
+
+test("organization settings offer the latest version only after it loads", async ({ page }) => {
+  await mock(page);
+  let failing = false;
+  let saved = organizationDefaults;
+  await page.route("**/api/v1/organizations/acme/settings", (route) => {
+    if (route.request().method() === "PUT") {
+      failing = true;
+      saved = { ...saved, review: { ...saved.review, language: "German" }, updated_at: "2026-10-05T14:00:00Z" };
+      return route.fulfill({ status: 409, json: { detail: "Organization settings changed while you were editing." } });
+    }
+    return failing ? route.fulfill({ status: 503, json: { detail: "Settings are unavailable" } }) : route.fulfill({ json: saved });
+  });
+  await page.goto("/organizations/acme/settings");
+  const form = page.getByRole("form", { name: "Organization settings" });
+  await form.getByLabel("Include bot pull requests", { exact: true }).click();
+  await form.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Settings are unavailable", { exact: true })).toBeVisible();
+  const discard = page.getByRole("button", { name: "Discard my changes and load the latest settings" });
+  await expect(discard).toHaveCount(0);
+  failing = false;
+  await page.getByRole("button", { name: "Retry organization settings", exact: true }).click();
+  await discard.click();
+  await expect(form.getByLabel("Review language", { exact: true })).toHaveValue("German");
 });
 
 test("organization settings keep edits made during an in-flight save", async ({ page }) => {

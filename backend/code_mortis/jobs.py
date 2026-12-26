@@ -42,10 +42,12 @@ from code_mortis.reviews.service import (
     connection_snapshot,
     create_run,
     enqueue,
+    lock_run,
     perform_review,
     publish_run,
     reconcile_threads,
     review_anyway,
+    stop_publications,
     synchronize_finding,
     upsert_pr,
 )
@@ -153,6 +155,8 @@ def sync_pr(repository_id: int, number: int, automatic: bool = True, sender_type
                     raise _pat.TransientAuthorizationError("Token authorization is temporarily unavailable.") from exc
                 raise ReviewStopped(_pat.REVOKED_MESSAGE) from exc
         token = github.installation_token(db, repo.installation_id)
+        # Threads first: they are read without a lock, and the commits read last cannot replace newer ones for long.
+        threads = github.threads(token, repo.full_name, number)
         data = github.request("GET", f"/repos/{repo.full_name}/pulls/{number}", token)
         if not tracked:
             # Serialize new imports with settings changes after the remote fetch.
@@ -165,7 +169,7 @@ def sync_pr(repository_id: int, number: int, automatic: bool = True, sender_type
         if bot and not include_bots and not tracked:
             return
         pr = upsert_pr(db, repo, data)
-        reconcile_threads(db, pr, repo, token)
+        reconcile_threads(db, pr, repo, token, threads)
         if pr.summary_comment_id or pr_summary.latest_run(db, pr.id):
             pr_summary.enqueue_sync(db, pr)
         if (
@@ -468,6 +472,10 @@ def execute_job(job_id: str):
                     _pat.cancel_origin(db, job)
                     if job.kind == "generate_summary":
                         pr_summary.fail_retry(db, job, job.error)
+                    elif job.kind == "publish":
+                        stop_publications(db, [job.payload["run_id"]], job.error)
+                    elif job.kind == "resolve":
+                        verification.sync_failed(db, job.payload, job.error)
                 return
         if job.kind in {"security_issue_publish", "security_issue_sync"}:
             db.scalar(select(SecurityFinding).where(SecurityFinding.id == job.payload["finding_id"]).with_for_update())
@@ -477,7 +485,7 @@ def execute_job(job_id: str):
                 return
         if job.kind == "sync_summary":
             # Serialize claims, then release the PR lock before GitHub calls.
-            db.scalar(select(PullRequest).where(PullRequest.id == job.payload["pr_id"]).with_for_update())
+            db.scalar(select(PullRequest).where(PullRequest.id == job.payload["pr_id"]).with_for_update(key_share=True))
             if db.scalar(select(Job.id).where(
                 Job.kind == "sync_summary", Job.status == "running",
                 Job.payload["pr_id"].as_string() == job.payload["pr_id"],
@@ -549,7 +557,7 @@ def execute_job(job_id: str):
             elif kind == "generate_summary" and not waiting:
                 pr_summary.fail_retry(db, job, str(exc))
             elif kind in pipeline.KINDS:
-                run = db.scalar(select(ReviewRun).where(ReviewRun.id == payload["run_id"]).with_for_update())
+                run = lock_run(db, payload["run_id"])
                 if waiting:
                     pipeline.update(run, pipeline.KINDS[kind], "waiting", error=str(exc))
                 else:
@@ -591,7 +599,7 @@ def execute_job(job_id: str):
             delay = max(min(30 * 2**attempt, 300), getattr(exc, "retry_after", 0) or 0)
             job.available_at, job.dispatched_at = now() + timedelta(seconds=delay), None
             if kind == "review":
-                run = db.scalar(select(ReviewRun).where(ReviewRun.id == payload["run_id"]).with_for_update())
+                run = lock_run(db, payload["run_id"])
                 if run and run.status in {"queued", "running"}:
                     run.error = message[:2000]
                     if retry:
@@ -618,7 +626,7 @@ def execute_job(job_id: str):
             elif kind == "generate_summary":
                 pr_summary.fail_retry(db, job, message[:2000])
             elif kind in pipeline.KINDS:
-                run = db.scalar(select(ReviewRun).where(ReviewRun.id == payload["run_id"]).with_for_update())
+                run = lock_run(db, payload["run_id"])
                 pipeline.fail_stage(db, run, pipeline.KINDS[kind], message[:2000])
             elif kind == "publish":
                 run = db.get(ReviewRun, payload["run_id"])
@@ -724,7 +732,7 @@ def dispatch():
                 continue
             if job.kind in pipeline.KINDS:
                 job.status, job.error, job.lease_until = "failed", "The worker stopped during this stage. Retry explicitly to start new inference.", None
-                run = db.scalar(select(ReviewRun).where(ReviewRun.id == job.payload["run_id"]).with_for_update())
+                run = lock_run(db, job.payload["run_id"])
                 pipeline.fail_stage(db, run, pipeline.KINDS[job.kind], job.error)
                 continue
             if job.kind == "generate_summary":
@@ -752,7 +760,7 @@ def dispatch():
             else:
                 job.status, job.error = "failed", "The background worker stopped repeatedly before finishing. Ask the administrator to check the worker logs, then retry the operation."
                 if job.kind == "review":
-                    run = db.scalar(select(ReviewRun).where(ReviewRun.id == job.payload["run_id"]).with_for_update())
+                    run = lock_run(db, job.payload["run_id"])
                     if run and run.status in {"running", "queued"}:
                         if not complete_saved_review(db, run, job.error):
                             run.status, run.publication, run.error, run.finished_at = (
@@ -843,6 +851,11 @@ def schedule_reconciliation():
     for identity in identities:
         with transaction() as db:
             schedule_refresh(db, identity)
+
+    # A closed PR gets no more overview updates; its saved error would queue the same work again forever.
+    with transaction() as db:
+        db.execute(update(PullRequest).where(PullRequest.state != "open", PullRequest.summary_error.is_not(None))
+                   .values(summary_error=None))
 
     with transaction() as db:
         if (db.scalar(select(CodeGraphRepository.repository_id).limit(1))

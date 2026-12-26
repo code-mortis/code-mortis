@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { CalendarIcon, Download, LoaderCircle, RefreshCw } from "lucide-react";
-import { api, useApi, type Schema } from "./api";
+import { accessLost, api, useApi, type Schema } from "./api";
 import { Empty, ErrorNotice, Loading, PageTitle } from "./components/common";
 import { AnalyticsNumber, AnalyticsPanel, BreakdownChart, DataTable, TrendChart } from "./components/analytics-charts";
 import { normalizeOrdering } from "./lib/ordering";
@@ -98,7 +98,8 @@ export default function Analytics({ repository }: { repository: Pick<Schema["Rep
   const usage = useApi<Schema["AnalyticsUsage"]>(paths.usage, false, valid && tab === "usage");
   const security = useApi<Schema["AnalyticsSecurity"]>(paths.security, false, valid && tab === "security");
   const query = tab === "findings" ? findings : tab === "reviews" ? reviews : tab === "usage" ? usage : tab === "security" ? security : overview;
-  const scope = !query.error && valid ? query.data?.scope : undefined;
+  const scope = !accessLost(query.error) && valid ? query.data?.scope : undefined;
+  const failure = query.error && <div className="space-y-3"><ErrorNotice error={query.error} /><Button variant="outline" onClick={() => query.refetch()}>Retry analytics</Button></div>;
   async function downloadCsv() {
     if (range.error || csvRequest.current) return;
     const controller = new AbortController();
@@ -181,14 +182,15 @@ export default function Analytics({ repository }: { repository: Pick<Schema["Rep
         { label: "Resolved", value: number(findings.data.statuses.find((row) => row.key === "resolved")?.count ?? 0) },
         { label: "Dismissed", value: number(findings.data.statuses.find((row) => row.key === "dismissed")?.count ?? 0) },
       ]} /></div>}
-      {tab === "findings" && !query.error && <div role="group" aria-label="Finding filters"><FilterBar filters={[
+      {tab === "findings" && (!query.error || scope) && <div role="group" aria-label="Finding filters"><FilterBar filters={[
         { key: "severity", label: "Severity", values: params.getAll("severity"), choices: choices(["critical", "high", "medium", "low"]) },
         { key: "category", label: "Category", values: params.getAll("category"), choices: choices(findings.data?.category_options ?? params.getAll("category")), searchPlaceholder: "Find a category…" },
         { key: "status", label: "Status", values: params.getAll("status"), choices: choices(["open", "resolved", "dismissed"]) },
       ]} onChange={change}>
         {["severity", "category", "status"].some((key) => params.has(key)) && <Button variant="ghost" onClick={() => { const next = new URLSearchParams(params); ["severity", "category", "status"].forEach((key) => next.delete(key)); setParams(next, { state }); }}>Clear finding filters</Button>}
       </FilterBar></div>}
-      {range.error ? <ErrorNotice error={range.error} /> : query.error ? <div className="space-y-3"><ErrorNotice error={query.error} /><Button variant="outline" onClick={() => query.refetch()}>Retry analytics</Button></div> : query.isPending ? <Loading /> : <>
+      {range.error ? <ErrorNotice error={range.error} /> : query.error && !scope ? failure : query.isPending ? <Loading /> : <>
+        {failure}
         {scope && !scope.repositories.length ? <Empty title="No repositories available">This repository is unavailable. <Link className="underline underline-offset-4" to="/settings?tab=github">Manage GitHub connections</Link>.</Empty> : empty ? <Empty title={tab === "findings" ? "No findings recorded in this period" : tab === "security" ? "No security activity in this period" : "No review activity in this period"}><p>Choose a wider date range. No findings does not establish complete review coverage.</p><Button variant="outline" className="mt-4" onClick={() => setPeriod("all")}>View all time</Button></Empty> : <>
           {tab === "overview" && overview.data && <>
             <Metrics items={[

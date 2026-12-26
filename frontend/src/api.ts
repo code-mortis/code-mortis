@@ -19,6 +19,10 @@ export class ApiError extends Error {
     super(message);
   }
 }
+/** A failed refresh keeps loaded content and drafts on the page. Only lost access hides them. */
+export function accessLost(error: unknown) {
+  return error instanceof ApiError && [401, 403, 404].includes(error.status);
+}
 export async function api<T>(
   path: string,
   method = "GET",

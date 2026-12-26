@@ -91,20 +91,19 @@ def draft_models(body: ModelDiscoveryInput, db: DB, user: SESSION_ADMIN):
     return model_discovery.api_models(body, credentials)
 
 
-def save_connection(db: Session, body: ConnectionInput, connection: Connection | None = None, owner_id=None):
+def save_connection(db: Session, body: ConnectionInput, connection: Connection | None = None, owner_id=None,
+                    *, key_required=True):
     require_shared(body)
     if connection and connection.kind != "api":
         raise HTTPException(410, RETIRED_MESSAGE)
     if connection and connection.kind != body.kind:
         raise HTTPException(422, "Create a new connection to change its type.")
     old = json.loads(unseal(connection.secret)) if connection else {}
-    credentials = {
-        "api_key": body.api_key if body.api_key is not None else old.get("api_key", ""),
-        "extra_headers": body.extra_headers
-        if body.extra_headers is not None
-        else old.get("extra_headers", {}),
-    }
-    if body.kind == "api" and body.protocol != "anthropic-bedrock" and not credentials["api_key"]:
+    try:
+        credentials = model_discovery.credentials_for(body, connection)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    if key_required and body.kind == "api" and body.protocol != "anthropic-bedrock" and not credentials["api_key"]:
         raise HTTPException(
             422, "Enter an API key; use a placeholder for local models that do not require one."
         )
@@ -126,6 +125,8 @@ def save_connection(db: Session, body: ConnectionInput, connection: Connection |
         # Encrypting the same key again gives another text, which stops the work that uses this connection.
         connection.secret = seal(json.dumps(credentials))
     connection.last_test, connection.tested_at = None, None
+    if not key_required and body.protocol != "anthropic-bedrock" and not credentials["api_key"]:
+        connection.last_test = "No API key is saved. Edit the connection and enter its API key."
     db.flush()
     return connection_out(connection)
 
@@ -140,6 +141,8 @@ def add_connection(body: ConnectionInput, db: DB, user: SESSION_USER):
 @router.put("/connections/{connection_id}", response_model=ConnectionOut)
 def edit_connection(connection_id: str, body: ConnectionInput, db: DB, user: SESSION_USER):
     connection = manage_connection(db, user, connection_id)
+    # Two edits at once could join the endpoint of one with the key of the other.
+    db.refresh(connection, with_for_update=True)
     return save_connection(db, body, connection)
 
 

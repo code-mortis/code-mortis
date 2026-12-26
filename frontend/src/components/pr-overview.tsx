@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } fr
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, FileCode2 } from "lucide-react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
-import { api, type ApiError, type Schema } from "../api";
+import { accessLost, api, type ApiError, type Schema } from "../api";
 import { layoutPullDiagram } from "../lib/pr-diagram-layout";
 import { cn } from "../lib/utils";
 import { ErrorNotice, Loading, Markdown } from "./common";
@@ -218,10 +218,11 @@ export function PROverview({ pr }: { pr: Schema["PullRequestOut"] }) {
     retry: false,
   });
   if (query.isPending) return <Loading />;
-  if (query.error) return <div className="space-y-2"><ErrorNotice error={query.error} /><Button size="sm" variant="outline" onClick={() => query.refetch()}>Retry Overview</Button></div>;
+  const failure = query.error && <div className="space-y-2"><ErrorNotice error={query.error} /><Button size="sm" variant="outline" onClick={() => query.refetch()}>Retry Overview</Button></div>;
   const { data } = query;
-  if (!data || data.base_sha !== pr.base_sha || data.head_sha !== pr.head_sha) return <Loading />;
+  if (!data || accessLost(query.error) || data.base_sha !== pr.base_sha || data.head_sha !== pr.head_sha) return failure || <Loading />;
   return <div className="space-y-6">
+    {failure}
     {data.description?.trim() && <OverviewSection title="PR description" defaultOpen={false}>
       <Markdown gfm>{data.description}</Markdown>
     </OverviewSection>}

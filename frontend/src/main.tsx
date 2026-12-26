@@ -13,9 +13,9 @@ import {
   useLocation,
   useParams,
 } from "react-router-dom";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Github } from "lucide-react";
-import { api, ApiError, setCsrf, useAction, useApi, type Schema } from "./api";
+import { accessLost, api, ApiError, setCsrf, useAction, useApi, type Schema } from "./api";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 import {
@@ -72,7 +72,7 @@ function RepositoryOverview({ analytics = false, admin = false }: { analytics?: 
   const { repositoryId } = useParams();
   const params = new URLSearchParams(route.search);
   const { directory, repository: listedRepository } = useWorkspaceNavigation();
-  const repository = listedRepository ?? (!analytics && directory.error && isBackgroundConnectionError(directory.error)
+  const repository = listedRepository ?? (directory.error && isBackgroundConnectionError(directory.error)
     ? directory.data?.find((row) => String(row.id) === repositoryId)
     : undefined);
   const directoryError = directory.error && <div className="space-y-3">
@@ -90,14 +90,26 @@ function RepositoryOverview({ analytics = false, admin = false }: { analytics?: 
     <RepositoryQuickView repository={repository} />
     <RepositoryActivity key={repository.id} repositoryId={repository.id} />
   </>;
-  return <Suspense fallback={<WorkspaceProgressFallback />}><Analytics key={repository.id} repository={repository} /></Suspense>;
+  return <>
+    {directoryError && <div className="mb-4">{directoryError}</div>}
+    <Suspense fallback={<WorkspaceProgressFallback />}><Analytics key={repository.id} repository={repository} /></Suspense>
+  </>;
 }
 
 const initialAppearance = readAppearance();
 const initialDark = initialAppearance.mode === "dark" || (initialAppearance.mode === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
 applyAppearance(initialAppearance.theme, initialDark);
 
+// Lost access lasts until a refresh succeeds: a later temporary error must not show the hidden content again.
+const lostAccess = new WeakMap<object, Error>();
 const cache = new QueryClient({
+  queryCache: new QueryCache({
+    onError: (error, query) => {
+      if (accessLost(error)) lostAccess.set(query, error);
+      else if (lostAccess.has(query)) query.setState({ error: lostAccess.get(query) });
+    },
+    onSuccess: (_, query) => { lostAccess.delete(query); },
+  }),
   defaultOptions: { queries: { staleTime: 15000, refetchOnWindowFocus: true } },
 });
 function Setup({ configured }: { configured: boolean }) {

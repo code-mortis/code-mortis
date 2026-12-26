@@ -266,7 +266,7 @@ def review_pr_access(db: Session, user: User, pr_id: str):
     from sqlalchemy import select
 
     _, repo, remote = pr_access(db, user, pr_id, write=True)
-    pr = db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update()
+    pr = db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update(key_share=True)
                    .execution_options(populate_existing=True))
     if pr.ignored:
         raise HTTPException(409, "Restore this pull request before reviewing it.")

@@ -141,7 +141,7 @@ def edit_connection(monkeypatch, change):
         connection = db.get(Connection, "connection")
         body = {key: getattr(connection, key) for key in ("name", "provider", "protocol", "model", "base_url", "options")}
         body.update({"model": {"model": "another-model", "name": "Another name"}, "api_key": {"api_key": "another-synthetic-key"},
-                     "base_url": {"base_url": "https://other.example.com/v1"},
+                     "base_url": {"base_url": "https://other.example.com/v1", "api_key": "another-synthetic-key"},
                      "options": {"options": {"extra_body": {"temperature": 0}}}}[change])
         connections.save_connection(db, ConnectionInput(**body), connection)
 

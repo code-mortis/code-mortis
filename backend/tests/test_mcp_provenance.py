@@ -262,12 +262,16 @@ def test_job_context_setup_failure_cleans_context_and_claim(seed, mcp_setup, git
         assert db.get(Job, plain_id).status == "done"
 
 
-def test_publish_blocked_after_revocation_without_github(seed, mcp_setup, monkeypatch):
+@pytest.mark.parametrize("publication", ["new", "publishing", "failed", "pending"])
+def test_publish_blocked_after_revocation_without_github(seed, mcp_setup, monkeypatch, publication):
     monkeypatch.setattr(github, "request", lambda *a, **k: pytest.fail("no GitHub after revocation"))
     monkeypatch.setattr(github, "pages", lambda *a, **k: pytest.fail("no GitHub after revocation"))
     with transaction() as db:
         run = saved_run(db, seed, status="completed", provenance=mcp_setup["reviews"])
-        run.publication_plan = [{"commit_id": "a" * 40, "event": "COMMENT", "comments": [], "body": "saved"}]
+        # An earlier attempt saves the plan before it sends the first comment.
+        interrupted = publication != "new"
+        run.publication_plan = [{"commit_id": "a" * 40, "event": "COMMENT", "comments": [], "body": "saved"}] if interrupted else None
+        run.publication = publication if interrupted else "pending"
         run_id = run.id
         grant = db.scalar(select(McpGrant).where(McpGrant.id == mcp_setup["reviews"]["grant_id"]))
         grant.revoked_at = now()
@@ -275,7 +279,8 @@ def test_publish_blocked_after_revocation_without_github(seed, mcp_setup, monkey
     with transaction() as db:
         run = db.get(ReviewRun, run_id)
         assert run.review_ids == []
-        assert run.publication in {"partially_published", "not_applicable"}
+        assert run.publication == ("partially_published" if interrupted else "not_applicable")
+        assert (reviews.AMBIGUOUS_PUBLICATION in run.publication_error) == interrupted
 
 
 def test_security_revoke_cancels_scan_and_intents_preserves_unrelated(seed, mcp_setup, monkeypatch):
@@ -356,3 +361,81 @@ def test_explicit_issue_retry_replaces_previous_authorization(seed, mcp_setup, v
         job = db.scalar(select(Job).where(Job.kind == "security_issue_sync"))
         assert job.payload.get("mcp") == current
         assert finding.issue["sync_status"] == "pending"
+
+
+def revoke(grant_id):
+    with transaction() as db:
+        db.get(McpGrant, grant_id).revoked_at = now()
+
+
+@pytest.mark.parametrize("via_mcp", [False, True])
+def test_a_user_retry_replaces_the_stored_origins(mcp_setup, via_mcp):
+    dead = {"mcp": {"grant_id": "dead", "domain": "reviews"}, "pat": {"token_id": "dead"}, "kept": 1}
+    current = mcp_setup["reviews"] if via_mcp else None
+    with mcp_provenance.scoped(current):
+        assert mcp_provenance.adopt(dead) == {"kept": 1, **({"mcp": current} if via_mcp else {})}
+
+
+def test_publication_retry_works_after_the_original_grant_ended(seed, mcp_setup, github_stub, client):
+    with transaction() as db:
+        run = saved_run(db, seed, status="completed", provenance=mcp_setup["reviews"])
+        run.publication = "failed"
+        run_id = run.id
+    revoke(mcp_setup["reviews"]["grant_id"])
+    response = client.post(f"/api/v1/runs/{run_id}/publish")
+    assert response.status_code == 202, response.text
+    with transaction() as db:
+        assert "mcp" not in db.get(ReviewRun, run_id).progress
+        assert not mcp_provenance.job_revoked(db, db.get(Job, response.json()["job_id"]))
+
+
+def test_an_expired_grant_ends_the_running_review(seed, mcp_setup):
+    with transaction() as db:
+        run_id = saved_run(db, seed, status="running", provenance=mcp_setup["reviews"]).id
+    with transaction() as db:
+        db.get(McpGrant, mcp_setup["reviews"]["grant_id"]).expires_at = now() - timedelta(seconds=1)
+    assert reviews.review_stopped(run_id) is True
+    with transaction() as db:
+        run = db.get(ReviewRun, run_id)
+        assert run.status == "cancelled" and run.publication == "not_applicable" and run.finished_at
+
+
+@pytest.mark.parametrize("cleanup,job_status", [(False, "queued"), (True, "queued"), (True, "running")])
+@pytest.mark.parametrize("publication,posted,expected", [
+    ("pending", False, "not_applicable"), ("pending", True, "partially_published"), ("publishing", False, "partially_published")])
+def test_a_revoked_publication_does_not_stay_pending(seed, mcp_setup, monkeypatch, cleanup, job_status, publication, posted, expected):
+    monkeypatch.setattr(jobs, "execute", lambda *a, **k: pytest.fail("revoked work must not execute"))
+    grant_id = mcp_setup["reviews"]["grant_id"]
+    with transaction() as db:
+        run = saved_run(db, seed, status="completed", provenance=mcp_setup["reviews"])
+        run.review_ids, run.publication = [5] if posted else [], publication
+        if publication == "publishing":
+            run.publication_plan = [{"comments": [], "body": "saved"}]
+        job = reviews.enqueue(db, "publish", {"run_id": run.id})
+        job.status = job_status
+        run_id, job_id = run.id, job.id
+    revoke(grant_id)
+    if cleanup:
+        with transaction() as db:
+            mcp_provenance.revoke_work(db, grant_id)
+    else:
+        jobs.execute_job(job_id)
+    with transaction() as db:
+        run = db.get(ReviewRun, run_id)
+        assert db.get(Job, job_id).status == "failed" and run.status == "completed"
+        assert run.publication == expected
+        assert run.publication_error.startswith(mcp_provenance.REVOKED_MESSAGE)
+        # GitHub can have the comments of an interrupted request.
+        assert ("may have accepted" in run.publication_error) == (publication == "publishing")
+
+
+@pytest.mark.parametrize("status", ["running", "completed"])
+def test_an_overview_retry_changes_the_origin_only_of_a_finished_review(seed, mcp_setup, github_stub, client, status):
+    with transaction() as db:
+        run = saved_run(db, seed, status=status, provenance=mcp_setup["reviews"])
+        run.summary = {"status": "pending"}
+        db.get(PullRequest, seed["pr"].id).summary_error = "GitHub refused the update."
+        run_id = run.id
+    assert client.post(f"/api/v1/pulls/{seed['pr'].id}/summary").status_code == 202
+    with transaction() as db:
+        assert ("mcp" in db.get(ReviewRun, run_id).progress) == (status == "running")

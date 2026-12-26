@@ -1,6 +1,6 @@
 import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { Bug, GitPullRequest, ShieldCheck } from "lucide-react";
-import { useApi, type Repository, type Schema } from "../api";
+import { accessLost, useApi, type Repository, type Schema } from "../api";
 import { useWorkspaceNavigation } from "../hooks/use-workspace-navigation";
 import { DataTable, TrendChart } from "./analytics-charts";
 import { Empty, ErrorNotice, ListDate, Loading, PageTitle, Status } from "./common";
@@ -18,13 +18,15 @@ const ANALYTICS_REPOSITORY_LIMIT = 100;
 export function RepositoryDirectory({ admin }: { admin: boolean }) {
   const { owner } = useParams();
   const [params] = useSearchParams();
-  const { directory, repositories, organization } = useWorkspaceNavigation();
+  const { directory, loadedRepositories: repositories, organization } = useWorkspaceNavigation();
   if (!owner && (params.has("repo") || params.has("configure"))) return <Repositories admin={admin} />;
   if (directory.isPending) return <Loading />;
-  if (directory.error) return <div className="space-y-3"><ErrorNotice error={directory.error} /><Button variant="outline" onClick={() => directory.refetch()}>Retry directory</Button></div>;
+  const failure = directory.error && <div className="mb-4 space-y-3"><ErrorNotice error={directory.error} /><Button variant="outline" onClick={() => directory.refetch()}>Retry directory</Button></div>;
+  if (failure && (!directory.data || accessLost(directory.error))) return failure;
   const items = owner ? repositories.filter((repo) => repo.full_name.split("/")[0].toLowerCase() === owner.toLowerCase()) : repositories;
   const context = owner ? items.find((repo) => repo.organization_context?.background)?.organization_context?.background : undefined;
   return <>
+    {failure}
     <PageTitle title={owner ? `${organization ?? owner} repositories` : "Repositories"}>
       Pull requests, findings, and security grades across {owner ? "this organization" : "your repositories"}.
     </PageTitle>
@@ -44,7 +46,7 @@ function RepositoryBoard({ repositories, scoped, label }: { repositories: Reposi
   const params = new URLSearchParams({ timezone });
   if (scoped) repositories.forEach((repo) => params.append("repo", String(repo.id)));
   const overview = useApi<Schema["AnalyticsOverview"]>(`/analytics/overview?${params}`, false, analyticsAvailable);
-  const totals = overview.error ? undefined : overview.data;
+  const totals = accessLost(overview.error) ? undefined : overview.data;
   const openPrs = repositories.reduce((sum, repo) => sum + repo.open_prs, 0);
   const attention = repositories.filter(securityAttention);
   const grades = new Map<string, number>();

@@ -91,10 +91,9 @@ def create(db, repo, finding, actor, body, *, new_only=False):
                      "publication_status": "pending", "sync_status": "pending", "started": recovering,
                      "approved_at": saved["approved_at"] if recovering else now().isoformat(),
                      **({"attempt_id": body.recovery_token, "recovery_approved": body.recovery_token} if recovering else {})}
-    from code_mortis.api_tokens import provenance as _pat
     from code_mortis.mcp import provenance as _mcp
 
-    finding.issue = _mcp.bind_intent(_pat.adopt_intent(finding.issue))
+    finding.issue = _mcp.adopt(finding.issue)
     enqueue(db, "security_issue_publish", {"finding_id": finding.id})
     repository_security.activity(db, "issue_approved", finding=finding, actor=actor,
                                  operation_id=operation, title=title, body=content, public=body.public, version=body.version,
@@ -366,12 +365,11 @@ def sync(finding_id):
 def retry(db, finding, actor):
     if not finding.issue:
         raise ValueError("This finding has no approved GitHub issue publication.")
-    from code_mortis.api_tokens import provenance as _pat
     from code_mortis.mcp import provenance as _mcp
 
     # Explicit retry adopts the initiating session (or its PAT), never the
     # stored origin.
-    finding.issue = _mcp.bind_intent(_pat.adopt_intent({**finding.issue, "sync_status": "pending", "error": None}))
+    finding.issue = _mcp.adopt({**finding.issue, "sync_status": "pending", "error": None})
     enqueue(db, "security_issue_sync", {"finding_id": finding.id})
     repository_security.activity(db, "issue_sync_retried", finding=finding, actor=actor)
 
@@ -395,10 +393,9 @@ def reapprove(db, finding, actor, body):
         raise ValueError("Enter a reason for taking responsibility for issue synchronization.")
     finding.issue = {**saved, "sync_approval": {"actor_id": actor.id, "revision": body.approval_revision + 1,
         "approved_at": now().isoformat(), "reason": reason}, "sync_status": "pending", "error": None}
-    from code_mortis.api_tokens import provenance as _pat
     from code_mortis.mcp import provenance as _mcp
 
-    finding.issue = _mcp.bind_intent(_pat.adopt_intent(finding.issue))
+    finding.issue = _mcp.adopt(finding.issue)
     repository_security.activity(db, "issue_sync_reapproved", finding=finding, actor=actor,
         previous_actor_id=previous.get("actor_id", saved.get("actor_id")), operation_id=body.operation_id,
         approval_revision=body.approval_revision + 1, reason=reason)

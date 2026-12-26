@@ -11,12 +11,15 @@ from code_mortis.schemas.common import ModelCatalog, ModelChoice
 def credentials_for(body, connection=None):
     old = json.loads(unseal(connection.secret)) if connection else {}
     # A draft can point anywhere an admin allows, but saved secrets belong to one endpoint.
-    if connection and body.base_url.rstrip("/") != connection.base_url.rstrip("/"):
-        if body.api_key is None and old.get("api_key"):
-            raise ValueError("Enter a replacement API key before loading models from a different endpoint.")
-        if body.extra_headers is None and old.get("extra_headers"):
+    # Amazon Bedrock has no endpoint of its own to compare; a stored key is dropped when the connection moves to it.
+    url, saved_url = (("" if item.protocol == "anthropic-bedrock" else item.base_url.rstrip("/")) if item else None
+                      for item in (body, connection))
+    if connection and url != saved_url:
+        if url and body.api_key is None and old.get("api_key"):
+            raise ValueError("Enter a replacement API key before using a different endpoint.")
+        if url and body.extra_headers is None and old.get("extra_headers"):
             raise ValueError(
-                "Replace or clear stored headers before loading models from a different endpoint."
+                "Replace or clear stored headers before using a different endpoint."
             )
         old = {}
     return {

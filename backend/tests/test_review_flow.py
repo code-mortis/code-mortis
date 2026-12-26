@@ -1115,3 +1115,44 @@ def test_a_new_run_saves_the_second_pass_that_the_engine_resolves(seed, setting,
             "_final_repair_policy", "_prompt_version", "_assessment_policy", "_verification_language_policy"}
         assert all(saved[marker] == value for marker, value in engine_policies.items()
                    if marker != "second_pass" and marker not in reviews.UNSUPPORTED_POLICIES)
+
+
+def test_a_pull_request_update_locks_the_pull_request_before_its_runs(seed, github_stub):
+    """An unchanged PR took no lock before its runs, then a new review took it: a deadlock with other reviews."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from sqlalchemy import text
+
+    identity = new_run()
+
+    def update():
+        with transaction() as db:
+            pr = reviews.upsert_pr(db, db.get(Repository, 22), remote())
+            db.scalar(select(PullRequest).where(PullRequest.id == pr.id).with_for_update(key_share=True))  # As create_run does.
+
+    update()
+    with ThreadPoolExecutor(1) as pool:
+        with transaction() as db:
+            db.scalar(select(PullRequest).where(PullRequest.id == "pr").with_for_update(key_share=True))
+            worker = pool.submit(update)
+            deadline, waiting = time.monotonic() + 5, False
+            while not waiting and time.monotonic() < deadline:
+                with transaction() as probe:
+                    waiting = bool(probe.scalar(text(
+                        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%pull_requests%'")))
+                time.sleep(0.05)
+            assert waiting, "The update must wait for the PR lock"
+            with transaction() as probe:
+                probe.execute(text("SET LOCAL lock_timeout = '1s'"))
+                probe.scalar(select(ReviewRun.id).where(ReviewRun.id == identity).with_for_update())
+        worker.result(10)
+
+
+def test_a_pull_request_sync_reads_the_commits_last(seed, github_stub, monkeypatch):
+    """A slow read of the threads after the commits let an old head replace the one of a review that just started."""
+    calls = []
+    monkeypatch.setattr(github, "threads", lambda *args: calls.append("threads") or [])
+    monkeypatch.setattr(github, "request", lambda *args, **kwargs: calls.append("pull request") or remote())
+    jobs.sync_pr(22, 3, automatic=False)
+    assert calls == ["threads", "pull request"]

@@ -1579,6 +1579,71 @@ test("security finding triage requires a reason and keeps the verified-resolutio
   await expect(sheet.getByRole("button", { name: "Resolve finding", exact: true })).toHaveCount(0);
 });
 
+test("a failed refresh keeps an open triage draft and lost access hides it", async ({ page }) => {
+  await page.clock.install();
+  await mock(page);
+  let failure = 0;
+  // Only the finding loses access, so the sheet itself must hide it.
+  for (const path of ["repositories/22", "findings/finding"]) await page.route(`**/api/v1/security/${path}`, (route) =>
+    failure && !(failure === 403 && path === "repositories/22") ? route.fulfill({ status: failure, json: { detail: failure === 403 ? "Repository access revoked" : "GitHub is unavailable" } }) : route.fallback());
+  await page.goto("/security/repositories/22?finding=finding");
+  const sheet = page.getByRole("dialog", { name: "Finding details", exact: true });
+  await sheet.getByRole("button", { name: "Change status", exact: true }).click();
+  const reason = sheet.getByRole("textbox", { name: "Reason", exact: true });
+  await reason.fill("Restricted to an isolated environment.");
+  failure = 502;
+  await page.clock.fastForward(5000);
+  await expect(sheet.getByText("GitHub is unavailable", { exact: true })).toBeVisible();
+  await expect(reason).toHaveValue("Restricted to an isolated environment.");
+  failure = 0;
+  await page.clock.fastForward(5000);
+  await expect(sheet.getByText("GitHub is unavailable", { exact: true })).toHaveCount(0);
+  await expect(reason).toHaveValue("Restricted to an isolated environment.");
+  failure = 403;
+  await page.clock.fastForward(5000);
+  await expect(sheet.getByText("Repository access revoked", { exact: true })).toBeVisible();
+  await expect(reason).toHaveCount(0);
+});
+
+test("a failed refresh keeps the choices in the scan dialog", async ({ page }) => {
+  await page.clock.install();
+  await mock(page);
+  let failure = false;
+  await page.route("**/api/v1/security/repositories/22", (route) =>
+    failure ? route.fulfill({ status: 502, json: { detail: "GitHub is unavailable" } }) : route.fallback());
+  await page.goto("/security/repositories/22");
+  await page.getByRole("button", { name: "Run scan", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Run security scan" });
+  const submit = dialog.getByRole("button", { name: /scan/i }).last();
+  await expect(submit).toBeVisible();
+  failure = true;
+  await page.clock.fastForward(5000);
+  await expect(dialog.getByText("GitHub is unavailable", { exact: true })).toBeVisible();
+  await expect(submit).toBeVisible();
+  // The error that hides the form is the one to show.
+  await page.route("**/api/v1/connections?repository_id=22", (route) =>
+    route.fulfill({ status: 403, json: { detail: "Repository access revoked" } }));
+  await page.clock.fastForward(16000);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
+  await expect(dialog.getByText("Repository access revoked", { exact: true })).toBeVisible();
+  await expect(submit).toHaveCount(0);
+});
+
+test("a failed scan refresh keeps the loaded scan", async ({ page }) => {
+  await page.clock.install();
+  await mock(page);
+  let failure = false;
+  await page.route("**/api/v1/security/scans/scan", (route) =>
+    failure ? route.fulfill({ status: 502, json: { detail: "GitHub is unavailable" } }) : route.fallback());
+  await page.goto("/security/scans/scan");
+  const title = page.getByRole("heading", { level: 1, name: "Security scan", exact: true });
+  await expect(title).toBeVisible();
+  failure = true;
+  await page.clock.fastForward(5000);
+  await expect(page.getByText("GitHub is unavailable", { exact: true })).toBeVisible();
+  await expect(title).toBeVisible();
+});
+
 test("security finding footer preserves linked issue failures and separate finding status", async ({ page }) => {
   const writes = await mock(page, { issue: { number: 42, url: "https://github.com/acme/payments/issues/42", remote_state: "closed", sync_status: "failed", error: "GitHub is temporarily unavailable." } });
   await page.goto("/security/repositories/22?finding=finding");
@@ -2619,10 +2684,12 @@ test("scan activity uses compact rows and preserves partial outcomes and diagnos
   await expect(page.getByText("No activity recorded yet.")).toBeVisible();
   unavailable = true;
   await page.clock.fastForward(5000);
-  await expect(page.getByText("No activity recorded yet.")).toHaveCount(0);
+  // The last loaded scan stays under the error.
   await expect(page.getByRole("alert")).toHaveText("Activity is temporarily unavailable.");
+  await expect(page.getByText("No activity recorded yet.")).toBeVisible();
   unavailable = false;
   await page.getByRole("button", { name: "Reload scan", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page.getByText("No activity recorded yet.")).toBeVisible();
 });
 

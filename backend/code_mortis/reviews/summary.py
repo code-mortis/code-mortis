@@ -106,7 +106,7 @@ def sync_denied(db, pr, run):
 
 
 def enqueue_sync(db, pr):
-    if pr.ignored:
+    if pr.ignored or pr.state != "open":
         return
     repo = db.get(Repository, pr.repository_id)
     if not repo.enabled or not repo.active or not db.get(Installation, repo.installation_id).active:
@@ -226,10 +226,10 @@ def retry_generation(db, run, repo, actor):
     require_available_engine(config)
     config["connection"]["model"] = config["settings"]["model"] or connection.model
     # Explicit retry adopts the initiating session (or its PAT) for the stored origin.
-    from code_mortis.api_tokens import provenance as _pat
+    from code_mortis.mcp import provenance as _mcp
 
     if is_shared(run.config.get("connection", {})):
-        run.progress = _pat.adopt_progress(run.progress)
+        run.progress = _mcp.adopt(run.progress)
     job = enqueue(db, "generate_summary", {"run_id": run.id, "actor_id": actor.id,
                   "connection_id": connection.id, "config": config, "previous_summary": run.summary,
                   "summary_attempt_version": 1})
@@ -345,7 +345,12 @@ def generate(run_id, repo_path, env, connection, credentials, claim, *, retry_jo
     if config is not None:
         require_execution_engine(config)
     from code_mortis.reviews import pipeline
-    from code_mortis.reviews.service import authorize_connection, execution_identity, review_stopped
+    from code_mortis.reviews.service import (
+        authorize_connection,
+        execution_identity,
+        github_denial,
+        review_stopped,
+    )
 
     with transaction() as db:
         if retry_job_id:
@@ -412,6 +417,8 @@ def generate(run_id, repo_path, env, connection, credentials, claim, *, retry_jo
                 base_sha=run.base_sha, head_sha=run.head_sha)
             report = {"manifest": {"coverage": {"selected": [{"path": path} for path in sorted(paths)]}}}
         def authorize():
+            requester_id = actor_id if retry_job_id else execution_identity(run)[0]
+            denial = github_denial(run_id, requester_id) if requester_id else None
             with transaction() as db:
                 if retry_job_id:
                     db.scalar(select(Job).where(Job.id == retry_job_id).with_for_update()
@@ -433,7 +440,8 @@ def generate(run_id, repo_path, env, connection, credentials, claim, *, retry_jo
                 if request_actor_id:
                     if not actor or not actor.enabled or not db.get(Membership, actor.id):
                         raise SummaryUnavailable("The requesting user no longer has access.")
-                    github.authorize_repo(db, actor, repo.full_name, write=True)
+                    if denial:
+                        raise denial
                 authorize_connection(db, selected, repo, trigger, actor)
                 if selected.kind != "api" and selected.auth_status != "connected":
                     raise RunnerBlocked("authentication")
@@ -610,7 +618,7 @@ def sync(pr_id):
         if not ready_to_sync(run):
             return
         repo = db.get(Repository, pr.repository_id)
-        if pr.ignored:
+        if pr.ignored or pr.state != "open":
             return
         if not repo.enabled or not repo.active or not db.get(Installation, repo.installation_id).active:
             pr.summary_error = ACCESS_REMOVED
@@ -658,7 +666,7 @@ def sync(pr_id):
     elif existing.get("body") != body:
         github.request("PATCH", f"/repos/{repo.full_name}/issues/comments/{existing['id']}", token, json={"body": body})
     with transaction() as db:
-        pr = db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update())
+        pr = db.scalar(select(PullRequest).where(PullRequest.id == pr_id).with_for_update(key_share=True))
         pr.summary_comment_id, pr.summary_url = existing["id"], existing["html_url"]
         pr.summary_hash, pr.summary_synced_at = digest(body), now()
         pr.summary_error = None

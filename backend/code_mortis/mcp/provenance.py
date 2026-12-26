@@ -86,6 +86,11 @@ def bind_intent(payload: dict) -> dict:
     return pat_provenance.bind_intent(payload)
 
 
+def adopt(stored: Any) -> dict:
+    """An explicit user retry replaces both stored origins (MCP and PAT) with those of the current request."""
+    return bind_intent(pat_provenance.adopt_intent(stored))
+
+
 def provenance_from_payload(payload: Any) -> dict | None:
     if isinstance(payload, dict):
         return _clean(payload.get(PROVENANCE_KEY))
@@ -305,6 +310,7 @@ def revoke_work(db, grant_id: str, *, groups: set[str] | None = None) -> dict:
         ),
     )
     counts = {"runs": 0, "scans": 0, "jobs": 0, "findings": 0, "issues": 0}
+    publications, summaries = [], []
     for job in db.scalars(
         select(Job)
         .where(Job.status.in_(["queued", "running"]), job_matches)
@@ -318,10 +324,18 @@ def revoke_work(db, grant_id: str, *, groups: set[str] | None = None) -> dict:
         job.status, job.error, job.lease_until, job.dispatched_at = "failed", REVOKED_MESSAGE, None, None
         job.available_at = now()
         if job.kind == "generate_summary":
-            from code_mortis.reviews.summary import fail_retry
-
-            fail_retry(db, job, REVOKED_MESSAGE)
+            summaries.append(job)
+        elif job.kind == "publish":
+            publications.append(job.payload["run_id"])
         counts["jobs"] += 1
+    if publications:
+        from code_mortis.reviews.service import stop_publications
+
+        stop_publications(db, publications, REVOKED_MESSAGE)
+    for job in summaries:  # Each locks its run, so only after the PR locks above.
+        from code_mortis.reviews.summary import fail_retry
+
+        fail_retry(db, job, REVOKED_MESSAGE)
     for run in db.scalars(
         select(ReviewRun)
         .where(ReviewRun.status.in_(["queued", "running", "blocked"]),

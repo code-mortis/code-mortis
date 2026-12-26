@@ -53,7 +53,8 @@ def test_full_mortis_workflow_discards_paid_results_after_authority_changes(work
         assert run.status != "completed"
         assert not list(db.scalars(select(Finding))) and not list(db.scalars(select(Occurrence)))
         # Each file has its own request. The request that was not sent before the change has no tokens.
-        assert all(row.usage_state == "known" and row.usage_tokens in {0, 12} for row in attempts)
+        # A request that was sent and then stopped can still cost tokens, so its usage stays unknown.
+        assert all((row.usage_state, row.usage_tokens) in {("known", 0), ("known", 12), ("unknown", None)} for row in attempts)
         assert any(row.usage_tokens == 12 for row in attempts)
         assert all(row.result is None for row in db.scalars(select(AnalysisTask)))
         assert not list(db.scalars(select(InferenceAdmission).where(InferenceAdmission.status == "active")))

@@ -274,6 +274,52 @@ def test_three_workers_overlap_and_join_without_early_resolution(verification_sc
         assert len(list(db.scalars(select(Job).where(Job.kind == "publish", Job.payload["run_id"].as_string() == identity)))) == 1
 
 
+def test_the_review_and_its_stage_workers_ask_github_without_a_lock_of_the_run(verification_scenario, monkeypatch):  # noqa: F811
+    """A slow GitHub answer must not block Cancel or the other stages."""
+    identity = verification_scenario["run"]
+    enable_parallel(identity)
+    with transaction() as db:
+        run = db.get(ReviewRun, identity)
+        run.trigger, run.actor_id = "manual", 7
+    stub_summary_context(monkeypatch)
+    asked = []
+
+    def engine(*args, **kwargs):
+        kwargs["before_analysis"](None)
+        result = ("completed", {"summary": {"total_tokens": 100}}, [])
+        kwargs["after_review"](result, Path("/tmp/repo"), {}, {})
+        return result
+
+    def unlocked(name):
+        original = getattr(github, name)
+
+        def call(*args, **kwargs):
+            with transaction() as probe:
+                probe.scalar(select(ReviewRun.id).where(ReviewRun.id == identity).with_for_update(nowait=True))
+            asked.append(name)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(github, name, call)
+
+    monkeypatch.setattr(mortis, "review", engine)
+    route_requests(monkeypatch, lambda *args, **kwargs: (copy.deepcopy(RESULT), {"tokens": 321})
+                   if kwargs["stage"] == "summary" else (copy.deepcopy(FIXED), {"tokens": 50}))
+    for name in ("authorize_repo", "request", "threads", "installation_token"):
+        unlocked(name)
+    perform_review(identity)
+    assert set(asked) >= {"authorize_repo", "request", "threads", "installation_token"}
+    asked.clear()
+    with transaction() as db:
+        auxiliary = list(db.scalars(select(Job.id).where(Job.kind.in_(pipeline.KINDS))))
+    for job_id in auxiliary:
+        jobs.execute_job.run(job_id)
+    # Each stage asks when it starts and again before its paid request.
+    assert asked.count("authorize_repo") == 4 and asked.count("request") >= 2
+    with transaction() as db:
+        run = db.get(ReviewRun, identity)
+        assert {run.stages[stage]["status"] for stage in ("verification", "summary")} == {"completed"}, run.stages
+
+
 @pytest.mark.parametrize("parallel_assessment", [False, True])
 @pytest.mark.parametrize("verification_outcome", ["fixed", "still_present", "failed", "skipped"])
 def test_assessment_waits_for_concurrent_verification_history(verification_scenario, monkeypatch, verification_outcome, parallel_assessment):  # noqa: F811
@@ -647,7 +693,7 @@ def test_summary_publishes_before_finalization_and_refreshes_coverage(seed, over
         assert db.scalar(select(Job.id).where(Job.kind == "publish", Job.payload["run_id"].as_string() == identity))
 
 
-@pytest.mark.parametrize("reason", ["cancel", "revision", "disabled"])
+@pytest.mark.parametrize("reason", ["cancel", "cancel_requested", "revision", "disabled"])
 def test_finalizer_does_not_publish_cancelled_or_stale_work(seed, reason):
     identity = new_run(assessed=True, overview=True, parallel=True)
     with transaction() as db:
@@ -658,6 +704,8 @@ def test_finalizer_does_not_publish_cancelled_or_stale_work(seed, reason):
             pipeline.update(run, stage, "completed", tokens=10)
         if reason == "cancel":
             run.status, run.cancel_requested = "cancelled", True
+        elif reason == "cancel_requested":
+            run.cancel_requested = True
         elif reason == "revision":
             db.get(PullRequest, "pr").head_sha = "e" * 40
         else:
@@ -666,6 +714,7 @@ def test_finalizer_does_not_publish_cancelled_or_stale_work(seed, reason):
     with transaction() as db:
         run = db.get(ReviewRun, identity)
         assert run.status in {"cancelled", "superseded"}
+        assert reason == "cancel" or run.publication == "not_applicable" and run.finished_at
         assert not db.scalar(select(Job.id).where(Job.kind == "publish"))
 
 
@@ -781,7 +830,7 @@ def test_verification_stage_preserves_skip_reason_for_resolved_finding(verificat
         run = db.get(ReviewRun, identity)
         run.status, run.started_at = "running", now()
         run.progress = {"file_limit_checked": True}
-        verification.prepare(db, run, db.get(Repository, 22), "token")
+        verification.prepare(db, run, db.get(Repository, 22), verification.read_threads(db, run.id, "token"))
         pipeline.start(db, run, "main")
         job_id = db.scalar(select(Job.id).where(Job.kind == "verify_fixes"))
         db.get(Finding, verification_scenario["finding"]).status = "resolved"
@@ -814,7 +863,7 @@ def test_verification_keeps_unknown_usage_separate_from_its_reservation(verifica
         run.config = {key: value for key, value in run.config.items() if key != "budget_schedule"}
         run.status, run.started_at = "running", now()
         run.progress = {"file_limit_checked": True}
-        verification.prepare(db, run, db.get(Repository, 22), "token")
+        verification.prepare(db, run, db.get(Repository, 22), verification.read_threads(db, run.id, "token"))
         pipeline.start(db, run, "main")
         job_id = db.scalar(select(Job.id).where(Job.kind == "verify_fixes"))
 

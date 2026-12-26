@@ -609,7 +609,8 @@ function FindingPanel({ id, repositoryId, canWrite, snapshot, headSha, runId }: 
       .mutateAsync({
         path: `/findings/${id}`,
         method: "PATCH",
-        body: { status, reason },
+        // The draft reason belongs to a dismissal; do not record it on a later reopen or resolve.
+        body: { status, reason: status === "dismissed" ? reason : "" },
       })
       .catch(() => null);
     setDismiss(false);

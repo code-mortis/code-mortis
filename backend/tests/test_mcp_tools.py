@@ -138,7 +138,7 @@ def test_update_connection_preserves_credentials_and_target(seed):
         secret = json.loads(unseal(db.get(Connection, "connection").secret))
     result = mcp_tools.management_update_connection(mcp_tools.UpdateConnectionInput(
         connection_id="connection", name="Renamed connection", provider="openai", protocol="openai",
-        model="updated-model", base_url="https://api.openai.com/v1", request_key="update-connection-key"))
+        model="updated-model", base_url="https://example.com/v1", request_key="update-connection-key"))
     assert result["id"] == "connection"
     assert result["name"] == "Renamed connection"
     assert result["model"] == "updated-model"
@@ -314,3 +314,25 @@ def test_start_review_uses_request_key(seed, monkeypatch):
     assert result["pr_id"] == "pr"
     assert result["status"] in {"queued", "running"}
     assert CALLS[-1]["request_key"] == "review-key-12345678"
+
+
+def test_a_connection_created_without_a_key_waits_for_the_administrator(seed, client):
+    body = {"name": "From MCP", "provider": "openai", "protocol": "openai", "model": "test-model",
+            "base_url": "https://api.openai.com/v1"}
+    created = mcp_tools.management_create_connection(mcp_tools.ManagementConnectionInput(**body, request_key="create-connection-one"))
+    assert created["has_key"] is False and "No API key" in created["last_test"]
+    path = f"/api/v1/connections/{created['id']}"
+    assert client.put(path, json=body).status_code == 422
+    completed = client.put(path, json={**body, "api_key": "added-in-browser"})
+    assert completed.status_code == 200 and completed.json()["has_key"] and completed.json()["last_test"] is None
+
+
+def test_security_findings_reject_an_ordering_of_the_other_list(seed):
+    scan_id = seed_security_finding(seed)["scan_id"]
+    listing = mcp_tools.SecurityFindingsInput
+    for params in ({"repository_id": 22, "ordering": "position"}, {"scan_id": scan_id, "ordering": "created_at"}):
+        with pytest.raises(HTTPException) as error:
+            mcp_tools.security_list_findings(listing(**params))
+        assert error.value.status_code == 422 and "-severity" in error.value.detail
+    assert mcp_tools.security_list_findings(listing(repository_id=22, ordering="created_at"))["total"] == 1
+    assert "items" in mcp_tools.security_list_findings(listing(scan_id=scan_id, ordering="position"))

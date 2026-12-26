@@ -20,7 +20,7 @@ are entered in the browser), and bearer-in-URL report downloads (use
 the bounded ``security_get_report`` instead).
 """
 import json
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
 from fastapi import HTTPException
 from mcp.server import MCPServer
@@ -664,6 +664,9 @@ def security_list_findings(params: SecurityFindingsInput) -> dict[str, Any]:
     """List findings for a repository or a scan snapshot with supported filters."""
     if bool(params.repository_id) == bool(params.scan_id):
         raise HTTPException(422, "Choose exactly one of repository_id or scan_id.")
+    supported = get_args(FindingOrdering if params.repository_id is not None else SnapshotOrdering)
+    if params.ordering not in supported:
+        raise HTTPException(422, "Choose one of these orderings: " + ", ".join(supported) + ".")
     args = params.model_dump()
 
     def callback(db, user):
@@ -1034,10 +1037,15 @@ def management_discover_models(params: DiscoverModelsInput) -> dict[str, Any]:
 
 
 def management_create_connection(params: ManagementConnectionInput) -> dict[str, Any]:
-    """Create a connection record; API connections need an administrator, credentials in browser."""
+    """Create a connection record. An administrator then adds the API key in Settings, in the browser."""
     body = params.to_connection_input()
+
+    def callback(db, user):
+        _require_admin(user)
+        return connections_routes.save_connection(db, body, owner_id=user.id, key_required=False)
+
     return _run("management", "connections:manage", "management_create_connection", params.model_dump(),
-                lambda db, user: connections_routes.add_connection(body, db, user),
+                callback,
                 request_key=params.request_key, approval=True)
 
 

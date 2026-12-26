@@ -64,8 +64,8 @@ def retry_finding_sync(finding_id: str, db: DB, user: USER) -> dict:
         }
     finding.sync_error = None
     # Explicit retry adopts the initiating session (or its PAT), never the stored origin.
-    from code_mortis.api_tokens import provenance as _pat
+    from code_mortis.mcp import provenance as _mcp
 
-    finding.sync_intent = _pat.adopt_intent(finding.sync_intent)
+    finding.sync_intent = _mcp.adopt(finding.sync_intent)
     job = enqueue(db, "resolve", finding.sync_intent)
     return {"job_id": job.id}

@@ -806,22 +806,25 @@ def perform(scan_id, claim):
             db.get(SecurityScan, scan_id).coverage = {"inventory": item.inventory, "excluded": item.excluded, "problems": item.problems}
         stage(scan_id, "trivy", "running")
         result = security_engine.trivy(item, timeout if limits["timeout_seconds"] is not None else None, cancelled)
+        # Both calls check for cancellation, which renews the lease of the job in another transaction. Inside the
+        # settlement below that update would wait forever for the job lock of this same thread.
+        targets = security_engine.native.redact_secrets(
+            json.dumps(result["targets"]), item.secret_values,
+            [*item.secret_rules, *engine_service.secret_rules(history)], item.stopped, key=item.key)
+        matched = [(evidence, next((p for p in previous if p["kind"] == evidence["kind"]
+                                    and p["evidence"].get("rule_id") == evidence.get("rule_id")
+                                    and p["evidence"].get("package") == evidence.get("package")
+                                    and p["evidence"].get("resource") == evidence.get("resource")
+                                    and item.renamed(p["evidence"]["source_sha"], p["path"]) == evidence["path"]), None))
+                   for evidence in result["findings"]]
         with transaction() as db:
             row = settlement_row(db)
             if row is None:
                 raise ReviewStopped("Security scan cancelled.")
-            targets = security_engine.native.redact_secrets(
-                json.dumps(result["targets"]), item.secret_values,
-                [*item.secret_rules, *engine_service.secret_rules(history)], item.stopped, key=item.key)
             row.coverage = {"inventory": item.inventory, "excluded": item.excluded, "problems": item.problems,
                             "trivy": result["metadata"], "targets": json.loads(targets),
                             "redacted_lines": item.secret_lines}
-            for evidence in result["findings"]:
-                old = next((p for p in previous if p["kind"] == evidence["kind"]
-                            and p["evidence"].get("rule_id") == evidence.get("rule_id")
-                            and p["evidence"].get("package") == evidence.get("package")
-                            and p["evidence"].get("resource") == evidence.get("resource")
-                            and item.renamed(p["evidence"]["source_sha"], p["path"]) == evidence["path"]), None)
+            for evidence, old in matched:
                 finding = observe(db, row, evidence, old["id"] if old and evidence["kind"] != "secret" else None)
                 saved_ids[evidence["fingerprint"][:32]] = finding.id
                 observed.add(finding.id)
